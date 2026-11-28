@@ -1,0 +1,47 @@
+WaverNote 1.3.1 - Changelog
+
+=== ESPAÑOL ===
+Versión: 1.3.1
+Plataformas: Windows y Android
+Fecha: 2026-11-28
+
+Novedades:
+- Rendimiento renovado en Android: la app responde mejor al abrir, cambiar de sección y recorrer la biblioteca, con muchas menos pausas breves, también durante la reproducción.
+- Las portadas, los fondos desenfocados y el visualizador consumen menos recursos. En Android se mantienen los degradados y la identidad visual, pero se quitan los desenfoques de fondo y las capas fijas más costosas.
+- La biblioteca pinta solo las filas que están a la vista y agrupa los guardados locales, así que desplazarse por listas largas deja de bloquear la interfaz.
+- El arranque muestra la biblioteca guardada en el dispositivo antes de consultar al servidor, así la app queda lista aunque la conexión tarde.
+- Los álbumes se agrupan por artista: dos discos con el mismo nombre ya no comparten portada ni pistas. El orden sigue el año de edición y, dentro de cada disco, el número de pista.
+- La lista completa de canciones se puede ordenar por título, artista, álbum o año. El orden elegido se recuerda en la cuenta y «Reproducir todo» lo respeta.
+- El reproductor suma un temporizador de sueño por minutos o al terminar la canción, con un fundido de salida que se completa aunque la pantalla esté apagada.
+- Las canciones se encadenan con un fundido cruzado de cuatro segundos cuando la opción está activa. La nivelación de volumen entre pistas, cuando está activa, usa la ganancia guardada en los archivos o una estimación al subirlos.
+- El aleatorio evita poner dos canciones seguidas del mismo artista cuando hay alternativa.
+- El aviso «A continuación» aparece con una entrada animada: el rótulo, la portada de la próxima canción con el título saliendo de ella y el tiempo restante en grande. La animación empieza antes del aviso para que el contador arranque con el tiempo real configurado.
+- Las descargas y las subidas pendientes pueden esperar a Wi-Fi. El indicador de sincronización abre el detalle de lo que falta y permite reintentar en el momento.
+- WaverNote aparece en «Abrir con» y «Compartir» para archivos de audio. En Android, la música se pausa durante llamadas y al desconectar los audífonos, y retoma cuando corresponde.
+
+Arreglos:
+- El encabezado de secciones de la biblioteca ya no recalcula su posición en cada evento de desplazamiento.
+- La reproducción guarda el progreso con menos escrituras en Android, para no interrumpir el audio ni bloquear la interfaz.
+
+=== ENGLISH ===
+Version: 1.3.1
+Platforms: Windows and Android
+Date: 2026-11-28
+
+What's new:
+- Android performance overhaul: the app responds better when opening, switching sections and browsing the library, with far fewer brief freezes, including during playback.
+- Covers, blurred backdrops and the audio visualizer use fewer resources. On Android the gradients and overall look remain, while the heaviest background blurs and fixed layers are gone.
+- The library only renders the rows in view and batches local saves, so scrolling through long lists no longer blocks the interface.
+- Startup shows the library saved on the device before contacting the server, so the app is ready even when the connection is slow.
+- Albums are grouped by artist: two records with the same name no longer share artwork or tracks. They sort by release year, and each album's tracks follow disc and track number.
+- The full song list can be sorted by title, artist, album or year. The choice is remembered across devices, and Play all follows it.
+- The player adds a sleep timer by minutes or at the end of the current song, with a fade-out that completes even with the screen off.
+- Songs crossfade over four seconds when the option is on. Volume leveling between tracks, when enabled, uses the gain stored in the files or an estimate made at upload time.
+- Shuffle avoids playing two songs by the same artist back to back when there is another option.
+- The Up next notice now enters in stages: the label, the next song's cover with the title sliding out of it, and the remaining time in large type. The animation starts ahead of the notice so the countdown begins at the configured lead time.
+- Downloads and pending uploads can wait for Wi-Fi. The sync indicator opens the list of what is missing and lets you retry right away.
+- WaverNote now appears in Open with and Share for audio files. On Android, playback pauses during calls and when headphones are disconnected, and resumes when appropriate.
+
+Fixes:
+- The library section header no longer recalculates its position on every scroll event.
+- Playback saves progress with fewer writes on Android, so it no longer interrupts the audio or blocks the interface.

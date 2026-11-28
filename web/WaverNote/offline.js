@@ -6,9 +6,10 @@
    ============================================================ */
 
 const WA_OFFLINE_DB = "wavernote-offline";
-const WA_OFFLINE_DB_VERSION = 1;
+const WA_OFFLINE_DB_VERSION = 2;
 const WA_OFFLINE_AUDIO_STORE = "audio";
 const WA_OFFLINE_META_STORE = "meta";
+const WA_OFFLINE_UPLOAD_STORE = "uploads";
 // Tope absoluto de descargas. Si el navegador informa menos espacio
 // disponible, se usa la mitad de la cuota real como margen de seguridad.
 const WA_OFFLINE_MAX_BYTES = 4 * 1024 * 1024 * 1024;
@@ -28,6 +29,28 @@ const waOffline = {
 
 const offlineSupported = () => typeof indexedDB !== "undefined";
 
+// Tipo de red para la preferencia "solo Wi-Fi". Android expone el dato real
+// por el puente; en escritorio alcanza con la API del navegador.
+const offlineConnectionType = () => {
+  try {
+    const native = window.WaverNoteAndroid?.networkType?.();
+    if (native) return String(native).toLowerCase();
+  } catch (err) {
+    /* el puente puede no estar disponible */
+  }
+
+  const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  const type = String(connection?.type || "").toLowerCase();
+  if (type) return type;
+  return navigator.onLine === false ? "offline" : "unknown";
+};
+
+const offlineIsCellular = () =>
+  ["cellular", "2g", "3g", "4g", "5g"].includes(offlineConnectionType());
+
+const offlineWifiOnlyBlocked = () =>
+  Boolean(typeof state !== "undefined" && state.offlineWifiOnly) && offlineIsCellular();
+
 const offlineOpenDB = () => {
   if (!offlineSupported()) {
     return Promise.reject(new Error("Este dispositivo no permite guardar descargas."));
@@ -44,6 +67,9 @@ const offlineOpenDB = () => {
       }
       if (!db.objectStoreNames.contains(WA_OFFLINE_META_STORE)) {
         db.createObjectStore(WA_OFFLINE_META_STORE);
+      }
+      if (!db.objectStoreNames.contains(WA_OFFLINE_UPLOAD_STORE)) {
+        db.createObjectStore(WA_OFFLINE_UPLOAD_STORE);
       }
     };
 
@@ -134,6 +160,15 @@ const offlineGetAllKeys = async (store) => {
   const db = await offlineOpenDB();
   return new Promise((resolve, reject) => {
     const request = db.transaction(store, "readonly").objectStore(store).getAllKeys();
+    request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result : []);
+    request.onerror = () => reject(request.error);
+  });
+};
+
+const offlineGetAllValues = async (store) => {
+  const db = await offlineOpenDB();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(store, "readonly").objectStore(store).getAll();
     request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result : []);
     request.onerror = () => reject(request.error);
   });
@@ -759,6 +794,9 @@ const offlineDownloadTrack = async (track, onProgress) => {
   if (navigator.onLine === false) {
     throw new Error("Sin conexión: no se puede guardar la copia ahora.");
   }
+  if (offlineWifiOnlyBlocked()) {
+    throw new Error("Estás con datos móviles: la copia espera a Wi-Fi.");
+  }
   if (!offlineSupported()) {
     throw new Error("Este dispositivo no permite guardar copias sin conexión.");
   }
@@ -862,6 +900,47 @@ const offlineLibraryFromDownloads = () => {
 };
 
 /* ------------------------------------------------------------
+   Subidas en espera
+   ------------------------------------------------------------ */
+
+const offlineQueueUpload = async ({ file, cover = null, fields = {} }) => {
+  const userId = Number(waOffline.userId) || 0;
+  if (!userId) throw new Error("Iniciá sesión para dejar la subida en espera.");
+  const id = `${userId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  await offlinePut(WA_OFFLINE_UPLOAD_STORE, id, {
+    id,
+    userId,
+    file,
+    cover,
+    fields,
+    createdAt: Date.now()
+  });
+  if (typeof updateMutationBadge === "function") updateMutationBadge();
+  return id;
+};
+
+const offlinePendingUploads = async () => {
+  const userId = Number(waOffline.userId) || 0;
+  const values = await offlineGetAllValues(WA_OFFLINE_UPLOAD_STORE);
+  return values
+    .filter((item) => item?.file && Number(item.userId) === userId)
+    .sort((a, b) => a.createdAt - b.createdAt);
+};
+
+const offlineDeleteUpload = (id) =>
+  offlineDelete(WA_OFFLINE_UPLOAD_STORE, id).finally(() => {
+    if (typeof updateMutationBadge === "function") updateMutationBadge();
+  });
+
+const offlinePendingUploadCount = async () => {
+  try {
+    return (await offlinePendingUploads()).length;
+  } catch (err) {
+    return 0;
+  }
+};
+
+/* ------------------------------------------------------------
    API que usa el resto de la app
    ------------------------------------------------------------ */
 
@@ -882,5 +961,9 @@ Object.assign(waOffline, {
   downloadTrack: offlineDownloadTrack,
   saveUploadedTrack: offlineSaveUploadedTrack,
   updateTrackCover: offlineUpdateTrackCover,
-  removeTrack: offlineRemoveTrack
+  removeTrack: offlineRemoveTrack,
+  queueUpload: offlineQueueUpload,
+  pendingUploads: offlinePendingUploads,
+  deleteUpload: offlineDeleteUpload,
+  pendingUploadCount: offlinePendingUploadCount
 });

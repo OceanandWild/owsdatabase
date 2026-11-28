@@ -72,8 +72,13 @@ const playlistStrip = (playlist) => `
     <span class="playlist-row__chev">${icon("chevron-right")}</span>
   </div>`;
 
-const trackRows = (ids, { showAlbum = true, context = "", playlistId = null, reasons = null, showCover = true } = {}) => {
+const trackRows = (ids, { showAlbum = true, context = "", playlistId = null, reasons = null, showCover = true, reorderable = false } = {}) => {
   const tracks = (ids || []).map((id) => trackById(id)).filter(Boolean);
+  // Listas grandes se pintan por tramos: el scroll y los toques responden
+  // igual con 10 canciones que con 3000.
+  const limit = Math.max(50, Number(state.rowLimit) || 200);
+  const visible = tracks.slice(0, limit);
+  const hidden = tracks.length - visible.length;
 
   return `<div class="tracklist ${showAlbum ? "" : "tracklist--no-album"}" data-list-context="${escapeHTML(context)}">
     <div class="tracklist__head">
@@ -86,14 +91,14 @@ const trackRows = (ids, { showAlbum = true, context = "", playlistId = null, rea
       <span></span>
     </div>
     <div class="tracklist__rows">
-      ${tracks
+      ${visible
         .map((track, index) => {
           const album = albumByTrack(track);
           const current = Number(state.currentTrackId) === Number(track.id);
           const playing = current && state.isPlaying;
           const liked = isLiked(track.id);
           const why = reasons?.[track.id] || "";
-          return `<div class="track-row ${current ? "is-current" : ""} ${playing ? "is-playing" : ""}" data-track-row="${track.id}" data-playlist="${playlistId || ""}" data-action="play-row" data-id="${track.id}" role="button" tabindex="0" aria-label="Reproducir ${escapeHTML(track.title)} de ${escapeHTML(track.artist || "artista desconocido")}">
+          return `<div class="track-row ${current ? "is-current" : ""} ${playing ? "is-playing" : ""} ${reorderable ? "is-reorderable" : ""}" data-track-row="${track.id}" data-playlist="${playlistId || ""}" data-action="play-row" data-id="${track.id}" role="button" tabindex="0" aria-label="Reproducir ${escapeHTML(track.title)} de ${escapeHTML(track.artist || "artista desconocido")}" draggable="${reorderable}">
             <span class="track-row__index">
               <span class="track-row__num">${String(index + 1).padStart(2, "0")}</span>
               <span class="track-row__play">${icon("play", "icon--fill")}</span>
@@ -113,10 +118,22 @@ const trackRows = (ids, { showAlbum = true, context = "", playlistId = null, rea
             <span class="track-row__plays">${escapeHTML(track.genre || "—")}</span>
             <span class="track-row__duration">${offlineTrackMark(track)}${formatTime(track.duration)}</span>
             <button class="row-like ${liked ? "is-liked" : ""}" data-action="like" data-id="${track.id}" data-like-id="${track.id}" aria-label="${liked ? "Quitar de me gusta" : "Agregar a me gusta"}" aria-pressed="${liked}">${icon("heart")}</button>
-            <button class="row-add row-more" data-action="track-menu" data-id="${track.id}" data-playlist="${playlistId || ""}" aria-label="Más opciones de ${escapeHTML(track.title)}" title="Más opciones">${icon("list")}</button>
+            ${reorderable
+              ? `<span class="track-row__moves">
+                  <button class="row-move" type="button" data-action="playlist-move" data-id="${track.id}" data-dir="-1" aria-label="Subir ${escapeHTML(track.title)}" title="Subir">${icon("chevron-up")}</button>
+                  <button class="row-move" type="button" data-action="playlist-move" data-id="${track.id}" data-dir="1" aria-label="Bajar ${escapeHTML(track.title)}" title="Bajar">${icon("chevron-down")}</button>
+                </span>`
+              : `<button class="row-add row-more" data-action="track-menu" data-id="${track.id}" data-playlist="${playlistId || ""}" aria-label="Más opciones de ${escapeHTML(track.title)}" title="Más opciones">${icon("list")}</button>`}
           </div>`;
         })
         .join("")}
+      ${hidden > 0
+        ? `<div class="tracklist__more">
+            <button class="btn btn--soft btn--small" type="button" data-action="show-more-rows">
+              ${icon("chevron-down")} Ver ${hidden} más
+            </button>
+          </div>`
+        : ""}
     </div>
   </div>`;
 };
@@ -550,15 +567,23 @@ const centerLibraryTab = (rail) => {
 
 // La barra se pega arriba de la vista. El fondo translúcido y la línea
 // inferior solo aparecen cuando hay contenido pasando por detrás.
+let libraryTabsStuckFrame = 0;
+
 const syncLibraryTabsStuck = () => {
-  if (state.route.view !== "library") return;
-  const view = $("#view");
-  const tabs = view?.querySelector(".lib-tabs");
-  if (!view || !tabs) return;
-  tabs.classList.toggle(
-    "is-stuck",
-    tabs.getBoundingClientRect().top <= view.getBoundingClientRect().top + 1
-  );
+  if (libraryTabsStuckFrame) return;
+  // El evento de scroll puede llegar varias veces por cuadro. Se mide una sola
+  // vez y se aplica el cambio después, para no forzar layout en cada evento.
+  libraryTabsStuckFrame = window.requestAnimationFrame(() => {
+    libraryTabsStuckFrame = 0;
+    if (state.route.view !== "library") return;
+    const view = $("#view");
+    const tabs = view?.querySelector(".lib-tabs");
+    if (!view || !tabs) return;
+    tabs.classList.toggle(
+      "is-stuck",
+      tabs.getBoundingClientRect().top <= view.getBoundingClientRect().top + 1
+    );
+  });
 };
 
 // Las etiquetas cambian de ancho cuando termina de cargar la tipografía o
@@ -586,12 +611,16 @@ const libraryTabStrip = () => {
         })
         .join("")}
     </div>
+    <button class="lib-tabs__select" type="button" data-action="select-mode" title="Elegir varias canciones">
+      ${icon("check")} <span>Seleccionar</span>
+    </button>
   </div>`;
 };
 
 // Cambiar de sección no vuelve a dibujar la página entera: la tira se queda
 // montada, la píldora se desliza y solo se reemplaza el contenido de abajo.
 const setLibraryTab = (tab) => {
+  if (typeof setSelectionMode === "function") setSelectionMode(false);
   state.libraryTab = tab;
   const rail = $(".lib-tabs__rail");
   const panel = $("[data-library-panel]");
@@ -873,9 +902,19 @@ const libraryPanel = (snapshot = librarySnapshot()) => {
             <h2>Todas tus canciones</h2>
             <p class="section__sub">${plural(state.tracks.length, "archivo", "archivos")} en tu biblioteca.</p>
           </div>
-          <button class="btn btn--small btn--soft" data-action="play-all">${icon("play", "icon--fill")} Reproducir todo</button>
+          <div class="section__actions">
+            <label class="library-sort">
+              <select id="librarySort" class="library-sort__select" aria-label="Ordenar canciones">
+                ${LIBRARY_SORT_OPTIONS.map(
+                  (option) =>
+                    `<option value="${option.value}"${state.librarySort === option.value ? " selected" : ""}>${escapeHTML(option.label)}</option>`
+                ).join("")}
+              </select>
+            </label>
+            <button class="btn btn--small btn--soft" data-action="play-all">${icon("play", "icon--fill")} Reproducir todo</button>
+          </div>
         </div>
-        ${trackRows(state.tracks.map((track) => track.id), { context: "all" })}
+        ${trackRows(sortLibraryTracks(state.tracks).map((track) => track.id), { context: "all" })}
       </section>
 
       ${recent.length
@@ -969,6 +1008,9 @@ const viewAlbum = (id) => {
             <button class="icon-btn icon-btn--line" data-action="queue-album" data-id="${escapeHTML(album.id)}" title="Agregar a la cola" aria-label="Agregar álbum a la cola">
               ${icon("plus")}
             </button>
+            <button class="icon-btn icon-btn--line" data-action="album-edit" data-id="${escapeHTML(album.id)}" title="Editar datos del álbum" aria-label="Editar datos del álbum">
+              ${icon("edit")}
+            </button>
           </div>
           <p class="detail__sonic">${icon("cloud")} ${plural(tracks.length, "archivo", "archivos")} de tu biblioteca · guardados en tu cuenta</p>
         </div>
@@ -985,6 +1027,7 @@ const viewPlaylist = (id) => {
   const tracks = playlistTracks(playlist);
   const total = playlistDuration(playlist);
   const palette = paletteFor(playlist.name);
+  const reordering = Number(state.reorderPlaylist) === Number(playlist.id);
 
   return `
     <div class="detail" style="--p1:${palette[0]};--p2:${palette[1]};--p3:${palette[2]}">
@@ -1018,6 +1061,11 @@ const viewPlaylist = (id) => {
             <button class="icon-btn icon-btn--line" data-action="playlist-edit" data-id="${playlist.id}" title="Editar playlist" aria-label="Editar playlist">
               ${icon("edit")}
             </button>
+            ${tracks.length > 1
+              ? `<button class="btn btn--soft" data-action="playlist-reorder" data-id="${playlist.id}" aria-pressed="${reordering}">
+                  ${icon(reordering ? "check" : "list")} ${reordering ? "Listo" : "Ordenar"}
+                </button>`
+              : ""}
             <button class="icon-btn icon-btn--line icon-btn--danger" data-action="playlist-delete" data-id="${playlist.id}" title="Eliminar playlist" aria-label="Eliminar playlist">
               ${icon("trash")}
             </button>
@@ -1025,7 +1073,11 @@ const viewPlaylist = (id) => {
         </div>
       </div>
       ${tracks.length
-        ? trackRows(tracks.map((track) => track.id), { context: `playlist:${playlist.id}`, playlistId: playlist.id })
+        ? trackRows(tracks.map((track) => track.id), {
+            context: `playlist:${playlist.id}`,
+            playlistId: playlist.id,
+            reorderable: reordering
+          })
         : emptyState(
             "Esta playlist está vacía",
             "Agregale canciones desde tu biblioteca.",
@@ -1652,6 +1704,19 @@ const viewSettings = () => {
 
     <article class="settings-card">
       <div class="settings-block__head">
+        <span class="settings-block__icon">${icon("cloud-off")}</span>
+        <div class="settings-block__copy">
+          <strong>Descargas y subidas solo por Wi-Fi</strong>
+          <p>Las copias sin conexión y las canciones en espera no usan datos móviles.</p>
+        </div>
+        <button class="switch" type="button" role="switch" aria-checked="${Boolean(state.offlineWifiOnly)}" aria-label="Descargas y subidas solo por Wi-Fi" data-action="toggle-offline-wifi-only">
+          <span class="switch__thumb" aria-hidden="true"></span>
+        </button>
+      </div>
+    </article>
+
+    <article class="settings-card">
+      <div class="settings-block__head">
         <span class="settings-block__icon">${icon("shuffle")}</span>
         <div class="settings-block__copy">
           <strong>Canciones fuera del aleatorio</strong>
@@ -1736,6 +1801,7 @@ const renderView = ({ resetScroll = true } = {}) => {
   }
 
   if (typeof updateHighlights === "function") updateHighlights();
+  if (typeof syncSelectionUI === "function") syncSelectionUI();
   updateHistoryButtons();
 };
 

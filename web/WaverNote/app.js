@@ -269,26 +269,13 @@ const enterApp = async (user) => {
   // pedir datos para que el primer render ya sepa qué está disponible.
   await waOffline.init(state.user?.id);
 
-  try {
-    await refreshLibrary();
-  } catch (err) {
-    if (err.status === 401) {
-      clearSession();
-      showAuth("login");
-      setAuthError("Tu sesión expiró. Entrá de nuevo con tu cuenta Surface.");
-      return;
-    }
-    state.offline = isOfflineError(err);
-    toast(friendlyError(err), "error");
-  }
-
-  // Cola, posición, historial, volumen y preferencias de la cuenta. Si el
-  // servidor no responde se usa el caché local y la app sigue funcionando.
-  try {
-    await loadCloudData();
-  } catch (err) {
-    /* el caché local ya está aplicado */
-  }
+  // Primer render con lo que ya está en el dispositivo: la red se consulta
+  // después, sin dejar la pantalla de carga esperando al servidor.
+  const cachedLibrary = await waOffline.readLibrary(state.user?.id);
+  if (cachedLibrary) applyLibraryPayload(cachedLibrary);
+  updateMutationBadge();
+  applyCloudLocal();
+  if (cachedLibrary && !navigator.onLine) state.offline = true;
 
   await settleBoot();
   state.ready = true;
@@ -303,6 +290,7 @@ const enterApp = async (user) => {
 
   engine.setVolume(state.volume);
   engine.setMuted(state.muted);
+  updateSleepUI();
 
   pushCloudFallbacks();
   renderView();
@@ -315,6 +303,7 @@ const enterApp = async (user) => {
   // La app ya está lista: el loader termina de irse antes de abrir avisos que
   // tapan la pantalla.
   await hideBoot();
+  void syncAfterBoot();
   // Si hay una actualización pendiente, su changelog se muestra solo una vez
   // por arranque: al entrar puede ser el momento de verlo.
   window.WaverNoteUpdater?.maybeShowChangelogModal();
@@ -322,6 +311,117 @@ const enterApp = async (user) => {
   window.WaverNoteArtistReminder?.maybeShow();
   // Aviso semanal de canciones que hace tiempo no suenan.
   window.WaverNoteListenReminder?.maybeShow();
+};
+
+// Revalida la biblioteca y la cuenta sin bloquear el arranque. Si el usuario
+// ya se movió de la pantalla inicial, no se le cambia la ruta ni la cola.
+let uploadReplay = null;
+
+const replayPendingUploads = async ({ refresh = true, quiet = false } = {}) => {
+  if (uploadReplay) return uploadReplay;
+  if (!navigator.onLine) return null;
+  if (offlineWifiOnlyBlocked()) return null;
+
+  uploadReplay = (async () => {
+    const items = await waOffline.pendingUploads();
+    let done = 0;
+    let failed = 0;
+
+    for (const item of items) {
+      try {
+        await uploadTrackFile({ file: item.file, cover: item.cover, fields: item.fields || {} });
+        await waOffline.deleteUpload(item.id);
+        done += 1;
+      } catch (err) {
+        if (isOfflineError(err)) break;
+        await waOffline.deleteUpload(item.id).catch(() => {});
+        failed += 1;
+      }
+    }
+
+    if (done && refresh) {
+      try {
+        invalidateLibraryEtag();
+        await refreshLibrary({ silent: true, retry: true });
+        renderSidebarPlaylists();
+        renderView({ resetScroll: false });
+        updateNowPlaying();
+      } catch (err) {
+        /* se reintenta en el próximo arranque */
+      }
+    }
+
+    if (!quiet) {
+      if (done) toast(`${plural(done, "canción subida", "canciones subidas")}.`);
+      if (failed) toast(`${plural(failed, "archivo no se pudo subir", "archivos no se pudieron subir")}.`, "error");
+    }
+
+    return { done, failed };
+  })().finally(() => {
+    uploadReplay = null;
+    updateMutationBadge();
+  });
+
+  return uploadReplay;
+};
+
+const syncAfterBoot = async () => {
+  const initialRoute = state.route.view;
+  const initialTrackId = state.currentTrackId;
+  let failed = false;
+
+  // Primero se suben los cambios hechos sin conexión; después se revalida la
+  // biblioteca para que la copia local y el servidor queden iguales.
+  try {
+    await replayMutations({ quiet: true });
+    await replayPendingUploads({ quiet: true, refresh: false });
+  } catch (err) {
+    /* se reintenta al volver la conexión */
+  }
+
+  try {
+    await refreshLibrary();
+  } catch (err) {
+    if (err.status === 401) {
+      clearSession();
+      state.ready = false;
+      window.WaverNoteWatched?.stop();
+      engine.pause();
+      showAuth("login");
+      setAuthError("Tu sesión expiró. Entrá de nuevo con tu cuenta Surface.");
+      return;
+    }
+    failed = true;
+    state.offline = isOfflineError(err) || state.offline;
+    if (!state.tracks.length) toast(friendlyError(err), "error");
+  }
+
+  try {
+    await loadCloudData();
+  } catch (err) {
+    /* la copia local ya está aplicada */
+  }
+
+  const stillAtStart =
+    initialRoute === "home" &&
+    state.route.view === "home" &&
+    state.historyIndex === 0 &&
+    !initialTrackId &&
+    !state.currentTrackId;
+  if (stillAtStart) {
+    applyCloudRestore();
+    setNpTab(state.npTab, { persist: false });
+    engine.setVolume(state.volume);
+    engine.setMuted(state.muted);
+    updateVolumeUI();
+  }
+
+  if (failed && !state.offline) state.offline = true;
+  renderSidebarPlaylists();
+  updateOfflineUI();
+  renderView({ resetScroll: false });
+  updateNowPlaying();
+  updateNavUI();
 };
 
 const bootAuth = async () => {
@@ -1539,9 +1639,13 @@ const startScan = async (preselectedFiles = null, options = {}) => {
       file,
       title: metadata.title,
       artist: metadata.artist,
+      albumArtist: metadata.albumArtist,
       album: metadata.album,
       genre: metadata.genre,
       year: metadata.year,
+      trackNo: metadata.trackNo,
+      discNo: metadata.discNo,
+      gainDb: metadata.gainDb,
       duration: metadata.duration,
       hasTags: metadata.hasTags,
       coverBlob: metadata.coverBlob,
@@ -1795,17 +1899,18 @@ const openUploadForPending = (id) => {
   });
 };
 
-const finishUpload = async ({ uploaded, failures }) => {
+const finishUpload = async ({ uploaded, failures, queued = 0 }) => {
   state.uploading = false;
   setUploadModeLocked(false);
-  setUploadProgress(1, "Actualizando tu biblioteca…");
+  setUploadProgress(1, uploaded ? "Actualizando tu biblioteca…" : "Guardando para después…");
 
   let addedTracks = [];
 
   try {
-    await refreshLibrary();
-    renderSidebarPlaylists();
-    renderView({ resetScroll: false });
+    if (uploaded) {
+      await refreshLibrary();
+      renderSidebarPlaylists();
+      renderView({ resetScroll: false });
 
     // Lo que no estaba antes de la subida es lo nuevo que entró.
     addedTracks = state.tracks
@@ -1823,6 +1928,7 @@ const finishUpload = async ({ uploaded, failures }) => {
       updateNowPlaying();
       if (typeof scheduleCloudSync === "function") scheduleCloudSync("playback");
     }
+    }
   } catch (err) {
     toast(`Las canciones se subieron, pero no se pudo refrescar la biblioteca: ${friendlyError(err)}`, "error");
   }
@@ -1834,12 +1940,20 @@ const finishUpload = async ({ uploaded, failures }) => {
     openAddedTracksModal(addedTracks);
   }
 
-  if (uploaded && !failures.length) {
+  if (queued && !uploaded && !failures.length) {
+    toast(`${plural(queued, "canción queda", "canciones quedan")} en espera. Se suben al volver la conexión.`);
+  } else if (uploaded && !failures.length) {
     if (addedTracks.length < 2) {
-      toast(`${plural(uploaded, "canción agregada", "canciones agregadas")} a tu biblioteca.`);
+      toast(
+        `${plural(uploaded, "canción agregada", "canciones agregadas")} a tu biblioteca.${
+          queued ? ` ${queued} quedan en espera.` : ""
+        }`
+      );
     }
   } else if (uploaded && failures.length) {
     toast(`${uploaded} subieron; ${failures.length} fallaron. ${failures[0].name}: ${failures[0].message}`, "error");
+  } else if (queued) {
+    toast(`${plural(queued, "canción queda", "canciones quedan")} en espera. Se suben al volver la conexión.`);
   } else {
     toast(failures[0]?.message || "No se pudo subir ningún archivo.", "error");
   }
@@ -1924,6 +2038,7 @@ const runAutoUpload = async () => {
   if (label) label.textContent = "Subiendo…";
 
   let uploaded = 0;
+  let queued = 0;
   const failures = [];
 
   for (let index = 0; index < items.length; index += 1) {
@@ -1964,17 +2079,35 @@ const runAutoUpload = async () => {
       duration = await readAudioDuration(item.file);
     }
 
+    // Si las etiquetas no traían ReplayGain, se mide una sola vez antes de
+    // subir: después la canción ya viaja con su ajuste de volumen.
+    let gainDb = item.gainDb ?? null;
+    if (gainDb === null && typeof WNMetadata.measureGain === "function") {
+      try {
+        gainDb = await WNMetadata.measureGain(fileToUpload);
+      } catch (err) {
+        gainDb = null;
+      }
+    }
+
+    const uploadFields = {
+      title: item.title,
+      artist: item.artist,
+      albumArtist: item.albumArtist,
+      album: item.album,
+      genre: item.genre,
+      trackNo: item.trackNo,
+      discNo: item.discNo,
+      year: item.year || "",
+      gainDb,
+      duration
+    };
+
     try {
       await uploadTrackFile({
         file: fileToUpload,
         cover,
-        fields: {
-          title: item.title,
-          artist: item.artist,
-          album: item.album,
-          genre: item.genre,
-          duration
-        },
+        fields: uploadFields,
         onProgress: (ratio) => {
           // En un video, la conversión ocupa el primer 70% de su tramo.
           const shared = isVideo ? 0.7 : 0;
@@ -1988,11 +2121,25 @@ const runAutoUpload = async () => {
       });
       uploaded += 1;
     } catch (err) {
+      if (isOfflineError(err)) {
+        try {
+          await waOffline.queueUpload({
+            file: fileToUpload,
+            cover,
+            fields: uploadFields
+          });
+          queued += 1;
+          continue;
+        } catch (queueErr) {
+          failures.push({ name: item.title, message: friendlyError(queueErr) });
+          continue;
+        }
+      }
       failures.push({ name: item.title, message: friendlyError(err) });
     }
   }
 
-  await finishUpload({ uploaded, failures });
+  await finishUpload({ uploaded, failures, queued });
 };
 
 const runUpload = async () => {
@@ -2031,6 +2178,7 @@ const runUpload = async () => {
   uploadBaselineIds = new Set(state.trackById.keys());
 
   let uploaded = 0;
+  let queued = 0;
   const failures = [];
 
   for (let index = 0; index < files.length; index += 1) {
@@ -2044,6 +2192,11 @@ const runUpload = async () => {
     let fieldsArtist = artist;
     let fieldsAlbum = album;
     let fieldsGenre = genre;
+    let fieldsAlbumArtist = "";
+    let fieldsTrackNo = 0;
+    let fieldsDiscNo = 0;
+    let fieldsYear = null;
+    let fieldsGainDb = null;
 
     if (isVideo) {
       // Los tags del video mandan cuando el usuario no escribió nada. Se
@@ -2061,6 +2214,11 @@ const runUpload = async () => {
       if (!fieldsArtist && metadata?.artist) fieldsArtist = metadata.artist;
       if (!fieldsAlbum && metadata?.album) fieldsAlbum = metadata.album;
       if (!fieldsGenre && metadata?.genre) fieldsGenre = metadata.genre;
+      fieldsAlbumArtist = metadata?.albumArtist || fieldsArtist;
+      fieldsTrackNo = Number(metadata?.trackNo) || 0;
+      fieldsDiscNo = Number(metadata?.discNo) || 0;
+      fieldsYear = Number(metadata?.year) || null;
+      fieldsGainDb = metadata?.gainDb ?? null;
 
       // La miniatura ya se tomó al elegir el video. En una tanda, cada
       // video trae la suya.
@@ -2098,6 +2256,13 @@ const runUpload = async () => {
 
         fileToUpload = converted.file;
         duration = converted.duration;
+        if (fieldsGainDb === null && typeof WNMetadata.measureGain === "function") {
+          try {
+            fieldsGainDb = await WNMetadata.measureGain(fileToUpload);
+          } catch (err) {
+            fieldsGainDb = null;
+          }
+        }
       } catch (err) {
         failures.push({ name: file.name, message: friendlyError(err) });
         setUploadProgress((index + 1) / files.length, "Seguimos con el resto…");
@@ -2106,21 +2271,63 @@ const runUpload = async () => {
     } else {
       setUploadProgress(index / files.length, `Preparando ${index + 1} de ${files.length}…`);
       duration = await readAudioDuration(file);
+
+      // En una tanda cada archivo trae sus propios tags: no se pisan entre sí.
+      let metadata = null;
+      try {
+        metadata = await WNMetadata.readTrackMetadata(file);
+      } catch (err) {
+        metadata = null;
+      }
+      if (metadata) {
+        if (!fieldsTitle && metadata.title) fieldsTitle = metadata.title;
+        if (!fieldsArtist && metadata.artist) fieldsArtist = metadata.artist;
+        if (!fieldsAlbum && metadata.album) fieldsAlbum = metadata.album;
+        if (!fieldsGenre && metadata.genre) fieldsGenre = metadata.genre;
+        fieldsAlbumArtist = metadata.albumArtist || fieldsArtist;
+        fieldsTrackNo = Number(metadata.trackNo) || 0;
+        fieldsDiscNo = Number(metadata.discNo) || 0;
+        fieldsYear = Number(metadata.year) || null;
+        fieldsGainDb = metadata.gainDb ?? null;
+
+        if (!fileCover && metadata.coverBlob) {
+          try {
+            fileCover = await WNMetadata.prepareCoverForUpload(metadata.coverBlob, file.name);
+          } catch (err) {
+            fileCover = null;
+          }
+        }
+      }
+
+      if (fieldsGainDb === null && typeof WNMetadata.measureGain === "function") {
+        try {
+          fieldsGainDb = await WNMetadata.measureGain(file);
+        } catch (err) {
+          fieldsGainDb = null;
+        }
+      }
     }
+
+    const uploadFields = {
+      pendingId: single ? uploadPrefill?.pendingId || "" : "",
+      title: fieldsTitle,
+      artist: fieldsArtist,
+      album: fieldsAlbum,
+      albumArtist: fieldsAlbumArtist,
+      genre: fieldsGenre,
+      trackNo: fieldsTrackNo,
+      discNo: fieldsDiscNo,
+      year: fieldsYear || "",
+      gainDb: fieldsGainDb,
+      lyrics: single ? lyrics : "",
+      duration
+    };
 
     try {
       await uploadTrackFile({
         file: fileToUpload,
         cover: fileCover,
-        fields: {
-          pendingId: single ? uploadPrefill?.pendingId || "" : "",
-          title: fieldsTitle,
-          artist: fieldsArtist,
-          album: fieldsAlbum,
-          genre: fieldsGenre,
-          lyrics: single ? lyrics : "",
-          duration
-        },
+        fields: uploadFields,
         onProgress: (ratio) => {
           // En un video, la conversión ocupa el primer 70% de su tramo.
           const shared = isVideo ? 0.7 : 0;
@@ -2135,11 +2342,21 @@ const runUpload = async () => {
       });
       uploaded += 1;
     } catch (err) {
+      if (isOfflineError(err)) {
+        try {
+          await waOffline.queueUpload({ file: fileToUpload, cover: fileCover, fields: uploadFields });
+          queued += 1;
+          continue;
+        } catch (queueErr) {
+          failures.push({ name: file.name, message: friendlyError(queueErr) });
+          continue;
+        }
+      }
       failures.push({ name: file.name, message: friendlyError(err) });
     }
   }
 
-  await finishUpload({ uploaded, failures });
+  await finishUpload({ uploaded, failures, queued });
 };
 
 /* ------------------------------------------------------------
@@ -2182,7 +2399,7 @@ const openTrackMenu = (trackId, playlistId = "") => {
             </button>`
           : ""}
         <button class="menu-item" data-action="menu-lyrics" data-id="${track.id}">
-          ${icon("lyrics")} <span>${String(track.lyrics || "").trim() ? "Editar letra" : "Agregar letra"}</span>
+          ${icon("lyrics")} <span>${track.hasLyrics || String(track.lyrics || "").trim() ? "Editar letra" : "Agregar letra"}</span>
         </button>
         <button class="menu-item" data-action="menu-edit" data-id="${track.id}">
           ${icon("edit")} <span>Editar detalles</span>
@@ -2752,9 +2969,21 @@ const openCardMenu = (card, x, y) => {
   menu.focus({ preventScroll: true });
 };
 
-const openTrackEdit = (trackId, { focusLyrics = false } = {}) => {
+const openTrackEdit = async (trackId, { focusLyrics = false } = {}) => {
   const track = trackById(trackId);
   if (!track) return;
+
+  // La letra ya no viaja con la biblioteca: se pide antes de abrir para no
+  // guardar un formulario vacío encima del texto que ya existía.
+  if (track.lyrics === undefined && track.hasLyrics) {
+    try {
+      await ensureTrackLyrics(track);
+    } catch (err) {
+      toast("No se pudo cargar la letra. Probá de nuevo.", "error");
+      return;
+    }
+  }
+  if (track.lyrics === undefined) track.lyrics = "";
 
   const originalCoverUrl = String(track.coverUrl || "");
   let editCoverFile = null;
@@ -2799,6 +3028,22 @@ const openTrackEdit = (trackId, { focusLyrics = false } = {}) => {
           <label class="field">
             <span>Género</span>
             <input name="genre" maxlength="60" value="${escapeHTML(track.genre)}" />
+          </label>
+          <label class="field">
+            <span>Artista del álbum</span>
+            <input name="albumArtist" maxlength="120" value="${escapeHTML(track.albumArtist || "")}" />
+          </label>
+          <label class="field">
+            <span>Año</span>
+            <input name="year" type="number" inputmode="numeric" min="1000" max="2999" placeholder="1969" value="${track.year || ""}" />
+          </label>
+          <label class="field">
+            <span>Pista</span>
+            <input name="trackNo" type="number" inputmode="numeric" min="0" max="999" placeholder="1" value="${track.trackNo || ""}" />
+          </label>
+          <label class="field">
+            <span>Disco</span>
+            <input name="discNo" type="number" inputmode="numeric" min="0" max="99" placeholder="1" value="${track.discNo || ""}" />
           </label>
         </div>
         <label class="field lyrics-field">
@@ -2921,7 +3166,11 @@ const openTrackEdit = (trackId, { focusLyrics = false } = {}) => {
           title,
           artist: form.artist.value.trim(),
           album: form.album.value.trim(),
+          albumArtist: form.albumArtist.value.trim(),
           genre: form.genre.value.trim(),
+          trackNo: Number(form.trackNo.value) || 0,
+          discNo: Number(form.discNo.value) || 0,
+          year: form.year.value.trim(),
           lyrics: form.lyrics.value
         },
         cover,
@@ -2951,8 +3200,286 @@ const openTrackEdit = (trackId, { focusLyrics = false } = {}) => {
       closeModal(true);
       toast("Canción actualizada.");
     } catch (err) {
-      toast(friendlyError(err), "error");
-      if (submit) submit.disabled = false;
+      if (isOfflineError(err) && !editCoverFile && !editCoverRemoved) {
+        const fields = {
+          title,
+          artist: form.artist.value.trim(),
+          album: form.album.value.trim(),
+          albumArtist: form.albumArtist.value.trim(),
+          genre: form.genre.value.trim(),
+          trackNo: Number(form.trackNo.value) || 0,
+          discNo: Number(form.discNo.value) || 0,
+          year: Number(form.year.value) || null,
+          lyrics: form.lyrics.value
+        };
+        Object.assign(track, fields, {
+          hasLyrics: Boolean(fields.lyrics.trim()),
+          year: fields.year || 0
+        });
+        queueMutation({ type: "track-update", trackId: track.id, fields });
+        persistLibraryCache();
+        renderSidebarPlaylists();
+        renderView({ resetScroll: false });
+        updateNowPlaying();
+        closeModal(true);
+        toast("Cambios guardados. Se sincronizan al volver la conexión.");
+      } else {
+        toast(friendlyError(err), "error");
+        if (submit) submit.disabled = false;
+      }
+    }
+  });
+};
+
+// Lista de lo que todavía no llegó a la cuenta. Cada fila es un cambio
+// concreto: una subida, un "me gusta", una edición o un orden de playlist.
+const syncMutationRow = (mutation) => {
+  const track = trackById(mutation.trackId);
+  const playlist = state.playlists.find(
+    (item) => Number(item.id) === Number(mutation.playlistId)
+  );
+
+  switch (mutation.type) {
+    case "like":
+    case "unlike":
+      return {
+        title: track?.title || "Canción",
+        detail: mutation.type === "like" ? "Me gusta" : "Me gusta quitado"
+      };
+    case "playlist-add":
+      return {
+        title: playlist?.name || "Playlist",
+        detail: track ? `Agregar «${track.title}»` : "Agregar canción"
+      };
+    case "playlist-remove":
+      return {
+        title: playlist?.name || "Playlist",
+        detail: track ? `Quitar «${track.title}»` : "Quitar canción"
+      };
+    case "playlist-order":
+      return { title: playlist?.name || "Playlist", detail: "Orden de canciones" };
+    case "track-update":
+      return { title: track?.title || "Canción", detail: "Datos editados" };
+    case "album-update":
+      return { title: mutation.currentAlbum || "Álbum", detail: "Datos del álbum" };
+    default:
+      return { title: "Cambio", detail: "" };
+  }
+};
+
+const openSyncPanel = async () => {
+  let uploads = [];
+  try {
+    uploads = await waOffline.pendingUploads();
+  } catch (err) {
+    uploads = [];
+  }
+
+  const mutations =
+    typeof readPendingMutations === "function" ? readPendingMutations() : [];
+  const rows = [
+    ...uploads.map((item) => ({
+      title: item.fields?.title || item.file?.name || "Archivo",
+      detail: "Subida pendiente"
+    })),
+    ...mutations.map(syncMutationRow)
+  ];
+
+  openModal({
+    title: "Cambios en espera",
+    eyebrow: "Sincronización",
+    body: `
+      <div class="sync-panel">
+        ${
+          rows.length
+            ? `<ul class="sync-list">${rows
+                .map(
+                  (row) => `<li class="sync-item">
+                    <span class="sync-item__icon">${icon("cloud")}</span>
+                    <span class="sync-item__copy">
+                      <strong>${escapeHTML(row.title)}</strong>
+                      <small>${escapeHTML(row.detail)}</small>
+                    </span>
+                    <span class="sync-item__state">En espera</span>
+                  </li>`
+                )
+                .join("")}</ul>`
+            : `<p class="sync-panel__empty">No hay cambios esperando.</p>`
+        }
+        <div class="sync-panel__actions">
+          <button class="btn btn--primary" type="button" data-action="sync-now">${icon("cloud")} Subir ahora</button>
+          <button class="btn btn--ghost" type="button" data-action="close-modal">Cerrar</button>
+        </div>
+      </div>`
+  });
+};
+
+const openPlaybackOptions = () => {
+  const active = state.sleepTimer;
+  const sleepMinutes = [5, 15, 30, 45, 60];
+
+  openModal({
+    title: "Reproducción",
+    eyebrow: "Sonido",
+    body: `
+      <div class="playback-options">
+        <div class="playback-options__block">
+          <h3>Temporizador</h3>
+          <p class="playback-options__hint">La música baja de volumen y se pausa sola.</p>
+          <div class="sleep-grid">
+            ${sleepMinutes
+              .map(
+                (minutes) => `<button class="sleep-option${active === String(minutes) ? " is-active" : ""}" type="button" data-action="sleep-set" data-minutes="${minutes}">
+                  <strong>${minutes}</strong><span>min</span>
+                </button>`
+              )
+              .join("")}
+          </div>
+          <button class="sleep-end${active === "end" ? " is-active" : ""}" type="button" data-action="sleep-end">
+            ${icon("clock")} <span>Al terminar la canción</span>
+          </button>
+          ${active !== "off"
+            ? `<button class="btn btn--ghost btn--small playback-options__stop" type="button" data-action="sleep-off">Desactivar temporizador</button>`
+            : ""}
+        </div>
+
+        <div class="playback-options__block">
+          <label class="playback-check">
+            <input type="checkbox" id="fadeTracksToggle" ${state.fadeTracks ? "checked" : ""} />
+            <span>
+              <strong>Fundido</strong>
+              <small>Suaviza al pausar, reanudar y cambiar de canción.</small>
+            </span>
+          </label>
+          <label class="playback-check">
+            <input type="checkbox" id="normalizeToggle" ${state.normalize ? "checked" : ""} />
+            <span>
+              <strong>Ajustar volumen por canción</strong>
+              <small>Usa la ganancia guardada en el archivo.</small>
+            </span>
+          </label>
+        </div>
+      </div>`
+  });
+
+  $("#fadeTracksToggle")?.addEventListener("change", (event) => {
+    state.fadeTracks = event.target.checked;
+    writeJSON(STORAGE.fadeTracks, state.fadeTracks);
+    applyPlaybackVolume();
+    syncSettingsState();
+  });
+
+  $("#normalizeToggle")?.addEventListener("change", (event) => {
+    state.normalize = event.target.checked;
+    writeJSON(STORAGE.normalize, state.normalize);
+    applyPlaybackVolume();
+    syncSettingsState();
+  });
+};
+
+const openAlbumEdit = (albumId) => {
+  const album = allAlbums().find((item) => item.id === albumId);
+  if (!album) return;
+
+  openModal({
+    title: "Editar álbum",
+    eyebrow: "Metadatos",
+    body: `
+      <form class="form" id="albumEditForm">
+        <label class="field">
+          <span>Álbum</span>
+          <input name="album" maxlength="120" value="${escapeHTML(album.title)}" required data-autofocus />
+        </label>
+        <label class="field">
+          <span>Artista del álbum</span>
+          <input name="albumArtist" maxlength="120" value="${escapeHTML(album.albumArtist || album.artist || "")}" placeholder="Artista" />
+        </label>
+        <div class="form__row">
+          <label class="field">
+            <span>Género</span>
+            <input name="genre" maxlength="60" value="${escapeHTML(album.genre || "")}" placeholder="Opcional" />
+          </label>
+          <label class="field">
+            <span>Año</span>
+            <input name="year" type="number" inputmode="numeric" min="1000" max="2999" value="${album.year || ""}" placeholder="Opcional" />
+          </label>
+        </div>
+        <p class="form__hint">${icon("disc")} Se aplica a las ${plural(album.tracks.length, "pista", "pistas")} de este álbum.</p>
+        <div class="modal__actions">
+          <button type="button" class="btn btn--ghost" data-action="close-modal">Cancelar</button>
+          <button type="submit" class="btn btn--primary">${icon("check")} Guardar</button>
+        </div>
+      </form>`
+  });
+
+  $("#albumEditForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const name = form.album.value.trim();
+    if (!name) {
+      toast("El álbum necesita un nombre.", "error");
+      return;
+    }
+
+    const albumArtist = form.albumArtist.value.trim();
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
+
+    // El artista que forma la clave puede ser distinto del que se muestra
+    // (un álbum sin album_artist usa el artista de la pista). Al renombrar
+    // hay que conservar la parte real de la clave.
+    const albumArtistKey = albumKeyFromId(album.id).split("\u0000")[1] || "";
+    const nextArtistKey = albumArtist || albumArtistKey;
+
+    const changes = {
+      currentAlbum: album.title,
+      // La clave del álbum guarda el artista real de las etiquetas; sin esto
+      // dos álbumes homónimos se editarían juntos.
+      currentAlbumArtist: albumKeyFromId(album.id).split("\u0000")[1] || "",
+      album: name,
+      artist: albumArtist || null,
+      albumArtist: albumArtist || null,
+      genre: form.genre.value.trim() || null,
+      year: form.year.value ? Number(form.year.value) : null
+    };
+
+    try {
+      const data = await api("/wavernote/albums", {
+        method: "PATCH",
+        body: changes
+      });
+      await refreshLibrary();
+      const nextAlbum =
+        allAlbums().find((item) => item.title === name && (!albumArtist || item.albumArtist === albumArtist)) ||
+        allAlbums().find((item) => item.title === name);
+      closeModal(true);
+      navigate({
+        view: "album",
+        id: nextAlbum?.id || albumIdOfKey(albumKeyFromParts(name, nextArtistKey))
+      });
+      toast(`${Number(data?.updated) || album.tracks.length} pistas actualizadas.`);
+    } catch (err) {
+      if (isOfflineError(err)) {
+        album.tracks.forEach((item) => {
+          item.album = name;
+          if (albumArtist) item.artist = albumArtist;
+          if (albumArtist) item.albumArtist = albumArtist;
+          if (changes.genre) item.genre = changes.genre;
+          if (changes.year) item.year = changes.year;
+        });
+        queueMutation({ type: "album-update", currentAlbum: album.title, fields: changes });
+        invalidateAlbumCache();
+        persistLibraryCache();
+        closeModal(true);
+        navigate({
+          view: "album",
+          id: albumIdOfKey(albumKeyFromParts(name, nextArtistKey))
+        });
+        toast("Álbum actualizado. Se sincroniza al volver la conexión.");
+      } else {
+        toast(friendlyError(err), "error");
+        if (submit) submit.disabled = false;
+      }
     }
   });
 };
@@ -2977,7 +3504,7 @@ const openDeleteTrack = (trackId) => {
    Playlists
    ------------------------------------------------------------ */
 
-const openPlaylistForm = ({ playlist = null, trackId = null } = {}) => {
+const openPlaylistForm = ({ playlist = null, trackId = null, trackIds = null } = {}) => {
   openModal({
     title: playlist ? "Editar playlist" : "Nueva playlist",
     eyebrow: "Playlists",
@@ -3021,15 +3548,19 @@ const openPlaylistForm = ({ playlist = null, trackId = null } = {}) => {
           method: "POST",
           body: { name, description: form.description.value.trim() }
         });
-        if (trackId && created?.playlist?.id) {
-          await api(`/wavernote/playlists/${created.playlist.id}/tracks`, {
-            method: "POST",
-            body: { trackId }
-          });
+        const initialIds = trackIds?.length ? trackIds : trackId ? [trackId] : [];
+        if (initialIds.length && created?.playlist?.id) {
+          for (const initialId of initialIds) {
+            await api(`/wavernote/playlists/${created.playlist.id}/tracks`, {
+              method: "POST",
+              body: { trackId: Number(initialId) }
+            });
+          }
         }
       }
 
       await refreshLibrary();
+      if (!playlist && trackIds?.length) setSelectionMode(false);
       renderSidebarPlaylists();
       renderView({ resetScroll: false });
       closeModal(true);
@@ -3269,6 +3800,10 @@ const finishOfflineBatch = ({ queue, saved, already, failed, failures, stopReaso
 
 const runOfflineSaveAll = async () => {
   if (state.savingOffline) return;
+  if (offlineWifiOnlyBlocked()) {
+    toast("Estás con datos móviles: las copias esperan a Wi-Fi.");
+    return;
+  }
 
   const queue = offlineBatchQueue();
   if (!queue.length) {
@@ -3621,10 +4156,14 @@ const goSearch = () => {
   navigate({ view: "search", q: state.search }, { focusSearch: true });
 };
 
+let searchRenderTimer = 0;
+
 const clearSearch = () => {
   if (!searchInput) return;
+  window.clearTimeout(searchRenderTimer);
   searchInput.value = "";
   state.search = "";
+  state.rowLimit = 200;
   updateSearchChrome();
 
   if (state.route.view === "search") {
@@ -3641,18 +4180,86 @@ const handleSearchInput = () => {
   state.search = value;
   updateSearchChrome();
 
-  if (state.route.view === "search") {
-    state.route.q = value;
-    state.history[state.historyIndex] = state.route;
-    renderView({ resetScroll: false });
-  } else {
-    navigate({ view: "search", q: value }, { resetScroll: true });
-  }
+  // Escribir rápido no vuelve a armar la lista en cada tecla.
+  window.clearTimeout(searchRenderTimer);
+  searchRenderTimer = window.setTimeout(() => {
+    if (searchInput.value !== value) return;
+    state.rowLimit = 200;
+
+    if (state.route.view === "search") {
+      state.route.q = value;
+      state.history[state.historyIndex] = state.route;
+      renderView({ resetScroll: false });
+    } else if (value.trim()) {
+      navigate({ view: "search", q: value }, { resetScroll: true });
+    }
+  }, 140);
 };
+
+/* ------------------------------------------------------------
+   Selección múltiple de la biblioteca
+   ------------------------------------------------------------ */
+
+const selection = { active: false, ids: new Set() };
+
+const selectionCount = () => selection.ids.size;
+
+const syncSelectionUI = () => {
+  const bar = $("#selectBar");
+  const count = selectionCount();
+  const total = $$(".track-row").length;
+  const countEl = $("#selectCount");
+  if (countEl) {
+    countEl.textContent = count
+      ? `${count} ${count === 1 ? "seleccionada" : "seleccionadas"}`
+      : "Elegí canciones";
+  }
+  if (bar) {
+    bar.hidden = !selection.active;
+    bar.querySelectorAll('[data-action="select-playlist"], [data-action="select-offline"], [data-action="select-delete"]').forEach((button) => {
+      button.disabled = count === 0;
+    });
+    bar.querySelector('[data-action="select-all"]')?.toggleAttribute("disabled", !total);
+  }
+  const selectButton = $(".lib-tabs__select");
+  if (selectButton) {
+    selectButton.classList.toggle("is-active", selection.active);
+    selectButton.setAttribute("aria-pressed", String(selection.active));
+  }
+  $$(".track-row").forEach((row) => {
+    row.classList.toggle("is-selected", selection.ids.has(Number(row.dataset.trackRow)));
+  });
+};
+
+const setSelectionMode = (active) => {
+  selection.active = Boolean(active);
+  if (!selection.active) selection.ids.clear();
+  document.body.classList.toggle("is-selecting", selection.active);
+  syncSelectionUI();
+};
+
+const toggleTrackSelection = (id) => {
+  const trackId = Number(id);
+  if (!trackId) return;
+  if (selection.ids.has(trackId)) selection.ids.delete(trackId);
+  else selection.ids.add(trackId);
+  syncSelectionUI();
+  haptic(4);
+};
+
+const selectedTracks = () => [...selection.ids].map((id) => trackById(id)).filter(Boolean);
 
 const playRow = (row) => {
   const id = Number(row.dataset.id);
   if (!state.trackById.has(id)) return;
+
+  // Mientras se ordena una playlist, tocar la fila no debe iniciar la canción.
+  if (Number(state.reorderPlaylist)) return;
+
+  if (selection.active) {
+    toggleTrackSelection(id);
+    return;
+  }
 
   if (id === Number(state.currentTrackId)) {
     togglePlay();
@@ -3669,6 +4276,282 @@ const playRow = (row) => {
   }
   startQueue(ids, { startIndex: index });
 };
+
+const openSelectionPlaylists = () => {
+  const count = selectionCount();
+  if (!count) return;
+  const playlists = state.playlists.slice();
+  openModal({
+    title: `Agregar ${count === 1 ? "la canción" : `las ${count} canciones`}`,
+    eyebrow: "Playlists",
+    body: playlists.length
+      ? `<div class="menu-list">
+          ${playlists
+            .map(
+              (playlist) => `<button class="menu-item" data-action="bulk-add-playlist" data-playlist="${playlist.id}">
+                ${icon("list")} <span>${escapeHTML(playlist.name)}</span>
+                <small class="menu-item__meta">${plural(playlist.trackIds.length, "pista", "pistas")}</small>
+              </button>`
+            )
+            .join("")}
+          <button class="menu-item" data-action="select-new-playlist">
+            ${icon("plus")} <span>Nueva playlist</span>
+          </button>
+        </div>`
+      : `<div class="empty empty--modal">
+          <p>Todavía no hay playlists.</p>
+          <button class="btn btn--primary" data-action="select-new-playlist">${icon("plus")} Crear playlist</button>
+        </div>`
+  });
+};
+
+const addSelectionToPlaylist = async (playlistId) => {
+  const target = playlistById(playlistId);
+  const ids = [...selection.ids];
+  if (!target || !ids.length) return;
+  closeModal(true);
+
+  let failed = 0;
+  let queued = 0;
+  for (const trackId of ids) {
+    try {
+      await api(`/wavernote/playlists/${target.id}/tracks`, {
+        method: "POST",
+        body: { trackId }
+      });
+    } catch (err) {
+      if (isOfflineError(err)) {
+        if (!target.trackIds.includes(Number(trackId))) target.trackIds.push(Number(trackId));
+        queueMutation({ type: "playlist-add", playlistId: Number(target.id), trackId: Number(trackId) });
+        queued += 1;
+      } else {
+        failed += 1;
+      }
+    }
+  }
+
+  if (!queued) await refreshLibrary();
+  else persistLibraryCache();
+  setSelectionMode(false);
+  renderSidebarPlaylists();
+  renderView({ resetScroll: false });
+  toast(
+    failed
+      ? `${ids.length - failed} de ${ids.length} agregadas a «${target.name}».`
+      : `${ids.length === 1 ? "Canción agregada" : `${ids.length} canciones agregadas`} a «${target.name}».${queued ? " Se sincroniza al volver la conexión." : ""}`,
+    failed ? "error" : "ok"
+  );
+};
+
+const downloadSelection = async () => {
+  const tracks = selectedTracks();
+  if (!tracks.length || state.savingOffline) return;
+  state.savingOffline = true;
+
+  let saved = 0;
+  let already = 0;
+  let failed = 0;
+  const countEl = $("#selectCount");
+
+  try {
+    for (let index = 0; index < tracks.length; index += 1) {
+      if (countEl) countEl.textContent = `Guardando ${index + 1} de ${tracks.length}…`;
+      try {
+        const result = await waOffline.downloadTrack(tracks[index]);
+        if (result?.already) already += 1;
+        else saved += 1;
+      } catch (err) {
+        failed += 1;
+      }
+    }
+  } finally {
+    state.savingOffline = false;
+    syncSelectionUI();
+  }
+
+  renderView({ resetScroll: false });
+  updateNowPlaying();
+  toast(
+    failed
+      ? `${saved + already} listas, ${failed} sin guardar.`
+      : `${saved + already} ${saved + already === 1 ? "copia lista" : "copias listas"} para escuchar sin conexión.`
+  );
+};
+
+const openDeleteSelection = () => {
+  const count = selectionCount();
+  if (!count) return;
+  openModal({
+    title: count === 1 ? "Eliminar canción" : `Eliminar ${count} canciones`,
+    eyebrow: "Confirmar",
+    body: `
+      <p class="modal__text">Se van a borrar de tu biblioteca y de tus playlists, junto con sus copias sin conexión.</p>
+      <div class="modal__actions">
+        <button class="btn btn--ghost" data-action="close-modal">Cancelar</button>
+        <button class="btn btn--danger" data-action="confirm-delete-selection">${icon("trash")} Eliminar ${count}</button>
+      </div>`
+  });
+};
+
+const deleteSelection = async () => {
+  const ids = [...selection.ids];
+  if (!ids.length) return;
+  closeModal(true);
+
+  const results = await Promise.allSettled(
+    ids.map((id) => api(`/wavernote/tracks/${id}`, { method: "DELETE" }))
+  );
+  const deleted = ids.filter((id, index) => results[index].status === "fulfilled");
+  const deletedSet = new Set(deleted);
+
+  await Promise.allSettled(deleted.map((id) => waOffline.removeTrack(id)));
+
+  if (deletedSet.has(Number(state.currentTrackId))) {
+    engine.stop();
+    state.isPlaying = false;
+    state.currentTrackId = null;
+    state.duration = 0;
+    state.currentTime = 0;
+  }
+
+  state.queue = state.queue.filter((trackId) => !deletedSet.has(Number(trackId)));
+  state.queueIndex = Math.min(state.queueIndex, Math.max(0, state.queue.length - 1));
+  deleted.forEach((id) => forgetRandomExcluded(id));
+
+  await refreshLibrary();
+  setSelectionMode(false);
+  renderSidebarPlaylists();
+  renderView({ resetScroll: false });
+  updateNowPlaying();
+  if (typeof scheduleCloudSync === "function") scheduleCloudSync("playback");
+
+  const failed = ids.length - deleted.length;
+  toast(
+    failed
+      ? `${deleted.length} eliminadas, ${failed} sin cambios.`
+      : `${deleted.length === 1 ? "Canción eliminada" : `${deleted.length} canciones eliminadas`} de tu biblioteca.`,
+    failed ? "error" : "ok"
+  );
+};
+
+const commitPlaylistOrder = async (playlistId, trackIds) => {
+  const playlist = playlistById(playlistId);
+  if (!playlist) return;
+  const ordered = trackIds.map(Number).filter((id) => state.trackById.has(id));
+  if (ordered.length !== playlist.trackIds.length) return;
+
+  const previous = playlist.trackIds.slice();
+  playlist.trackIds = ordered;
+  renderView({ resetScroll: false });
+
+  try {
+    const data = await api(`/wavernote/playlists/${playlist.id}/order`, {
+      method: "PUT",
+      body: { trackIds: ordered }
+    });
+    if (Array.isArray(data?.playlist?.trackIds)) playlist.trackIds = data.playlist.trackIds;
+  } catch (err) {
+    if (typeof queueMutation === "function" && isOfflineError(err)) {
+      queueMutation({ type: "playlist-order", playlistId: playlist.id, trackIds: ordered });
+      toast("Orden guardado. Se sincroniza cuando vuelva la conexión.");
+      return;
+    }
+    playlist.trackIds = previous;
+    toast("No se pudo guardar el orden. Probá de nuevo.", "error");
+  }
+
+  renderView({ resetScroll: false });
+};
+
+const movePlaylistTrack = (trackId, direction) => {
+  const playlist = playlistById(state.reorderPlaylist);
+  if (!playlist) return;
+  const ids = playlist.trackIds.slice();
+  const from = ids.indexOf(Number(trackId));
+  const to = from + direction;
+  if (from < 0 || to < 0 || to >= ids.length) return;
+  [ids[from], ids[to]] = [ids[to], ids[from]];
+  commitPlaylistOrder(playlist.id, ids);
+};
+
+let reorderDragId = 0;
+
+const clearReorderDropMarks = () => {
+  $$(".track-row").forEach((row) => {
+    row.classList.remove("drop-before", "drop-after", "is-dragging");
+  });
+};
+
+document.addEventListener("dragstart", (event) => {
+  if (!state.reorderPlaylist) return;
+  const row = event.target instanceof Element ? event.target.closest(".track-row.is-reorderable") : null;
+  if (!row) {
+    event.preventDefault();
+    return;
+  }
+  reorderDragId = Number(row.dataset.trackRow);
+  row.classList.add("is-dragging");
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    try {
+      event.dataTransfer.setData("text/plain", String(reorderDragId));
+    } catch (err) {
+      /* algunos navegadores no permiten escribir el portapapeles */
+    }
+  }
+});
+
+document.addEventListener("dragover", (event) => {
+  if (!reorderDragId || !state.reorderPlaylist) return;
+  const row = event.target instanceof Element ? event.target.closest(".track-row.is-reorderable") : null;
+  if (!row || Number(row.dataset.trackRow) === reorderDragId) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  const rect = row.getBoundingClientRect();
+  const after = event.clientY > rect.top + rect.height / 2;
+  $$(".track-row").forEach((item) => item.classList.remove("drop-before", "drop-after"));
+  row.classList.add(after ? "drop-after" : "drop-before");
+});
+
+document.addEventListener("dragleave", (event) => {
+  const row = event.target instanceof Element ? event.target.closest(".track-row") : null;
+  if (row && !row.contains(event.relatedTarget)) {
+    row.classList.remove("drop-before", "drop-after");
+  }
+});
+
+document.addEventListener("drop", (event) => {
+  if (!reorderDragId || !state.reorderPlaylist) return;
+  const row = event.target instanceof Element ? event.target.closest(".track-row.is-reorderable") : null;
+  if (!row) return;
+  event.preventDefault();
+
+  const playlist = playlistById(state.reorderPlaylist);
+  const targetId = Number(row.dataset.trackRow);
+  if (!playlist || !targetId || targetId === reorderDragId) {
+    clearReorderDropMarks();
+    reorderDragId = 0;
+    return;
+  }
+
+  const rect = row.getBoundingClientRect();
+  const after = event.clientY > rect.top + rect.height / 2;
+  const ids = playlist.trackIds.slice();
+  const from = ids.indexOf(reorderDragId);
+  if (from < 0) return;
+  ids.splice(from, 1);
+  const to = ids.indexOf(targetId) + (after ? 1 : 0);
+  ids.splice(to, 0, reorderDragId);
+
+  clearReorderDropMarks();
+  reorderDragId = 0;
+  commitPlaylistOrder(playlist.id, ids);
+});
+
+document.addEventListener("dragend", () => {
+  reorderDragId = 0;
+  clearReorderDropMarks();
+});
 
 const playQueueItem = (id) => {
   const trackId = Number(id);
@@ -3692,6 +4575,80 @@ const handleAction = async (actionEl) => {
   const playlistId = Number(actionEl.dataset.playlist) || 0;
 
   switch (action) {
+    case "show-more-rows":
+      state.rowLimit = (Number(state.rowLimit) || 200) + 200;
+      renderView({ resetScroll: false });
+      break;
+    case "sync-now": {
+      if (!navigator.onLine) {
+        toast("Sin conexión: los cambios se suben solos cuando vuelva.");
+        break;
+      }
+      if (offlineWifiOnlyBlocked()) {
+        toast("Estás con datos móviles: las subidas esperan a Wi-Fi.");
+        break;
+      }
+      const result = await replayMutations();
+      const uploads = await replayPendingUploads({ quiet: true });
+      await openSyncPanel();
+      if (result?.completed || uploads?.done) {
+        toast(`${plural(result?.completed || 0, "cambio subido", "cambios subidos")}${result?.completed && uploads?.done ? " · " : ""}${uploads?.done ? plural(uploads.done, "canción subida", "canciones subidas") : ""}.`);
+      } else if (!result?.remaining && !uploads?.done) {
+        toast("Todo al día.");
+      }
+      break;
+    }
+    case "open-sync-panel": {
+      await openSyncPanel();
+      break;
+    }
+    case "lyrics-retry": {
+      const track = trackById(id);
+      if (track) {
+        delete track.lyricsLoadFailed;
+        updateLyricsPane(track);
+      }
+      break;
+    }
+    case "select-mode":
+      if (state.route.view !== "library") navigate({ view: "library" });
+      state.libraryTab = "songs";
+      setSelectionMode(true);
+      renderView({ resetScroll: false });
+      break;
+    case "select-clear":
+      setSelectionMode(false);
+      renderView({ resetScroll: false });
+      break;
+    case "select-all": {
+      const visibleIds = $$(".track-row").map((row) => Number(row.dataset.trackRow));
+      const allSelected = visibleIds.length > 0 && visibleIds.every((trackId) => selection.ids.has(trackId));
+      if (allSelected) visibleIds.forEach((trackId) => selection.ids.delete(trackId));
+      else visibleIds.forEach((trackId) => selection.ids.add(trackId));
+      syncSelectionUI();
+      break;
+    }
+    case "select-playlist":
+      openSelectionPlaylists();
+      break;
+    case "bulk-add-playlist":
+      await addSelectionToPlaylist(playlistId);
+      break;
+    case "select-new-playlist": {
+      const ids = [...selection.ids];
+      closeModal(true);
+      openPlaylistForm({ trackIds: ids });
+      break;
+    }
+    case "select-offline":
+      await downloadSelection();
+      break;
+    case "select-delete":
+      openDeleteSelection();
+      break;
+    case "confirm-delete-selection":
+      await deleteSelection();
+      break;
     case "nav-home":
       closeModal(true);
       closePanel();
@@ -3937,7 +4894,8 @@ const handleAction = async (actionEl) => {
       startQueue(likedTracks().map((track) => track.id), { startIndex: 0 });
       break;
     case "play-all":
-      startQueue(state.tracks.map((track) => track.id), { startIndex: 0 });
+      // La cola sigue el orden que el usuario ve en la lista.
+      startQueue(sortLibraryTracks(state.tracks).map((track) => track.id), { startIndex: 0 });
       break;
     case "offline-save-all":
       openOfflineSaveAll();
@@ -4049,6 +5007,16 @@ const handleAction = async (actionEl) => {
       $$('[data-action="toggle-open-now-on-select"]').forEach((node) => {
         node.setAttribute("aria-checked", String(state.openNowPlayingOnSelect));
       });
+      haptic(6);
+      break;
+    }
+    case "toggle-offline-wifi-only": {
+      state.offlineWifiOnly = !state.offlineWifiOnly;
+      writeJSON(STORAGE.offlineWifiOnly, state.offlineWifiOnly);
+      $$('[data-action="toggle-offline-wifi-only"]').forEach((node) => {
+        node.setAttribute("aria-checked", String(state.offlineWifiOnly));
+      });
+      if (typeof scheduleCloudSync === "function") scheduleCloudSync("settings");
       haptic(6);
       break;
     }
@@ -4374,13 +5342,22 @@ const handleAction = async (actionEl) => {
       openDeleteTrack(actionEl.dataset.id);
       break;
     case "menu-remove-playlist": {
-      await api(`/wavernote/playlists/${playlistId}/tracks/${id}`, { method: "DELETE" });
-      await refreshLibrary();
+      try {
+        await api(`/wavernote/playlists/${playlistId}/tracks/${id}`, { method: "DELETE" });
+        await refreshLibrary();
+        toast("Canción quitada de la playlist.");
+      } catch (err) {
+        if (!isOfflineError(err)) throw err;
+        const playlist = playlistById(playlistId);
+        if (playlist) playlist.trackIds = playlist.trackIds.filter((trackId) => Number(trackId) !== Number(id));
+        queueMutation({ type: "playlist-remove", playlistId: Number(playlistId), trackId: Number(id) });
+        persistLibraryCache();
+        toast("Quitada. Se sincroniza al volver la conexión.");
+      }
       renderSidebarPlaylists();
       renderView({ resetScroll: false });
       updateNowPlaying();
       closeModal(true);
-      toast("Canción quitada de la playlist.");
       break;
     }
     case "confirm-delete-track": {
@@ -4413,11 +5390,46 @@ const handleAction = async (actionEl) => {
     case "playlist-create":
       openPlaylistForm({ trackId: actionEl.dataset.id ? Number(actionEl.dataset.id) : null });
       break;
+    case "queue-save-playlist":
+      if (!state.queue.length) {
+        toast("La cola está vacía.");
+        break;
+      }
+      openPlaylistForm({ trackIds: state.queue.slice() });
+      break;
     case "playlist-edit":
       openPlaylistForm({ playlist: playlistById(actionEl.dataset.id) });
       break;
+    case "album-edit":
+      openAlbumEdit(actionEl.dataset.id);
+      break;
+    case "open-playback-options":
+      openPlaybackOptions();
+      break;
+    case "sleep-set":
+      startSleepTimer(Number(actionEl.dataset.minutes));
+      closeModal(true);
+      break;
+    case "sleep-end":
+      startSleepAtTrackEnd();
+      closeModal(true);
+      break;
+    case "sleep-off":
+      stopSleepTimer({ silent: false });
+      closeModal(true);
+      break;
     case "playlist-delete":
       openDeletePlaylist(actionEl.dataset.id);
+      break;
+    case "playlist-reorder": {
+      const playlist = playlistById(id);
+      if (!playlist) break;
+      state.reorderPlaylist = Number(state.reorderPlaylist) === Number(playlist.id) ? null : playlist.id;
+      renderView({ resetScroll: false });
+      break;
+    }
+    case "playlist-move":
+      movePlaylistTrack(id, Number(actionEl.dataset.dir) || 0);
       break;
     case "confirm-delete-playlist": {
       await api(`/wavernote/playlists/${id}`, { method: "DELETE" });
@@ -4434,15 +5446,25 @@ const handleAction = async (actionEl) => {
       break;
     }
     case "playlist-add-track": {
-      await api(`/wavernote/playlists/${playlistId}/tracks`, {
-        method: "POST",
-        body: { trackId: Number(id) }
-      });
-      await refreshLibrary();
+      const trackId = Number(id);
+      try {
+        await api(`/wavernote/playlists/${playlistId}/tracks`, {
+          method: "POST",
+          body: { trackId }
+        });
+        await refreshLibrary();
+        toast("Canción agregada a la playlist.");
+      } catch (err) {
+        if (!isOfflineError(err)) throw err;
+        const playlist = playlistById(playlistId);
+        if (playlist && !playlist.trackIds.includes(trackId)) playlist.trackIds.push(trackId);
+        queueMutation({ type: "playlist-add", playlistId: Number(playlistId), trackId });
+        persistLibraryCache();
+        toast("Agregada. Se sincroniza al volver la conexión.");
+      }
       renderSidebarPlaylists();
       if (state.route.view === "playlist") renderView({ resetScroll: false });
       closeModal(true);
-      toast("Canción agregada a la playlist.");
       break;
     }
     default:
@@ -4876,6 +5898,21 @@ if (searchInput) {
   });
 }
 
+// Orden de la lista completa. Es una preferencia de vista: no cambia la cola
+// ni el orden manual de las playlists.
+document.addEventListener("change", (event) => {
+  const select =
+    event.target instanceof Element ? event.target.closest("#librarySort") : null;
+  if (!select) return;
+  const value = normalizeLibrarySort(select.value);
+  if (value === state.librarySort) return;
+  state.librarySort = value;
+  writeJSON(STORAGE.librarySort, value);
+  state.rowLimit = 200;
+  renderView({ resetScroll: false });
+  if (typeof scheduleCloudSync === "function") scheduleCloudSync("settings");
+});
+
 scrim?.addEventListener("click", closePanel);
 
 window.addEventListener("resize", () => {
@@ -4916,6 +5953,10 @@ document.addEventListener("keydown", (event) => {
     }
     if (state.panelOpen) {
       closePanel();
+      return;
+    }
+    if (selection.active) {
+      setSelectionMode(false);
       return;
     }
     searchInput?.blur();

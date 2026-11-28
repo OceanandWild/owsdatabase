@@ -44,7 +44,7 @@ const els = {
   npNextArt: $("#npNextArt"),
   npNextTitle: $("#npNextTitle"),
   npNextArtist: $("#npNextArtist"),
-  npNextCount: $("#npNextCount"),
+  npNextTimer: $("#npNextTimer"),
   quickPlayer: $("#quickPlayer"),
   quickCover: $("#quickCover"),
   quickTitle: $("#quickTitle"),
@@ -56,7 +56,7 @@ const els = {
   barNextArt: $("#barNextArt"),
   barNextTitle: $("#barNextTitle"),
   barNextArtist: $("#barNextArtist"),
-  barNextCount: $("#barNextCount")
+  barNextTimer: $("#barNextTimer")
 };
 
 const currentTrack = () => trackById(state.currentTrackId);
@@ -227,10 +227,11 @@ engine.onBuffering = (buffering) => {
 // refrescarlos en cada cuadro pesa el hilo principal y la app se traba
 // justo cuando está sonando la canción.
 const PROGRESS_INTERVAL_MS = 100;
-// La posición también se guarda en el teléfono cada segundo, en una clave
-// chica aparte. Así un cierre forzado de Android no depende de que llegue a
-// ejecutarse pagehide y solo puede perder menos de un segundo.
-const PLAYBACK_POSITION_SAVE_MS = 1000;
+const VIZ_ANDROID = /Android/i.test(navigator.userAgent || "");
+// La posición también se guarda en el teléfono, en una clave chica aparte.
+// En Android se espacia un poco más para no escribir en cada segundo; un
+// cierre forzado solo puede perder los últimos segundos.
+const PLAYBACK_POSITION_SAVE_MS = VIZ_ANDROID ? 3000 : 1000;
 // Recalcular el tamaño del canvas obliga al navegador a recalcular el
 // layout: una vez por segundo alcanza y evita el jank de cada cuadro.
 const VIZ_MEASURE_INTERVAL_MS = 1000;
@@ -943,14 +944,51 @@ const fillNextCard = (track) => {
 
 // La letra se muestra tal cual la escribió el usuario: solo se escapa el
 // texto para que el navegador no interprete etiquetas.
+let lyricsLoadingId = 0;
+
+const requestLyricsPane = (track) => {
+  if (!track || lyricsLoadingId === track.id) return;
+  lyricsLoadingId = track.id;
+
+  ensureTrackLyrics(track)
+    .catch(() => {
+      track.lyricsLoadFailed = true;
+    })
+    .finally(() => {
+      if (lyricsLoadingId === track.id) lyricsLoadingId = 0;
+      if (Number(currentTrack()?.id) === Number(track.id)) updateLyricsPane(track);
+    });
+};
+
 const updateLyricsPane = (track) => {
   const box = els.npLyrics;
   if (!box) return;
 
   if (!track) {
+    lyricsLoadingId = 0;
     box.innerHTML = `
       <div class="np__lyrics-head"><h3>Letra</h3></div>
       <p class="np__lyrics-empty">Elegí una canción para ver su letra.</p>`;
+    return;
+  }
+
+  // La biblioteca llega sin letras: se piden al abrir esta canción.
+  if (track.lyrics === undefined && track.hasLyrics) {
+    if (track.lyricsLoadFailed) {
+      box.innerHTML = `
+        <div class="np__lyrics-head"><h3>Letra</h3></div>
+        <div class="np__lyrics-empty">
+          <p>No se pudo cargar la letra.</p>
+          <button class="btn btn--soft btn--small" type="button" data-action="lyrics-retry" data-id="${track.id}">
+            ${icon("refresh")} Reintentar
+          </button>
+        </div>`;
+      return;
+    }
+    requestLyricsPane(track);
+    box.innerHTML = `
+      <div class="np__lyrics-head"><h3>Letra</h3></div>
+      <p class="np__lyrics-empty np__lyrics-loading">Cargando letra…</p>`;
     return;
   }
 
@@ -981,6 +1019,58 @@ const setCardHidden = (node, hidden) => {
   if (node && node.hidden !== hidden) node.hidden = hidden;
 };
 
+/* La secuencia del aviso «A continuación» arranca antes del tiempo elegido:
+   el rótulo se muestra mientras la canción todavía no entró en la ventana, y
+   la portada, el título y el contador aparecen justo cuando faltan los
+   segundos configurados. Así el contador arranca con el tiempo real. */
+const NEXTUP_INTRO_MAX_MS = 2600;
+const NEXTUP_INTRO_MIN_MS = 500;
+const NEXTUP_REVEAL_MS = 900;
+// La portada, el título y el contador entran escalonados; el contador
+// arranca 520 ms después (el mismo retardo que usa la animación CSS). El
+// prólogo se acorta ese tiempo para que el contador aparezca justo en el
+// segundo configurado.
+const NEXTUP_TIMER_DELAY_MS = 520;
+
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+let nextCardKey = "";
+let nextCardPhase = "idle";
+let nextCardTimers = [];
+
+const clearNextCardTimers = () => {
+  nextCardTimers.forEach((timer) => clearTimeout(timer));
+  nextCardTimers = [];
+};
+
+const setNextCardPhase = (phase) => {
+  nextCardPhase = phase;
+  [els.npNextCard, els.barNextCard].forEach((node) => {
+    if (node) node.dataset.phase = phase;
+  });
+};
+
+const setNextCardIntroLength = (ms) => {
+  [els.npNextCard, els.barNextCard].forEach((node) => {
+    if (node) node.style.setProperty("--nextup-intro-ms", `${ms}ms`);
+  });
+};
+
+const startNextCardSequence = (introMs) => {
+  clearNextCardTimers();
+  setNextCardIntroLength(introMs);
+  setNextCardPhase("intro");
+  nextCardTimers.push(
+    setTimeout(() => {
+      setNextCardPhase("reveal");
+      nextCardTimers.push(setTimeout(() => setNextCardPhase("ready"), NEXTUP_REVEAL_MS));
+    }, introMs)
+  );
+};
+
 const updateNextCard = () => {
   const track = currentTrack();
   const next = track ? nextUpTrack() : null;
@@ -990,26 +1080,77 @@ const updateNextCard = () => {
 
   // Con «repetir una» la canción vuelve a empezar: no hay nada «a continuación».
   let show = Boolean(track && next && timing !== "off" && state.repeat !== "one");
+  let lead = 0;
   if (show && timing !== "always") {
     if (duration <= 0) {
       show = false;
     } else {
+      lead = nextCardLeadFor(duration);
       const remaining = Math.max(0, duration - currentTime);
-      show = remaining <= nextCardLeadFor(duration);
+      // Se abre antes del aviso para que la entrada termine justo en el
+      // segundo configurado y el contador no pierda tiempo.
+      show = remaining <= lead + NEXTUP_INTRO_MAX_MS / 1000;
     }
   }
 
   setCardHidden(els.npNextCard, !show);
   setCardHidden(els.barNextCard, !show);
-  if (!show) return;
+
+  if (!show) {
+    if (nextCardPhase !== "idle") {
+      clearNextCardTimers();
+      setNextCardPhase("idle");
+      nextCardKey = "";
+    }
+    return;
+  }
 
   fillNextCard(next);
 
   const remaining = Math.max(0, duration - currentTime);
-  const countdown = duration > 0 ? `en ${formatTime(Math.ceil(remaining))}` : "";
-  [els.npNextCount, els.barNextCount].forEach((node) => {
+  const countdown = duration > 0 ? formatTime(Math.ceil(remaining)) : "";
+  // Las canciones largas suman un dígito: el contador baja un escalón para
+  // no chocar con la portada.
+  const longCountdown = countdown.length >= 5;
+  // La línea del contador se vacía con el tiempo que queda de la ventana.
+  const leadSeconds = timing === "always" ? duration : lead;
+  const progress = leadSeconds > 0 ? clamp(remaining / leadSeconds, 0, 1) : 1;
+  [els.npNextTimer, els.barNextTimer].forEach((node) => {
     if (node && node.textContent !== countdown) node.textContent = countdown;
   });
+  [els.npNextCard, els.barNextCard].forEach((node) => {
+    if (!node) return;
+    node.classList.toggle("is-long", longCountdown);
+    node.style.setProperty("--nextup-progress", progress.toFixed(3));
+  });
+
+  const key = `${track.id}:${next.id}:${timing}`;
+  if (key === nextCardKey) return;
+  nextCardKey = key;
+  clearNextCardTimers();
+
+  if (prefersReducedMotion()) {
+    setNextCardPhase("reveal");
+    nextCardTimers.push(setTimeout(() => setNextCardPhase("ready"), NEXTUP_REVEAL_MS));
+    return;
+  }
+
+  if (timing === "always") {
+    startNextCardSequence(NEXTUP_INTRO_MAX_MS - NEXTUP_TIMER_DELAY_MS);
+    return;
+  }
+
+  const gapMs = Math.round(Math.max(0, remaining - lead) * 1000);
+  const introMs = gapMs - NEXTUP_TIMER_DELAY_MS;
+  if (introMs < NEXTUP_INTRO_MIN_MS) {
+    // Si se llegó tarde (por ejemplo al saltar cerca del final), la entrada
+    // se hace corta pero igual muestra el contador con el tiempo real.
+    setNextCardPhase("reveal");
+    nextCardTimers.push(setTimeout(() => setNextCardPhase("ready"), NEXTUP_REVEAL_MS));
+    return;
+  }
+
+  startNextCardSequence(Math.min(NEXTUP_INTRO_MAX_MS - NEXTUP_TIMER_DELAY_MS, introMs));
 };
 
 // Mueve una canción al primer lugar de la cola sin tocar la que está sonando.
@@ -1275,8 +1416,7 @@ const startQueue = (ids, options = {}) => {
   if (shuffle) {
     const first = queue[index];
     const rest = queue.filter((id) => id !== first);
-    shuffleArray(rest);
-    queue = [first, ...rest];
+    queue = [first, ...shuffleTracksByArtist(rest)];
     index = 0;
   }
 
@@ -1295,7 +1435,165 @@ const playbackFailureMessage = (track, fallback) => {
   return fallback;
 };
 
-const playCurrent = () => {
+/* ------------------------------------------------------------
+   Volumen, fundido y temporizador
+   ------------------------------------------------------------ */
+
+let playbackFadeToken = 0;
+
+const trackGainFactor = () => {
+  if (!state.normalize) return 1;
+  const gain = Number(currentTrack()?.gainDb);
+  if (!Number.isFinite(gain) || !gain) return 1;
+  return Math.pow(10, clamp(gain, -24, 24) / 20);
+};
+
+const playbackTargetVolume = () =>
+  clamp(state.volume * trackGainFactor() * (state.ducked ? 0.35 : 1), 0, 1);
+
+const applyPlaybackVolume = () => {
+  engine.setVolume(playbackTargetVolume());
+};
+
+const fadeVolumeIn = (duration = 800, alreadySilent = false) => {
+  const token = ++playbackFadeToken;
+  const target = playbackTargetVolume();
+  if (!state.fadeTracks || duration <= 0) {
+    engine.setVolume(target);
+    return;
+  }
+  const start = performance.now();
+  if (!alreadySilent) engine.setVolume(0);
+  const step = (now) => {
+    if (token !== playbackFadeToken) return;
+    const ratio = clamp((now - start) / duration, 0, 1);
+    engine.setVolume(target * ratio);
+    if (ratio < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+};
+
+const fadeOutAndPause = (duration = 4000) => {
+  const token = ++playbackFadeToken;
+  const from = playbackTargetVolume();
+  const start = performance.now();
+  const total = Math.max(80, duration);
+  let finished = false;
+
+  const finish = () => {
+    if (finished || token !== playbackFadeToken) return;
+    finished = true;
+    engine.pause();
+    engine.setVolume(playbackTargetVolume());
+    state.isPlaying = false;
+    state.currentTime = clamp(engine.getTime(), 0, state.duration);
+    updatePlayButton();
+    updateHighlights();
+    updateProgressUI();
+    renderQueue();
+    syncMediaSessionState();
+    syncPlaybackState();
+  };
+
+  const step = (now) => {
+    if (finished || token !== playbackFadeToken) return;
+    const ratio = clamp((now - start) / total, 0, 1);
+    engine.setVolume(from * (1 - ratio));
+    if (ratio < 1) {
+      requestAnimationFrame(step);
+      return;
+    }
+    finish();
+  };
+
+  requestAnimationFrame(step);
+  // Con la pantalla apagada el navegador frena los cuadros: el temporizador
+  // cierra el fundido igual y la música no queda sonando de madrugada.
+  window.setTimeout(finish, total + 250);
+};
+
+const updateSleepUI = () => {
+  const button = $("#sleepBtn");
+  const badge = $("#sleepBadge");
+  if (!button || !badge) return;
+  const active = state.sleepTimer !== "off";
+  button.classList.toggle("is-active", active);
+  badge.hidden = !active;
+  badge.textContent = active ? (state.sleepTimer === "end" ? "FIN" : `${state.sleepTimer}m`) : "";
+};
+
+const stopSleepTimer = ({ silent = true } = {}) => {
+  window.clearTimeout(state.sleepTimeout);
+  state.sleepTimeout = 0;
+  state.sleepUntil = 0;
+  state.sleepTimer = "off";
+  playbackFadeToken += 1;
+  applyPlaybackVolume();
+  updateSleepUI();
+  if (!silent) toast("Temporizador desactivado.");
+};
+
+const sleepTimerExpired = () => {
+  if (state.sleepTimer === "off") return;
+  state.sleepTimer = "off";
+  state.sleepUntil = 0;
+  state.sleepTimeout = 0;
+  playbackFadeToken += 1;
+  updateSleepUI();
+  fadeOutAndPause(4500);
+  toast("Temporizador: la música se apaga en unos segundos.");
+};
+
+const startSleepTimer = (minutes) => {
+  const value = Number(minutes);
+  if (!Number.isFinite(value) || value <= 0) {
+    stopSleepTimer({ silent: false });
+    return;
+  }
+  window.clearTimeout(state.sleepTimeout);
+  playbackFadeToken += 1;
+  applyPlaybackVolume();
+
+  const ms = value * 60000;
+  state.sleepTimer = String(value);
+  state.sleepUntil = Date.now() + ms;
+  // El fundido arranca un poco antes de la hora elegida.
+  const delay = Math.max(0, ms - 4500);
+  state.sleepTimeout = window.setTimeout(sleepTimerExpired, delay);
+  updateSleepUI();
+  toast(`La música se apaga en ${value} ${value === 1 ? "minuto" : "minutos"}.`);
+};
+
+const startSleepAtTrackEnd = () => {
+  window.clearTimeout(state.sleepTimeout);
+  state.sleepTimeout = 0;
+  state.sleepUntil = 0;
+  state.sleepTimer = "end";
+  updateSleepUI();
+  toast("La música se apaga al terminar esta canción.");
+};
+
+const finishSleepAtTrackEnd = () => {
+  window.clearTimeout(state.sleepTimeout);
+  state.sleepTimeout = 0;
+  state.sleepUntil = 0;
+  state.sleepTimer = "off";
+  state.isPlaying = false;
+  state.ending = false;
+  engine.stop();
+  state.currentTime = state.duration;
+  applyPlaybackVolume();
+  updateSleepUI();
+  updatePlayButton();
+  updateHighlights();
+  updateProgressUI();
+  renderQueue();
+  syncMediaSessionState();
+  syncPlaybackState();
+  toast("Temporizador: la música se detuvo.");
+};
+
+const playCurrent = ({ crossfade = 0 } = {}) => {
   const id = state.queue[state.queueIndex];
   const track = trackById(id);
   if (!track) {
@@ -1303,13 +1601,20 @@ const playCurrent = () => {
     return;
   }
 
-  engine.stop();
+  const crossfadeSeconds = Math.max(0, Number(crossfade) || 0);
+  state.crossfading = Boolean(crossfadeSeconds);
+  if (!crossfadeSeconds) {
+    engine.stop();
+    if (state.fadeTracks) engine.setVolume(0);
+    else applyPlaybackVolume();
+  }
   state.currentTrackId = track.id;
   pendingPlayId = track.id;
   state.duration = Number(track.duration) || 0;
   state.currentTime = 0;
   state.isPlaying = true;
   state.ending = false;
+  state.ducked = false;
 
   rememberTrack(track.id);
   updateNowPlaying();
@@ -1318,12 +1623,24 @@ const playCurrent = () => {
   syncPlaybackState();
 
   engine
-    .start(track, 0)
+    .start(track, 0, { crossfade: crossfadeSeconds })
     .then((ok) => {
+      if (crossfadeSeconds) state.crossfading = false;
+      if (!ok && crossfadeSeconds) {
+        // Si el cruce no arrancó, se reintenta como cambio normal para no
+        // dejar la cola trabada en silencio.
+        playCurrent();
+        return;
+      }
       if (ok) {
+        if (!crossfadeSeconds) fadeVolumeIn(900, state.fadeTracks);
+        // En un cruce el volumen maestro todavía tenía la normalización de la
+        // pista anterior; se actualiza cuando la nueva ya está sonando.
+        else applyPlaybackVolume();
         flushPendingPlay();
         prefetchNext();
       } else {
+        applyPlaybackVolume();
         state.isPlaying = false;
         updatePlayButton();
         updateHighlights();
@@ -1339,6 +1656,8 @@ const playCurrent = () => {
       syncMediaSessionState();
     })
     .catch(() => {
+      state.crossfading = false;
+      applyPlaybackVolume();
       state.isPlaying = false;
       updatePlayButton();
       updateHighlights();
@@ -1359,6 +1678,10 @@ const togglePlay = () => {
 
   if (state.isPlaying) {
     state.currentTime = clamp(engine.getTime(), 0, state.duration);
+    if (state.fadeTracks) {
+      fadeOutAndPause(220);
+      return;
+    }
     engine.pause();
     state.isPlaying = false;
     updatePlayButton();
@@ -1372,6 +1695,9 @@ const togglePlay = () => {
 
   if (state.duration && state.currentTime >= state.duration - 0.35) state.currentTime = 0;
   state.isPlaying = true;
+  state.ducked = false;
+  if (state.fadeTracks) engine.setVolume(0);
+  else applyPlaybackVolume();
   updatePlayButton();
   updateHighlights();
   renderQueue();
@@ -1382,9 +1708,11 @@ const togglePlay = () => {
     .start(track, state.currentTime)
     .then((ok) => {
       if (ok) {
+        fadeVolumeIn(650, state.fadeTracks);
         flushPendingPlay();
         prefetchNext();
       } else {
+        applyPlaybackVolume();
         state.isPlaying = false;
         updatePlayButton();
         updateHighlights();
@@ -1396,7 +1724,13 @@ const togglePlay = () => {
       }
       syncMediaSessionState();
     })
-    .catch(() => {});
+    .catch(() => {
+      state.crossfading = false;
+      applyPlaybackVolume();
+      state.isPlaying = false;
+      updatePlayButton();
+      updateHighlights();
+    });
 };
 
 const seekTo = (seconds) => {
@@ -1430,14 +1764,13 @@ const autoQueueCandidates = (count = 24) => {
 
   const fresh = pool.filter((id) => !recent.has(id));
   const base = fresh.length >= Math.min(4, pool.length) ? fresh : pool;
-  return shuffleArray(base.slice()).slice(0, Math.max(1, Math.min(count, base.length)));
+  return shuffleTracksByArtist(base).slice(0, Math.max(1, Math.min(count, base.length)));
 };
 
 const startAutoQueue = () => {
   const ids = autoQueueCandidates(24);
   if (!ids.length) return false;
 
-  shuffleArray(ids);
   state.shuffle = false;
   state.baseQueue = null;
   state.queue = ids;
@@ -1499,8 +1832,16 @@ const stopAtQueueEnd = () => {
 };
 
 const handleTrackEnd = () => {
+  // Mientras el motor cruza dos pistas, el final del elemento viejo no debe
+  // hacer avanzar la cola otra vez.
+  if (state.crossfading) return;
   if (state.ending) return;
   state.ending = true;
+
+  if (state.sleepTimer === "end") {
+    finishSleepAtTrackEnd();
+    return;
+  }
 
   if (state.repeat === "one") {
     playCurrent();
@@ -1577,8 +1918,8 @@ const toggleShuffle = () => {
     const rest = state.queue.filter(
       (id) => Number(id) !== Number(currentId) && !isRandomExcluded(id)
     );
-    shuffleArray(rest);
-    state.queue = currentId ? [currentId, ...rest] : rest;
+    const shuffled = shuffleTracksByArtist(rest);
+    state.queue = currentId ? [currentId, ...shuffled] : shuffled;
     state.queueIndex = 0;
     toast(
       rest.length
@@ -1632,6 +1973,11 @@ const toggleLike = async (id) => {
     await api(`/wavernote/tracks/${track.id}/like`, { method: wasLiked ? "DELETE" : "POST" });
     toast(wasLiked ? "Quitado de Me gusta" : "Guardado en Me gusta");
   } catch (err) {
+    if (typeof isOfflineError === "function" && isOfflineError(err)) {
+      queueMutation({ type: wasLiked ? "unlike" : "like", trackId: track.id });
+      toast(wasLiked ? "Quitado de Me gusta. Se sincroniza al volver la conexión." : "Guardado en Me gusta. Se sincroniza al volver la conexión.");
+      return;
+    }
     if (wasLiked) state.liked.add(track.id);
     else state.liked.delete(track.id);
     updateHighlights();
@@ -1644,7 +1990,8 @@ const toggleLike = async (id) => {
 const setVolume = (value) => {
   state.volume = clamp(Number(value) || 0, 0, 1);
   if (state.volume > 0) state.muted = false;
-  engine.setVolume(state.volume);
+  playbackFadeToken += 1;
+  applyPlaybackVolume();
   engine.setMuted(state.muted);
   saveVolume();
   updateVolumeUI();
@@ -1920,6 +2267,13 @@ window.WaverNoteMediaControls = {
       return;
     }
 
+    if (value === "duck:1" || value === "duck:0") {
+      state.ducked = value === "duck:1";
+      applyPlaybackVolume();
+      syncNativeMedia(true);
+      return;
+    }
+
     if (value === "play") {
       if (!state.isPlaying) togglePlay();
     } else if (value === "pause") {
@@ -2062,6 +2416,7 @@ let vizPeaks = [];
 let vizBinKey = "";
 let vizFrequencyEdges = [];
 let vizLastFrame = 0;
+let vizLastPaint = 0;
 let vizGradient = null;
 let vizGradientHeight = 0;
 let vizGradientContext = null;
@@ -2096,7 +2451,10 @@ let vizObserver = null;
 let vizVisible = true;
 
 const VIZ_MIN_BARS = 24;
-const VIZ_MAX_BARS = 60;
+// En Android conviene menos detalle: el WebView comparte el hilo principal con
+// la interfaz y el reproductor. La forma de las barras se mantiene.
+const VIZ_MAX_BARS = VIZ_ANDROID ? 40 : 60;
+const VIZ_FRAME_INTERVAL = VIZ_ANDROID ? 1000 / 30 : 0;
 
 // Al cambiar el tamaño de la ventana el canvas hay que remedirlo: si no,
 // el visualizador queda con la medida anterior.
@@ -2166,6 +2524,8 @@ const drawVisualizer = (now) => {
   // Con la pestaña en segundo plano o el panel fuera de pantalla no hay nada
   // que mirar: seguir dibujando solo consume CPU y traba el resto de la app.
   if (document.hidden || !vizVisible) return;
+  if (VIZ_FRAME_INTERVAL && now - vizLastPaint < VIZ_FRAME_INTERVAL) return;
+  vizLastPaint = now;
 
   // getBoundingClientRect obliga al navegador a recalcular el layout: pedirlo
   // en cada cuadro trava la app mientras suena. Se mide una vez por segundo.
@@ -2176,7 +2536,7 @@ const drawVisualizer = (now) => {
   const rect = vizRect;
   if (rect.width < 2 || rect.height < 2) return;
 
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, VIZ_ANDROID ? 1.5 : 2);
   const width = Math.round(rect.width * dpr);
   const height = Math.round(rect.height * dpr);
   if (canvas.width !== width || canvas.height !== height) {
@@ -2312,40 +2672,74 @@ const drawVisualizer = (now) => {
     roundedBar(ctx, x, y, barWidth, barHeight, barWidth / 2);
     ctx.fill();
 
-    // Reflejo tenue en el espejo inferior
-    if (barHeight > 3) {
-      const reflectH = Math.min(7, barHeight * 0.2);
-      ctx.globalAlpha = 0.2;
-      roundedBar(ctx, x, baseLineY + 1.5, barWidth, reflectH, barWidth / 2);
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    }
+    // En Android cada trazo extra se nota durante la reproducción. El reflejo
+    // y el brillo superior se reservan para las plataformas que pueden con ellos.
+    if (!VIZ_ANDROID) {
+      // Reflejo tenue en el espejo inferior
+      if (barHeight > 3) {
+        const reflectH = Math.min(7, barHeight * 0.2);
+        ctx.globalAlpha = 0.2;
+        roundedBar(ctx, x, baseLineY + 1.5, barWidth, reflectH, barWidth / 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
 
-    // Reflejo superior tenue: le da el aspecto de vidrio del resto de la app.
-    if (barHeight > 5) {
-      ctx.fillStyle = "rgba(235, 255, 250, 0.42)";
-      roundedBar(ctx, x, y, barWidth, Math.min(1.8, barHeight * 0.22), barWidth / 2);
-      ctx.fill();
-      ctx.fillStyle = gradient;
+      // Reflejo superior tenue: le da el aspecto de vidrio del resto de la app.
+      if (barHeight > 5) {
+        ctx.fillStyle = "rgba(235, 255, 250, 0.42)";
+        roundedBar(ctx, x, y, barWidth, Math.min(1.8, barHeight * 0.22), barWidth / 2);
+        ctx.fill();
+        ctx.fillStyle = gradient;
+      }
     }
   }
 
   // Tapas de pico, apenas por encima de cada barra.
-  const [rr, rg, rb] = themeColors.rim;
-  ctx.fillStyle = `rgba(${rr}, ${rg}, ${rb}, 0.85)`;
-  for (let i = 0; i < count; i += 1) {
-    const peak = vizPeaks[i] || 0;
-    if (peak <= 0.03 || peak * usableHeight < 4) continue;
-    const x = i * (barWidth + gap);
-    const y = baseLineY - peak * usableHeight - 2.6;
-    roundedBar(ctx, x, y, barWidth, 1.6, barWidth / 2);
-    ctx.fill();
+  if (!VIZ_ANDROID) {
+    const [rr, rg, rb] = themeColors.rim;
+    ctx.fillStyle = `rgba(${rr}, ${rg}, ${rb}, 0.85)`;
+    for (let i = 0; i < count; i += 1) {
+      const peak = vizPeaks[i] || 0;
+      if (peak <= 0.03 || peak * usableHeight < 4) continue;
+      const x = i * (barWidth + gap);
+      const y = baseLineY - peak * usableHeight - 2.6;
+      roundedBar(ctx, x, y, barWidth, 1.6, barWidth / 2);
+      ctx.fill();
+    }
   }
 
   // Línea base luminosa: serena en reposo, nítida en reproducción.
   const [br, bg, bb] = themeColors.accent;
   ctx.fillStyle = stats ? `rgba(${br}, ${bg}, ${bb}, 0.24)` : "rgba(148, 178, 212, 0.12)";
   ctx.fillRect(0, baseLineY, rect.width, 1);
+};
+
+// El cruce arranca unos segundos antes del final. Solo se hace cuando hay
+// otra canción esperando: si la cola termina, el cierre normal manda.
+const CROSSFADE_SECONDS = 4;
+
+const crossfadeAvailable = () => {
+  if (!state.fadeTracks) return false;
+  if (!state.isPlaying || state.seeking || state.ending || state.crossfading) return false;
+  if (!state.duration || state.duration < 10) return false;
+  if (state.sleepTimer === "end" || state.repeat === "one") return false;
+  if (state.queueIndex < state.queue.length - 1) return true;
+  return state.repeat === "all" && state.queue.length > 1;
+};
+
+const maybeCrossfade = () => {
+  if (!crossfadeAvailable()) return false;
+  if (engine.getTime() < state.duration - CROSSFADE_SECONDS) return false;
+
+  state.crossfading = true;
+  if (state.queueIndex < state.queue.length - 1) {
+    queueAdvanceFrom = state.queueIndex;
+    state.queueIndex += 1;
+  } else {
+    state.queueIndex = 0;
+  }
+  playCurrent({ crossfade: CROSSFADE_SECONDS });
+  return true;
 };
 
 let uiLoopStarted = false;
@@ -2371,6 +2765,7 @@ const startUiLoop = () => {
         handleTrackEnd();
         return;
       }
+      if (maybeCrossfade()) return;
       state.currentTime = clamp(time, 0, state.duration);
       syncMediaSessionPosition();
       syncNativeMedia();
@@ -2382,6 +2777,8 @@ const startUiLoop = () => {
       const time = engine.getTime();
       if (time >= state.duration - 0.12) {
         handleTrackEnd();
+      } else if (maybeCrossfade()) {
+        // La cola ya avanzó y el motor está cruzando las dos pistas.
       } else {
         state.currentTime = clamp(time, 0, state.duration);
         // Refrescar la barra y el reloj 60 veces por segundo pesa el hilo

@@ -1,7 +1,10 @@
 package com.oceanwildstudios.wavernote
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -69,6 +72,26 @@ object MediaBridge {
   @JavascriptInterface
   fun setPlaybackActive(active: Boolean) {
     isPlaying = active
+  }
+
+  /** Tipo de red actual para la preferencia de descargas solo por Wi-Fi. */
+  @JavascriptInterface
+  fun networkType(): String {
+    val context = activity ?: return "unknown"
+    return try {
+      val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return "unknown"
+      val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return "offline"
+      when {
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+        else -> "other"
+      }
+    } catch (err: Exception) {
+      "unknown"
+    }
   }
 
   /**

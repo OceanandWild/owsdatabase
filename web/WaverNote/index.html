@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#02060f" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="wavernote-version" content="1.3.0" />
+    <meta name="wavernote-version" content="1.3.1" />
     <meta
       name="description"
       content="WaverNote: tu biblioteca musical personal. Subí tus propios archivos y escuchalos desde tu cuenta Surface."
@@ -448,7 +448,7 @@
         <button class="side-version" type="button" data-action="open-updates" data-wavernote-update title="Buscar actualizaciones">
           <span class="side-version__dot" aria-hidden="true"></span>
           <span class="side-version__meta">
-            <strong data-wavernote-version>v1.3.0</strong>
+            <strong data-wavernote-version>v1.3.1</strong>
             <small>Actualizaciones</small>
           </span>
         </button>
@@ -512,6 +512,18 @@
               <span>Copia guardada</span>
             </span>
 
+            <button
+              class="offline-badge sync-badge"
+              id="syncBadge"
+              type="button"
+              data-action="open-sync-panel"
+              title="Cambios guardados en este dispositivo, pendientes de subir"
+              hidden
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-cloud"></use></svg>
+              <span><strong id="syncCount">0</strong> sin subir</span>
+            </button>
+
             <div class="notif" id="notifRoot" hidden>
               <button
                 class="icon-btn notif__button"
@@ -568,6 +580,19 @@
             </button>
           </div>
         </header>
+
+        <div class="select-bar" id="selectBar" role="region" aria-label="Canciones seleccionadas" hidden>
+          <strong class="select-bar__count" id="selectCount">0 seleccionadas</strong>
+          <div class="select-bar__actions">
+            <button class="btn btn--soft btn--small" type="button" data-action="select-all">Todas</button>
+            <button class="btn btn--soft btn--small" type="button" data-action="select-playlist">Playlist</button>
+            <button class="btn btn--soft btn--small" type="button" data-action="select-offline">Descargar</button>
+            <button class="btn btn--soft btn--small select-bar__danger" type="button" data-action="select-delete">Eliminar</button>
+            <button class="mini-icon select-bar__close" type="button" data-action="select-clear" aria-label="Salir de la selección">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"></use></svg>
+            </button>
+          </div>
+        </div>
 
         <div class="view" id="view" tabindex="-1"></div>
       </main>
@@ -632,13 +657,16 @@
               <canvas id="viz" class="viz"></canvas>
             </div>
 
-            <div class="np__next" id="npNextCard" hidden>
-              <button class="np__next-main" type="button" data-action="next-card-open" aria-label="Ver la próxima canción en la cola">
-                <span class="np__next-art" id="npNextArt"></span>
-                <span class="np__next-copy">
-                  <span class="np__next-label">A continuación <span class="np__next-count" id="npNextCount"></span></span>
-                  <strong id="npNextTitle"></strong>
-                  <small id="npNextArtist"></small>
+            <div class="np__next nextup" id="npNextCard" hidden data-phase="idle">
+              <span class="nextup__intro" aria-hidden="true">A continuación</span>
+              <button class="nextup__hit" type="button" data-action="next-card-open" aria-label="Ver la próxima canción en la cola">
+                <span class="nextup__body">
+                  <span class="nextup__timer" id="npNextTimer" aria-hidden="true"></span>
+                  <span class="nextup__art" id="npNextArt"></span>
+                  <span class="nextup__copy">
+                    <strong id="npNextTitle"></strong>
+                    <small id="npNextArtist"></small>
+                  </span>
                 </span>
               </button>
               <span class="np__next-tools">
@@ -707,6 +735,16 @@
                     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-plus"></use></svg>
                     <span>Agregar</span>
                   </button>
+                  <button
+                    class="btn btn--soft btn--small np__queue-save"
+                    type="button"
+                    data-action="queue-save-playlist"
+                    aria-label="Guardar la cola como playlist"
+                    title="Guardar la cola como playlist"
+                  >
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-list"></use></svg>
+                    <span>Guardar</span>
+                  </button>
                 </div>
               </div>
               <p class="np__queue-hint" id="npQueueHint">
@@ -724,14 +762,16 @@
 
       <!-- ================= Reproductor ================= -->
       <footer class="player" aria-label="Reproductor">
-        <button class="bar-next" id="barNextCard" type="button" data-action="next-card-open" hidden aria-label="Ver la próxima canción en la cola">
-          <span class="bar-next__art" id="barNextArt"></span>
-          <span class="bar-next__copy">
-            <span>A continuación <span id="barNextCount"></span></span>
-            <strong id="barNextTitle"></strong>
-            <small id="barNextArtist"></small>
+        <button class="bar-next nextup" id="barNextCard" type="button" data-action="next-card-open" hidden aria-label="Ver la próxima canción en la cola" data-phase="idle">
+          <span class="nextup__intro" aria-hidden="true">A continuación</span>
+          <span class="nextup__body">
+            <span class="nextup__timer" id="barNextTimer" aria-hidden="true"></span>
+            <span class="nextup__art" id="barNextArt"></span>
+            <span class="nextup__copy">
+              <strong id="barNextTitle"></strong>
+              <small id="barNextArtist"></small>
+            </span>
           </span>
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
         </button>
 
         <div class="quick-player" id="quickPlayer" aria-hidden="true">
@@ -811,6 +851,10 @@
           <span class="player__tools-divider" aria-hidden="true"></span>
           <button class="icon-btn" id="queueBtn" data-action="toggle-panel" data-tab="queue" aria-label="Ver cola" aria-expanded="false">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-list"></use></svg>
+          </button>
+          <button class="icon-btn sleep-btn" id="sleepBtn" type="button" data-action="open-playback-options" aria-label="Temporizador de sueño y fundido" title="Temporizador de sueño y fundido">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-clock"></use></svg>
+            <span class="sleep-btn__badge" id="sleepBadge" hidden></span>
           </button>
           <div class="volume">
             <button class="icon-btn" id="volBtn" data-action="toggle-mute" aria-label="Silenciar">

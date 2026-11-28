@@ -61,7 +61,8 @@
     pendingProgress: "",
     pendingSignature: "",
     notificationsOpen: false,
-    cardQueued: false
+    cardQueued: false,
+    importingShared: false
   };
 
   /* ------------------------------------------------------------
@@ -1179,6 +1180,63 @@
         reject(err);
       }
     });
+
+  // Archivos que Android entrega con "Abrir con" o "Compartir". Se suben
+  // directo desde el URI temporal, sin copiarlos a la carpeta vigilada.
+  const importSharedFiles = async () => {
+    if (runtime.importingShared || !state.ready || !state.user?.id) return;
+    const api = bridge();
+    if (!api?.consumeSharedFiles) return;
+
+    let payload = null;
+    try {
+      payload = parsePayload(api.consumeSharedFiles());
+    } catch (err) {
+      return;
+    }
+
+    const files = Array.isArray(payload?.files) ? payload.files : [];
+    if (!files.length) return;
+
+    runtime.importingShared = true;
+    let added = 0;
+    let failed = 0;
+
+    try {
+      for (const file of files) {
+        if (!file?.uri) continue;
+        try {
+          await androidUpload(
+            {
+              uri: file.uri,
+              name: file.name || "audio",
+              size: Number(file.size) || 0
+            },
+            {
+              title: file.title || Core.fileStem(file.name || ""),
+              artist: file.artist || "",
+              album: file.album || "",
+              genre: file.genre || "",
+              duration: Number(file.duration) || 0
+            }
+          );
+          added += 1;
+        } catch (err) {
+          failed += 1;
+        }
+      }
+
+      if (added) {
+        await refreshLibrary({ silent: true });
+        toast(`${plural(added, "canción agregada", "canciones agregadas")}.`);
+      }
+      if (failed) {
+        toast(`${plural(failed, "archivo sin agregar", "archivos sin agregar")}.`, "error");
+      }
+    } finally {
+      runtime.importingShared = false;
+    }
+  };
 
   /* ------------------------------------------------------------
      Búsqueda de coincidencias
@@ -2415,6 +2473,7 @@
     runtime.started = true;
     runtime.lastScanStarted = 0;
     runtime.pendingSignature = "";
+    importSharedFiles();
 
     if (runtime.timer) window.clearInterval(runtime.timer);
     runtime.timer = window.setInterval(() => requestScan(), SCAN_INTERVAL_MS);
@@ -2462,7 +2521,11 @@
   };
 
   const onVisible = () => {
-    if (document.visibilityState === "visible") requestScan();
+    if (document.visibilityState !== "visible") return;
+    requestScan();
+    // Si Android entregó un audio mientras la WebView estaba en pausa, se
+    // consume al volver a la app en vez de esperar al próximo arranque.
+    importSharedFiles();
   };
 
   if (runtime.supported) {
@@ -2491,6 +2554,7 @@
     onNativeFolderPicked,
     onNativeScan,
     onNativeUpload: settleUpload,
+    onSharedFiles: () => importSharedFiles(),
     openForget,
     openHelp,
     openNotification,

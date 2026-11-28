@@ -7,25 +7,32 @@
 class WaveEngine {
   constructor() {
     this.audio = new Audio();
+    this.alt = new Audio();
     // "auto" y no "metadata": con metadata el archivo no se pedía hasta
     // apretar play, así que la canción tardaba en arrancar y se frenaba a
     // mitad de tema en cuanto la conexión flojeaba. Con "auto" el navegador
     // va bufferizando por adelantado.
-    this.audio.preload = "auto";
-    this.audio.crossOrigin = "anonymous";
-    this.audio.addEventListener("ended", () => this.onEnded?.());
-    this.audio.addEventListener("loadedmetadata", () => this.onMetadata?.(this.audio.duration || 0));
-    this.audio.addEventListener("error", () => this.onError?.());
+    [this.audio, this.alt].forEach((element) => {
+      element.preload = "auto";
+      element.crossOrigin = "anonymous";
+    });
 
-    // Estados de red del elemento de audio: cuando se queda sin datos hay que
-    // avisarlo, si no la app parece trabada en mitad de la canción.
-    this.audio.addEventListener("waiting", () => this.setBuffering(true));
-    this.audio.addEventListener("stalled", () => this.setBuffering(true));
-    this.audio.addEventListener("playing", () => this.setBuffering(false));
-    this.audio.addEventListener("canplaythrough", () => this.setBuffering(false));
+    // Dos elementos permiten que la canción que entra se superponga con la
+    // que sale. El visualizador escucha la mezcla de los dos.
+    this.slots = [
+      { el: this.audio, gain: 1 },
+      { el: this.alt, gain: 1 }
+    ];
+    this.activeIndex = 0;
+    this.masterVolume = 1;
+    this.crossfadeToken = 0;
+    this.crossfadeAvailable = true;
+    this.gains = [];
+    this.attachElement(this.audio, 0);
+    this.attachElement(this.alt, 1);
 
     this.context = null;
-    this.source = null;
+    this.sources = [];
     this.analyser = null;
     this.levels = null;
     this.waveform = null;
@@ -43,6 +50,74 @@ class WaveEngine {
     this.onMetadata = null;
     this.onError = null;
     this.onBuffering = null;
+  }
+
+  attachElement(element, slot) {
+    element.addEventListener("ended", () => {
+      if (slot === this.activeIndex) this.onEnded?.();
+    });
+    element.addEventListener("loadedmetadata", () => {
+      if (slot === this.activeIndex) this.onMetadata?.(element.duration || 0);
+    });
+    element.addEventListener("error", () => {
+      if (slot === this.activeIndex) this.onError?.();
+    });
+
+    // Estados de red del elemento de audio: cuando se queda sin datos hay que
+    // avisarlo, si no la app parece trabada en mitad de la canción.
+    element.addEventListener("waiting", () => {
+      if (slot === this.activeIndex) this.setBuffering(true);
+    });
+    element.addEventListener("stalled", () => {
+      if (slot === this.activeIndex) this.setBuffering(true);
+    });
+    element.addEventListener("playing", () => {
+      if (slot === this.activeIndex) this.setBuffering(false);
+    });
+    element.addEventListener("canplaythrough", () => {
+      if (slot === this.activeIndex) this.setBuffering(false);
+    });
+  }
+
+  activeElement() {
+    return this.slots[this.activeIndex].el;
+  }
+
+  applyElementVolumes() {
+    const master = clamp(Number(this.masterVolume) || 0, 0, 1);
+    this.slots.forEach((slot) => {
+      slot.el.volume = master;
+    });
+  }
+
+  // La ganancia del cruce se programa en el reloj de Web Audio, no con
+  // requestAnimationFrame: en segundo plano el navegador frena los cuadros y
+  // el fundido quedaría a mitad de camino.
+  setSlotGain(index, value, immediate = true) {
+    const node = this.gains[index];
+    if (!node || !this.context) return;
+    const now = this.context.currentTime;
+    const gain = node.gain;
+    if (typeof gain.cancelScheduledValues === "function") gain.cancelScheduledValues(now);
+    if (immediate) {
+      if (typeof gain.setValueAtTime === "function") gain.setValueAtTime(value, now);
+      else gain.value = value;
+    }
+  }
+
+  scheduleSlotGain(index, fromValue, toValue, seconds) {
+    const node = this.gains[index];
+    if (!node || !this.context) return;
+    const now = this.context.currentTime;
+    const gain = node.gain;
+    if (typeof gain.cancelScheduledValues === "function") gain.cancelScheduledValues(now);
+    if (typeof gain.setValueAtTime === "function") gain.setValueAtTime(fromValue, now);
+    else gain.value = fromValue;
+    if (typeof gain.linearRampToValueAtTime === "function") {
+      gain.linearRampToValueAtTime(toValue, now + Math.max(0.05, seconds));
+    } else {
+      gain.value = toValue;
+    }
   }
 
   setBuffering(value) {
@@ -121,7 +196,6 @@ class WaveEngine {
       }
 
       this.context = new AudioContextClass();
-      this.source = this.context.createMediaElementSource(this.audio);
       this.analyser = this.context.createAnalyser();
       // 1024 muestras dan 512 bandas: suficiente para separar graves, medios
       // y agudos sin que el visualizador se vea repetitivo.
@@ -129,7 +203,27 @@ class WaveEngine {
       this.analyser.smoothingTimeConstant = 0.72;
       this.levels = new Uint8Array(this.analyser.frequencyBinCount);
       this.waveform = new Uint8Array(this.analyser.fftSize);
-      this.source.connect(this.analyser);
+
+      this.sources = [];
+      this.gains = [];
+      this.slots.forEach((slot, index) => {
+        try {
+          const source = this.context.createMediaElementSource(slot.el);
+          const gain = this.context.createGain();
+          gain.gain.value = 1;
+          source.connect(gain);
+          gain.connect(this.analyser);
+          this.sources[index] = source;
+          this.gains[index] = gain;
+        } catch (err) {
+          // Si el navegador no deja crear la segunda fuente, el fundido
+          // sigue funcionando sin superposición.
+          this.sources[index] = null;
+          this.gains[index] = null;
+          if (index > 0) this.crossfadeAvailable = false;
+        }
+      });
+
       this.analyser.connect(this.context.destination);
       return true;
     } catch (err) {
@@ -140,7 +234,7 @@ class WaveEngine {
     }
   }
 
-  async start(track, offset = 0) {
+  async start(track, offset = 0, options = {}) {
     if (!track) return false;
 
     const source = await this.resolveSource(track);
@@ -150,25 +244,62 @@ class WaveEngine {
     }
     this.lastError = "";
 
-    if (this.currentUrl !== source) {
+    this.ensureGraph();
+
+    const crossfadeSeconds = Math.max(0, Number(options.crossfade) || 0);
+    const crossfade =
+      crossfadeSeconds > 0 &&
+      this.crossfadeAvailable &&
+      this.sources.length > 1 &&
+      Boolean(this.sources[0]) &&
+      Boolean(this.sources[1]) &&
+      !this.activeElement().paused &&
+      Number(this.activeElement().readyState) > 0;
+
+    const targetIndex = crossfade ? 1 - this.activeIndex : this.activeIndex;
+    const target = this.slots[targetIndex].el;
+    const sameSource =
+      target.src === source ||
+      (target.currentSrc && target.currentSrc === source);
+
+    if (!sameSource) {
       // Si esta canción ya estaba precargada para el siguiente turno, se suelta
       // el elemento de precarga: si no, el archivo se descargaría dos veces.
       if (this.prefetchUrl === source) this.clearPrefetch();
-      this.currentUrl = source;
-      this.audio.src = source;
+      target.src = source;
       try {
-        this.audio.load();
+        target.load();
       } catch (err) {
         /* algunos navegadores cargan solos */
       }
     }
+    this.currentUrl = source;
 
-    this.ensureGraph();
+    if (crossfade) {
+      // La pista que entra arranca en silencio; el cruce se programa recién
+      // cuando el navegador confirma que puede reproducir.
+      this.slots[this.activeIndex].gain = 1;
+      this.slots[targetIndex].gain = 0;
+      this.setSlotGain(this.activeIndex, 1);
+      this.setSlotGain(targetIndex, 0);
+      this.applyElementVolumes();
+      try {
+        target.currentTime = 0;
+      } catch (err) {
+        /* el navegador ajustará al rango válido */
+      }
+    } else {
+      this.cancelCrossfade();
+      this.slots.forEach((slot) => {
+        slot.gain = 1;
+      });
+      this.applyElementVolumes();
+    }
 
     // Si el archivo todavía no está listo la app queda en "cargando" hasta que
     // empieza a sonar: así se ve que la canción se está preparando y no que
     // la app se quedó trabada.
-    if (Number(this.audio.readyState) < 3) {
+    if (Number(target.readyState) < 3) {
       this.setBuffering(true);
     }
 
@@ -181,59 +312,134 @@ class WaveEngine {
     }
 
     const safeOffset = Number(offset);
-    if (Number.isFinite(safeOffset) && safeOffset > 0.05) {
+    if (!crossfade && Number.isFinite(safeOffset) && safeOffset > 0.05) {
       try {
-        this.audio.currentTime = safeOffset;
+        target.currentTime = safeOffset;
       } catch (err) {
         /* el navegador ajustará al rango válido */
       }
     }
 
+    if (crossfade) this.activeIndex = targetIndex;
+
     try {
-      await this.audio.play();
-      return true;
+      await target.play();
     } catch (err) {
+      if (crossfade) {
+        this.activeIndex = targetIndex === 0 ? 1 : 0;
+        this.slots[targetIndex].gain = 1;
+        this.slots[this.activeIndex].gain = 1;
+        this.setSlotGain(0, 1);
+        this.setSlotGain(1, 1);
+        this.applyElementVolumes();
+      }
       return false;
     }
+
+    if (crossfade) {
+      this.beginCrossfade(targetIndex === 0 ? 1 : 0, targetIndex, crossfadeSeconds);
+    } else {
+      this.applyElementVolumes();
+    }
+    return true;
+  }
+
+  // Cruce suave entre la pista que sale y la que entra. La ganancia de cada
+  // elemento se mueve por separado para que el volumen general del reproductor
+  // siga mandando sobre la mezcla.
+  beginCrossfade(fromIndex, toIndex, seconds) {
+    const token = ++this.crossfadeToken;
+    const from = this.slots[fromIndex];
+    const to = this.slots[toIndex];
+    const duration = Math.max(0.16, Number(seconds) || 0);
+
+    from.gain = 1;
+    to.gain = 0;
+    this.scheduleSlotGain(fromIndex, 1, 0, duration);
+    this.scheduleSlotGain(toIndex, 0, 1, duration);
+
+    // La limpieza puede llegar tarde si el sistema frena los temporizadores en
+    // segundo plano; el audio ya quedó bien programado en el reloj de Web Audio.
+    window.setTimeout(() => {
+      if (token !== this.crossfadeToken) return;
+      try {
+        from.el.pause();
+        from.el.currentTime = 0;
+      } catch (err) {
+        /* noop */
+      }
+      from.gain = 1;
+      to.gain = 1;
+      this.setSlotGain(fromIndex, 1);
+      this.setSlotGain(toIndex, 1);
+    }, duration * 1000 + 60);
+  }
+
+  cancelCrossfade() {
+    this.crossfadeToken += 1;
+    const inactive = this.slots[1 - this.activeIndex];
+    try {
+      inactive.el.pause();
+    } catch (err) {
+      /* noop */
+    }
+    this.slots.forEach((slot) => {
+      slot.gain = 1;
+    });
+    this.setSlotGain(0, 1);
+    this.setSlotGain(1, 1);
+    this.applyElementVolumes();
   }
 
   pause() {
-    this.audio.pause();
+    this.slots.forEach((slot) => {
+      try {
+        slot.el.pause();
+      } catch (err) {
+        /* noop */
+      }
+    });
     this.setBuffering(false);
   }
 
   stop() {
-    this.audio.pause();
+    this.cancelCrossfade();
+    this.slots.forEach((slot) => {
+      try {
+        slot.el.pause();
+        slot.el.currentTime = 0;
+      } catch (err) {
+        /* noop */
+      }
+    });
     this.setBuffering(false);
-    try {
-      this.audio.currentTime = 0;
-    } catch (err) {
-      /* noop */
-    }
   }
 
   seek(seconds) {
     try {
-      this.audio.currentTime = Math.max(0, Number(seconds) || 0);
+      this.activeElement().currentTime = Math.max(0, Number(seconds) || 0);
     } catch (err) {
       /* noop */
     }
   }
 
   getTime() {
-    return Number(this.audio.currentTime) || 0;
+    return Number(this.activeElement().currentTime) || 0;
   }
 
   getDuration() {
-    return Number(this.audio.duration) || 0;
+    return Number(this.activeElement().duration) || 0;
   }
 
   setVolume(value) {
-    this.audio.volume = clamp(Number(value) || 0, 0, 1);
+    this.masterVolume = clamp(Number(value) || 0, 0, 1);
+    this.applyElementVolumes();
   }
 
   setMuted(muted) {
-    this.audio.muted = Boolean(muted);
+    this.slots.forEach((slot) => {
+      slot.el.muted = Boolean(muted);
+    });
   }
 
   getLevels() {

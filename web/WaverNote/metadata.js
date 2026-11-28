@@ -171,6 +171,20 @@ const WNMetadata = (() => {
     return cleanValue(text);
   };
 
+  // TXXX guarda "descripción\0valor": el corte en el primer nulo de
+  // decodeTextFrame dejaría solo la descripción. ReplayGain viaja ahí en MP3.
+  const decodeUserTextFrame = (data) => {
+    if (!data || data.length < 2) return { key: "", value: "" };
+    const encoding = data[0];
+    const text = decodeTextBytes(data.subarray(1), encoding);
+    const nullIndex = text.indexOf("\u0000");
+    if (nullIndex < 0) return { key: cleanValue(text).toUpperCase(), value: "" };
+    return {
+      key: cleanValue(text.slice(0, nullIndex)).toUpperCase(),
+      value: cleanValue(text.slice(nullIndex + 1))
+    };
+  };
+
   const findTextTerminator = (bytes, start, encoding) => {
     if (encoding === 0 || encoding === 3) return findByte(bytes, 0, start);
     for (let i = start; i + 1 < bytes.length; i += 2) {
@@ -299,6 +313,10 @@ const WNMetadata = (() => {
       if (id === "APIC" || id === "PIC") {
         const parsed = parseApicFrame(frame, version);
         if (parsed && (!picture || parsed.picType === 3 || picture.picType !== 3)) picture = parsed;
+      } else if (id === "TXXX" || id === "TXX") {
+        const user = decodeUserTextFrame(frame);
+        if (user.key === "REPLAYGAIN_TRACK_GAIN" && !tags.gain) tags.gain = user.value;
+        if (user.key === "REPLAYGAIN_ALBUM_GAIN" && !tags.albumGain) tags.albumGain = user.value;
       } else {
         const key = {
           TIT2: "title",
@@ -315,7 +333,9 @@ const WNMetadata = (() => {
           TYE: "year",
           TDRC: "year",
           TRCK: "track",
-          TRK: "track"
+          TRK: "track",
+          TPOS: "disc",
+          TPA: "disc"
         }[id];
 
         if (key && !tags[key]) tags[key] = decodeTextFrame(frame);
@@ -464,10 +484,15 @@ const WNMetadata = (() => {
 
   const tagsFromVorbis = (comments) => ({
     title: cleanValue(comments.TITLE),
-    artist: cleanValue(comments.ARTIST || comments.ALBUMARTIST),
+    artist: cleanValue(comments.ARTIST),
+    albumArtist: cleanValue(comments.ALBUMARTIST || comments.ALBUM_ARTIST),
     album: cleanValue(comments.ALBUM),
     genre: cleanValue(comments.GENRE),
-    year: cleanValue(comments.DATE || comments.YEAR)
+    year: cleanValue(comments.DATE || comments.YEAR),
+    track: cleanValue(comments.TRACKNUMBER || comments.TRACK),
+    disc: cleanValue(comments.DISCNUMBER || comments.DISC),
+    gain: cleanValue(comments.REPLAYGAIN_TRACK_GAIN),
+    albumGain: cleanValue(comments.REPLAYGAIN_ALBUM_GAIN)
   });
 
   const readFlac = async (file) => {
@@ -609,7 +634,15 @@ const WNMetadata = (() => {
     }
 
     await forEachAtom(file, ilst.start, ilst.end, async (type, start, end) => {
+      let freeformName = "";
       await forEachAtom(file, start, end, async (dataType, dataStart, dataEnd) => {
+        if ((dataType === "name" || dataType === "mean") && dataEnd - dataStart > 4) {
+          const raw = await readSlice(file, dataStart, dataEnd);
+          const text = cleanValue(utf8(raw.subarray(4)));
+          if (dataType === "name") freeformName = text.toUpperCase();
+          return;
+        }
+
         if (dataType !== "data" || dataEnd - dataStart < 8) return;
 
         const raw = await readSlice(file, dataStart, dataEnd);
@@ -617,6 +650,11 @@ const WNMetadata = (() => {
 
         const typeCode = u32(raw, 0) & 0x00ffffff;
         const payload = raw.subarray(8);
+
+        if (type === "----" && freeformName === "REPLAYGAIN_TRACK_GAIN" && !tags.gain) {
+          tags.gain = cleanValue(utf8(payload));
+          return;
+        }
 
         if (type === "\u00A9nam") tags.title = cleanValue(utf8(payload));
         else if (type === "\u00A9ART") tags.artist = cleanValue(utf8(payload));
@@ -627,6 +665,9 @@ const WNMetadata = (() => {
         else if (type === "gnre" && payload.length >= 2) {
           const index = u16(payload, 0) - 1;
           tags.genre = genreFromIndex(index);
+        } else if ((type === "trkn" || type === "disk") && payload.length >= 4) {
+          const position = u16(payload, 2);
+          if (position > 0) tags[type === "trkn" ? "track" : "disc"] = String(position);
         } else if (type === "covr" && payload.length > 32 && !picture) {
           picture = {
             mime: typeCode === 14 ? "image/png" : normalizeImageMime("", payload),
@@ -750,11 +791,19 @@ const WNMetadata = (() => {
   const WEBM_TAGS = {
     TITLE: "title",
     ARTIST: "artist",
+    ALBUM_ARTIST: "albumArtist",
+    ALBUMARTIST: "albumArtist",
     ALBUM: "album",
     GENRE: "genre",
     DATE: "year",
     DATE_RELEASED: "year",
-    YEAR: "year"
+    YEAR: "year",
+    TRACKNUMBER: "track",
+    PART_NUMBER: "track",
+    DISCNUMBER: "disc",
+    DISC: "disc",
+    REPLAYGAIN_TRACK_GAIN: "gain",
+    REPLAYGAIN_ALBUM_GAIN: "albumGain"
   };
 
   const readWebm = async (file) => {
@@ -1026,15 +1075,43 @@ const WNMetadata = (() => {
     return new File([converted], safeCoverName(baseName, "jpg"), { type: "image/jpeg" });
   };
 
+  // Las etiquetas guardan "3/12" o "03"; solo interesa la posición.
+  const tagPosition = (value, max = 999) => {
+    const match = String(value ?? "").match(/\d{1,4}/);
+    const number = match ? Number(match[0]) : 0;
+    return number > 0 && number <= max ? number : 0;
+  };
+
+  const tagYear = (value) => {
+    const match = String(value ?? "").match(/\d{4}/);
+    if (!match) return null;
+    const year = Number(match[0]);
+    return year >= 1000 && year <= 2999 ? year : null;
+  };
+
+  // ReplayGain viene como "-7.23 dB". Se limita para que una etiqueta rota
+  // no deje una canción muda ni ensordecedora.
+  const tagGain = (value) => {
+    const match = String(value ?? "").match(/[-+]?\d+(?:[.,]\d+)?/);
+    if (!match) return null;
+    const gain = Number(match[0].replace(",", "."));
+    if (!Number.isFinite(gain)) return null;
+    return Math.max(-24, Math.min(24, Math.round(gain * 100) / 100));
+  };
+
   const fallbackMetadata = (file) => {
     const guessed = guessFromFilename(file?.name);
     return {
       title: guessed.title,
       artist: guessed.artist,
       album: "",
+      albumArtist: "",
       genre: "",
       year: "",
+      track: "",
+      disc: "",
       duration: 0,
+      gainDb: null,
       coverBlob: null,
       hasTags: false
     };
@@ -1100,16 +1177,97 @@ const WNMetadata = (() => {
       }
     }
 
+    const albumArtist = cleanValue(tags.albumArtist);
     return {
       title: cleanValue(tags.title) || guessed.title,
-      artist: cleanValue(tags.artist) || guessed.artist,
+      artist: cleanValue(tags.artist) || albumArtist || guessed.artist,
+      albumArtist: albumArtist || cleanValue(tags.artist) || guessed.artist,
       album: cleanValue(tags.album),
       genre: cleanValue(tags.genre),
-      year: cleanValue(tags.year),
+      year: tagYear(tags.year),
+      trackNo: tagPosition(tags.track),
+      discNo: tagPosition(tags.disc, 99),
+      gainDb: tagGain(tags.gain),
       duration,
       coverBlob,
       hasTags: Boolean(cleanValue(tags.title) || cleanValue(tags.artist) || cleanValue(tags.album))
     };
+  };
+
+  /* ------------------------------------------------------------
+     Normalización de volumen
+     ------------------------------------------------------------ */
+
+  // Cuando el archivo no trae ReplayGain se mide una vez, al importarlo, con
+  // un RMS conservador. El objetivo no es "sonar fuerte" sino emparejar
+  // canciones: por eso el ajuste se limita a ±6 dB y nunca se recorta el pico.
+  const GAIN_TARGET_RMS_DB = -15;
+  const GAIN_MAX_DB = 6;
+  const GAIN_MAX_BYTES = 64 * 1024 * 1024;
+  const GAIN_MAX_SECONDS = 12 * 60;
+  const GAIN_DECODE_TIMEOUT_MS = 20000;
+
+  const measureGain = async (file) => {
+    if (!file || !file.size || file.size > GAIN_MAX_BYTES) return null;
+    if (!isAudioFile(file)) return null;
+
+    const OfflineContext = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!OfflineContext) return null;
+
+    let buffer = null;
+    let context = null;
+    try {
+      const bytes = await file.arrayBuffer();
+      context = new OfflineContext(1, 1, 44100);
+      buffer = await Promise.race([
+        context.decodeAudioData(bytes),
+        new Promise((resolve) => window.setTimeout(() => resolve(null), GAIN_DECODE_TIMEOUT_MS))
+      ]);
+    } catch (err) {
+      buffer = null;
+    } finally {
+      try {
+        context?.close?.();
+      } catch (err) {
+        /* el contexto se descarta igual */
+      }
+    }
+
+    if (!buffer || !buffer.length) return null;
+    if (Number(buffer.duration) > GAIN_MAX_SECONDS) return null;
+
+    try {
+      const channels = Math.min(2, Math.max(1, buffer.numberOfChannels));
+      const step = Math.max(1, Math.floor(buffer.length / 240000));
+      let squares = 0;
+      let count = 0;
+      let peak = 0;
+
+      for (let channel = 0; channel < channels; channel += 1) {
+        const data = buffer.getChannelData(channel);
+        for (let index = 0; index < data.length; index += step) {
+          const sample = data[index];
+          squares += sample * sample;
+          const absolute = Math.abs(sample);
+          if (absolute > peak) peak = absolute;
+          count += 1;
+        }
+      }
+
+      if (!count || peak < 0.0005) return null;
+      const rms = Math.sqrt(squares / count);
+      if (!rms) return null;
+
+      let gainDb = GAIN_TARGET_RMS_DB - 20 * Math.log10(rms);
+      if (peak > 0.001) {
+        gainDb = Math.min(gainDb, 20 * Math.log10(0.98 / peak));
+      }
+      gainDb = Math.max(-GAIN_MAX_DB, Math.min(GAIN_MAX_DB, gainDb));
+      if (Math.abs(gainDb) < 0.5) return 0;
+      return Math.round(gainDb * 10) / 10;
+    } catch (err) {
+      return null;
+    }
   };
 
   return {
@@ -1117,6 +1275,7 @@ const WNMetadata = (() => {
     guessFromFilename,
     fallbackMetadata,
     readTrackMetadata,
+    measureGain,
     prepareCoverForUpload
   };
 })();

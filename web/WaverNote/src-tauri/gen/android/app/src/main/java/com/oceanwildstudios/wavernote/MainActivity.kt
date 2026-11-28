@@ -27,6 +27,15 @@ class MainActivity : TauriActivity() {
     WatchedFolderBridge.attachActivity(this)
     super.onCreate(savedInstanceState)
     onBackPressedDispatcher.addCallback(this, backCallback)
+    WatchedFolderBridge.enqueueSharedIntent(intent)
+  }
+
+  // "Abrir con" y "Compartir" llegan acá cuando la app ya estaba abierta:
+  // el mismo puente que lee la carpeta vigilada se encarga de subirlos.
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    WatchedFolderBridge.enqueueSharedIntent(intent)
   }
 
   override fun onWebViewCreate(webView: WebView) {

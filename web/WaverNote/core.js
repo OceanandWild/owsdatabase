@@ -58,6 +58,36 @@ const shuffleArray = (array) => {
   return array;
 };
 
+// Aleatorio con memoria de artista: después de mezclar, si dos canciones
+// seguidas son del mismo artista se busca otra más adelante. No es una regla
+// rígida (si no hay variedad, el orden queda igual), solo evita rachas.
+const shuffleTracksByArtist = (ids) => {
+  const list = shuffleArray((ids || []).slice());
+  const artistOf = (id) => {
+    const track = state.trackById.get(Number(id));
+    return normalize(track?.artist || track?.albumArtist || "");
+  };
+
+  for (let index = 1; index < list.length; index += 1) {
+    const previous = artistOf(list[index - 1]);
+    if (!previous || artistOf(list[index]) !== previous) continue;
+
+    let candidate = -1;
+    const limit = Math.min(list.length, index + 16);
+    for (let next = index + 1; next < limit; next += 1) {
+      if (artistOf(list[next]) !== previous) {
+        candidate = next;
+        break;
+      }
+    }
+    if (candidate > 0) {
+      [list[index], list[candidate]] = [list[candidate], list[index]];
+    }
+  }
+
+  return list;
+};
+
 const icon = (name, className = "") =>
   `<svg class="icon ${className}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-${name}"></use></svg>`;
 
@@ -102,7 +132,47 @@ const API_BASE = resolveApiBase();
 const TOKEN_KEY = "ocean_pay_token";
 const USER_KEY = "ocean_pay_user";
 
+// Las escrituras se agrupan y se hacen cuando el hilo principal está libre.
+// Guardar varias veces por interacción (por ejemplo, mientras se sube una
+// carpeta) bloqueaba el WebView de Android y se sentía como un congelamiento.
+const pendingJSONWrites = new Map();
+let pendingJSONTimer = 0;
+let pendingJSONIdle = 0;
+
+const flushJSONWrites = () => {
+  if (pendingJSONTimer) {
+    window.clearTimeout(pendingJSONTimer);
+    pendingJSONTimer = 0;
+  }
+  if (pendingJSONIdle) {
+    if (typeof window.cancelIdleCallback === "function") {
+      window.cancelIdleCallback(pendingJSONIdle);
+    }
+    pendingJSONIdle = 0;
+  }
+  if (!pendingJSONWrites.size) return;
+  const writes = Array.from(pendingJSONWrites);
+  pendingJSONWrites.clear();
+  writes.forEach(([key, value]) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (err) {
+      /* modo privado o almacenamiento lleno */
+    }
+  });
+};
+
+const writeJSONNow = (key, value) => {
+  pendingJSONWrites.delete(key);
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    /* modo privado o almacenamiento lleno */
+  }
+};
+
 const readJSON = (key, fallback) => {
+  if (pendingJSONWrites.has(key)) return pendingJSONWrites.get(key);
   try {
     const raw = localStorage.getItem(key);
     return raw === null ? fallback : JSON.parse(raw);
@@ -112,12 +182,28 @@ const readJSON = (key, fallback) => {
 };
 
 const writeJSON = (key, value) => {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (err) {
-    /* modo privado o almacenamiento lleno */
-  }
+  pendingJSONWrites.set(key, value);
+  if (pendingJSONTimer || pendingJSONIdle) return;
+  pendingJSONTimer = window.setTimeout(() => {
+    pendingJSONTimer = 0;
+    if (typeof window.requestIdleCallback === "function") {
+      pendingJSONIdle = window.requestIdleCallback(() => {
+        pendingJSONIdle = 0;
+        flushJSONWrites();
+      }, { timeout: 400 });
+      return;
+    }
+    flushJSONWrites();
+  }, 80);
 };
+
+// Si Android cierra la app o la manda al fondo, lo pendiente se escribe antes
+// de que el WebView se detenga.
+window.addEventListener("pagehide", flushJSONWrites);
+window.addEventListener("beforeunload", flushJSONWrites);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushJSONWrites();
+});
 
 const getToken = () => {
   try {
@@ -165,11 +251,12 @@ const saveSession = (token, user) => {
     id: resolveUserId(user, token || getToken()),
     username: user?.username || ""
   };
-  writeJSON(USER_KEY, safeUser);
+  writeJSONNow(USER_KEY, safeUser);
   return safeUser;
 };
 
 const clearSession = () => {
+  pendingJSONWrites.delete(USER_KEY);
   try {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
@@ -196,8 +283,16 @@ const apiErrorMessage = (status, text, fallback) => {
 };
 
 const api = async (path, options = {}) => {
-  const { method = "GET", body, auth = true, signal, keepalive = false } = options;
-  const headers = {};
+  const {
+    method = "GET",
+    body,
+    auth = true,
+    signal,
+    keepalive = false,
+    headers: extraHeaders = null,
+    accept304 = false
+  } = options;
+  const headers = { ...(extraHeaders || {}) };
 
   if (auth) {
     const token = getToken();
@@ -211,6 +306,10 @@ const api = async (path, options = {}) => {
   }
 
   const response = await fetch(`${API_BASE}${path}`, { method, headers, body: payload, signal, keepalive });
+  if (accept304 && response.status === 304) {
+    return { __notModified: true, __etag: response.headers.get("etag") || "" };
+  }
+
   const text = await response.text();
   let data = null;
   try {
@@ -224,6 +323,9 @@ const api = async (path, options = {}) => {
     error.status = response.status;
     error.code = data?.code || "";
     throw error;
+  }
+  if (accept304) {
+    data = data && typeof data === "object" ? { ...data, __etag: response.headers.get("etag") || "" } : data;
   }
   return data;
 };
@@ -266,17 +368,22 @@ const validateSurfaceSession = async () => {
 
 const STORAGE = {
   volume: "wavernote.volume.v2",
+  fadeTracks: "wavernote.fade-tracks.v1",
+  normalize: "wavernote.normalize.v1",
+  offlineWifiOnly: "wavernote.offline-wifi-only.v1",
   nextCard: "wavernote.next-card.v1",
   seekStep: "wavernote.seek-step.v1",
   openNowOnSelect: "wavernote.open-now-on-select.v1",
   theme: "wavernote.theme.v1",
   trends: "wavernote.trends.v1",
   autoQueue: "wavernote.auto-queue.v1",
+  librarySort: "wavernote.library-sort.v1",
   randomExcluded: "wavernote.random-excluded.v1",
   recentPrefix: "wavernote.recent.v2.",
   playsPrefix: "wavernote.plays.v2.",
   cloudPrefix: "wavernote.cloud.v3.",
-  positionPrefix: "wavernote.position.v1."
+  positionPrefix: "wavernote.position.v1.",
+  libraryEtagPrefix: "wavernote.library-etag.v1."
 };
 
 // El aviso «A continuación» se puede anticipar con distintos tiempos. Se
@@ -359,6 +466,23 @@ const normalizeAutoQueue = (value) => {
   return AUTO_QUEUE_VALUES.has(key) ? key : DEFAULT_AUTO_QUEUE;
 };
 
+// Orden de la lista completa de canciones. Es solo una vista: no toca el
+// orden manual de las playlists ni el de la cola.
+const DEFAULT_LIBRARY_SORT = "added";
+const LIBRARY_SORT_OPTIONS = [
+  { value: "added", label: "Agregadas" },
+  { value: "title", label: "Título" },
+  { value: "artist", label: "Artista" },
+  { value: "album", label: "Álbum" },
+  { value: "year", label: "Año" }
+];
+const LIBRARY_SORT_VALUES = new Set(LIBRARY_SORT_OPTIONS.map((option) => option.value));
+
+const normalizeLibrarySort = (value) => {
+  const key = String(value ?? "");
+  return LIBRARY_SORT_VALUES.has(key) ? key : DEFAULT_LIBRARY_SORT;
+};
+
 // Canciones que el usuario saca del modo aleatorio. Se guardan solo los ids:
 // si una canción se borra, el id deja de coincidir y no afecta a la cola.
 const normalizeRandomExcluded = (value) => {
@@ -373,11 +497,15 @@ const normalizeRandomExcluded = (value) => {
 };
 
 const savedVolume = readJSON(STORAGE.volume, 0.72);
+const savedFadeTracks = readJSON(STORAGE.fadeTracks, false);
+const savedNormalize = readJSON(STORAGE.normalize, true);
+const savedOfflineWifiOnly = readJSON(STORAGE.offlineWifiOnly, false);
 const savedNextCardTiming = readJSON(STORAGE.nextCard, DEFAULT_NEXT_CARD_TIMING);
 const savedSeekStep = readJSON(STORAGE.seekStep, DEFAULT_SEEK_STEP);
 const savedOpenNowOnSelect = readJSON(STORAGE.openNowOnSelect, false);
 const savedTheme = readJSON(STORAGE.theme, DEFAULT_THEME);
 const savedAutoQueue = readJSON(STORAGE.autoQueue, DEFAULT_AUTO_QUEUE);
+const savedLibrarySort = readJSON(STORAGE.librarySort, DEFAULT_LIBRARY_SORT);
 const savedRandomExcluded = readJSON(STORAGE.randomExcluded, []);
 
 const state = {
@@ -406,10 +534,12 @@ const state = {
   isPlaying: false,
   seeking: false,
   ending: false,
+  crossfading: false,
   shuffle: false,
   repeat: "off",
   volume: Number.isFinite(Number(savedVolume)) ? clamp(Number(savedVolume), 0, 1) : 0.72,
   muted: false,
+  ducked: false,
   nextCardTiming: normalizeNextCardTiming(savedNextCardTiming),
   seekStep: normalizeSeekStep(savedSeekStep),
   openNowPlayingOnSelect: Boolean(savedOpenNowOnSelect),
@@ -417,6 +547,7 @@ const state = {
   trendSets: [],
   trendActiveSet: "all",
   autoQueue: normalizeAutoQueue(savedAutoQueue),
+  librarySort: normalizeLibrarySort(savedLibrarySort),
   randomExcluded: new Set(normalizeRandomExcluded(savedRandomExcluded)),
   baseQueue: null,
   baseIndex: 0,
@@ -425,7 +556,15 @@ const state = {
   uploading: false,
   savingOffline: false,
   isBuffering: false,
-  offline: false
+  offline: false,
+  rowLimit: 200,
+  sleepTimer: "off",
+  sleepUntil: 0,
+  sleepTimeout: 0,
+  fadeTracks: Boolean(savedFadeTracks),
+  normalize: savedNormalize !== false,
+  offlineWifiOnly: Boolean(savedOfflineWifiOnly),
+  reorderPlaylist: null
 };
 
 // El atributo data-theme en <html> activa la paleta; el CSS resuelve el resto.
@@ -456,11 +595,11 @@ applyTheme();
 // hace una vez por fila, abrir la lista completa se vuelve cuadrático. El
 // resultado se guarda hasta que cambie la biblioteca.
 let albumListCache = null;
-let albumByNameCache = new Map();
+let albumByKeyCache = new Map();
 
 const invalidateAlbumCache = () => {
   albumListCache = null;
-  albumByNameCache = new Map();
+  albumByKeyCache = new Map();
 };
 
 const rebuildIndexes = () => {
@@ -474,7 +613,16 @@ const playlistById = (id) => state.playlistById.get(Number(id)) || null;
 const isLiked = (id) => state.liked.has(Number(id));
 
 const albumNameOf = (track) => (track?.album || "").trim() || "Sin álbum";
+const albumArtistOf = (track) => (track?.albumArtist || "").trim();
+// El artista del álbum forma parte de la clave: dos discos con el mismo
+// título pero de artistas distintos no se mezclan. Si el archivo no trae
+// album_artist, la clave queda solo con el título y las compilaciones siguen
+// agrupadas como antes.
+const albumKeyOf = (track) => `${albumNameOf(track)}\u0000${albumArtistOf(track)}`;
+const albumKeyFromParts = (name, albumArtist = "") =>
+  `${String(name || "").trim() || "Sin álbum"}\u0000${String(albumArtist || "").trim()}`;
 const albumIdOf = (name) => encodeURIComponent(name || "Sin álbum");
+const albumIdOfKey = (key) => encodeURIComponent(key || albumKeyFromParts("Sin álbum"));
 const albumNameFromId = (id) => {
   try {
     return decodeURIComponent(id || "");
@@ -482,71 +630,109 @@ const albumNameFromId = (id) => {
     return id || "";
   }
 };
+const albumKeyFromId = (id) => albumNameFromId(id);
 
-const albumNameOfId = (id) => albumNameOf({ album: albumNameFromId(id) });
+const albumNameOfId = (id) => albumNameOf({ album: albumKeyFromId(id).split("\u0000")[0] });
+
+// Si las dos pistas traen número, manda el orden del disco; si falta en
+// alguna, se conserva el orden de subida para no mezclar criterios.
+const compareAlbumTrackOrder = (a, b) => {
+  const aTrack = Number(a.trackNo) || 0;
+  const bTrack = Number(b.trackNo) || 0;
+  if (aTrack > 0 && bTrack > 0) {
+    return (
+      (Number(a.discNo) || 1) - (Number(b.discNo) || 1) ||
+      aTrack - bTrack ||
+      String(a.title || "").localeCompare(String(b.title || ""), "es")
+    );
+  }
+  return new Date(a.createdAt || 0) - new Date(b.createdAt || 0) || a.id - b.id;
+};
 
 const albumTracks = (albumId) => {
-  const name = albumNameFromId(albumId);
-  return state.tracks
-    .filter((track) => albumNameOf(track) === name)
-    .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0) || a.id - b.id);
+  const key = albumKeyFromId(albumId);
+  // Los ids nuevos traen título + artista; los viejos, solo título.
+  const matches = key.includes("\u0000")
+    ? state.tracks.filter((track) => albumKeyOf(track) === key)
+    : state.tracks.filter((track) => albumNameOf(track) === key);
+  return matches.sort(compareAlbumTrackOrder);
 };
 
 const buildAlbumList = () => {
   const groups = new Map();
 
   state.tracks.forEach((track) => {
-    const name = albumNameOf(track);
-    if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(track);
+    const key = albumKeyOf(track);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(track);
   });
 
   return Array.from(groups.entries())
-    .map(([name, tracks]) => {
+    .map(([key, tracks]) => {
       const sorted = tracks
         .slice()
         .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0) || b.id - a.id);
+      const name = albumNameOf(tracks[0]);
       const artists = new Map();
+      const years = new Map();
       tracks.forEach((track) => {
         const artist = (track.artist || "").trim();
         if (artist) artists.set(artist, (artists.get(artist) || 0) + 1);
+        const year = Number(track.year) || 0;
+        if (year) years.set(year, (years.get(year) || 0) + 1);
       });
       const artist = Array.from(artists.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || "Artista desconocido";
+      const albumArtist = tracks.find((track) => track.albumArtist)?.albumArtist || artist;
+      // Sin año en los tags no se inventa el año de subida: el álbum queda
+      // sin año y se ordena al final.
+      const year = Array.from(years.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
 
       return {
-        id: albumIdOf(name),
+        id: albumIdOfKey(key),
+        key,
         title: name,
         artist,
+        albumArtist,
         genre: tracks.find((track) => track.genre)?.genre || "",
         coverUrl: tracks.find((track) => track.coverUrl)?.coverUrl || null,
-        tracks,
+        tracks: tracks.slice().sort(compareAlbumTrackOrder),
         duration: tracks.reduce((total, track) => total + (Number(track.duration) || 0), 0),
-        year: new Date(sorted[0]?.createdAt || Date.now()).getFullYear(),
+        year,
         createdAt: sorted[0]?.createdAt || null
       };
     })
-    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    .sort((a, b) => {
+      const yearA = Number(a.year) || 0;
+      const yearB = Number(b.year) || 0;
+      if (yearA !== yearB) {
+        if (!yearA) return 1;
+        if (!yearB) return -1;
+        return yearB - yearA;
+      }
+      return String(a.title || "").localeCompare(String(b.title || ""), "es");
+    });
 };
 
 const allAlbums = () => {
   if (albumListCache) return albumListCache;
   albumListCache = buildAlbumList();
-  albumByNameCache = new Map(albumListCache.map((album) => [album.title, album]));
+  albumByKeyCache = new Map(albumListCache.map((album) => [album.key, album]));
   return albumListCache;
 };
 
 const albumByTrack = (track) => {
   if (!track) return null;
-  const name = albumNameOf(track);
-  let album = albumByNameCache.get(name);
+  const key = albumKeyOf(track);
+  let album = albumByKeyCache.get(key);
   if (!album) {
     allAlbums();
-    album = albumByNameCache.get(name);
+    album = albumByKeyCache.get(key);
   }
   return (
     album || {
-      id: albumIdOf(name),
-      title: name,
+      id: albumIdOfKey(key),
+      key,
+      title: albumNameOf(track),
       artist: track.artist || "Artista desconocido",
       coverUrl: track.coverUrl || null,
       tracks: [track],
@@ -567,6 +753,51 @@ const playlistCover = (playlist) => ({
 });
 
 const likedTracks = () => state.tracks.filter((track) => isLiked(track.id));
+
+const compareText = (a, b) =>
+  String(a || "").localeCompare(String(b || ""), "es", { sensitivity: "base" });
+
+// Devuelve una copia ordenada para la vista de biblioteca. Las playlists no
+// pasan por acá: conservan el orden que el usuario armó a mano.
+const sortLibraryTracks = (tracks, sort = state.librarySort) => {
+  const list = (tracks || []).slice();
+  const mode = normalizeLibrarySort(sort);
+  const byAlbumOrder = (a, b) =>
+    compareText(albumNameOf(a), albumNameOf(b)) ||
+    (Number(a.discNo) || 1) - (Number(b.discNo) || 1) ||
+    (Number(a.trackNo) || 0) - (Number(b.trackNo) || 0) ||
+    compareText(a.title, b.title);
+
+  if (mode === "title") {
+    return list.sort((a, b) => compareText(a.title, b.title) || compareText(a.artist, b.artist));
+  }
+  if (mode === "artist") {
+    return list.sort(
+      (a, b) =>
+        compareText(a.artist || "Artista desconocido", b.artist || "Artista desconocido") ||
+        byAlbumOrder(a, b)
+    );
+  }
+  if (mode === "album") {
+    return list.sort(byAlbumOrder);
+  }
+  if (mode === "year") {
+    return list.sort((a, b) => {
+      const yearA = Number(a.year) || 0;
+      const yearB = Number(b.year) || 0;
+      if (yearA !== yearB) {
+        if (!yearA) return 1;
+        if (!yearB) return -1;
+        return yearB - yearA;
+      }
+      return byAlbumOrder(a, b);
+    });
+  }
+  // "Agregadas" usa el orden con el que llega la biblioteca (más nuevas
+  // primero): no hace falta volver a ordenar miles de canciones en cada
+  // render.
+  return list;
+};
 
 const recentTracks = () => state.recent.map((id) => trackById(id)).filter(Boolean);
 
@@ -771,8 +1002,19 @@ const forgetRandomExcluded = (id) => {
   saveRandomExcluded();
 };
 
+const normalizeTrackRecord = (track) => ({
+  ...track,
+  id: Number(track.id),
+  trackNo: Number(track.trackNo) || 0,
+  discNo: Number(track.discNo) || 0,
+  year: Number(track.year) || null,
+  albumArtist: track.albumArtist || "",
+  gainDb: track.gainDb === null || track.gainDb === undefined ? null : Number(track.gainDb),
+  hasLyrics: track.hasLyrics === undefined ? Boolean(String(track.lyrics || "").trim()) : Boolean(track.hasLyrics)
+});
+
 const applyLibraryPayload = (data) => {
-  state.tracks = Array.isArray(data?.tracks) ? data.tracks : [];
+  state.tracks = Array.isArray(data?.tracks) ? data.tracks.map(normalizeTrackRecord) : [];
   state.pending = Array.isArray(data?.pending) ? data.pending : [];
   state.playlists = Array.isArray(data?.playlists) ? data.playlists : [];
   state.liked = new Set((data?.likes || []).map(Number));
@@ -781,11 +1023,53 @@ const applyLibraryPayload = (data) => {
   loadRecent();
 };
 
+// La letra no viaja con la biblioteca. Se pide una vez y queda en memoria
+// hasta que el usuario edite la canción.
+const ensureTrackLyrics = async (track) => {
+  if (!track) return null;
+  if (track.lyrics !== undefined) return track;
+  if (!track.hasLyrics) {
+    track.lyrics = "";
+    return track;
+  }
+  const data = await api(`/wavernote/tracks/${track.id}/lyrics`);
+  track.lyrics = String(data?.lyrics || "");
+  track.hasLyrics = Boolean(track.lyrics.trim());
+  return track;
+};
+
+const libraryEtagKey = () => `${STORAGE.libraryEtagPrefix}${Number(state.user?.id) || 0}`;
+
+const invalidateLibraryEtag = () => {
+  writeJSON(libraryEtagKey(), "");
+};
+
+const persistLibraryCache = () =>
+  waOffline.saveLibrary(state.user?.id, {
+    tracks: state.tracks,
+    pending: state.pending,
+    playlists: state.playlists,
+    likes: [...state.liked]
+  });
+
 const refreshLibrary = async ({ silent = false, retry = false } = {}) => {
   try {
-    const data = await api("/wavernote/library");
+    const etagKey = `${STORAGE.libraryEtagPrefix}${Number(state.user?.id) || 0}`;
+    const etag = readJSON(etagKey, "");
+    const data = await api("/wavernote/library", {
+      headers: etag ? { "If-None-Match": etag } : null,
+      accept304: true
+    });
+
+    if (data?.__notModified) {
+      state.offline = false;
+      if (typeof updateOfflineUI === "function") updateOfflineUI();
+      return null;
+    }
+
     applyLibraryPayload(data);
     state.offline = false;
+    if (data?.__etag) writeJSON(etagKey, data.__etag);
     // Se espera la escritura: si la app se cierra enseguida, la copia sin
     // conexión igual queda guardada antes de seguir.
     await waOffline.saveLibrary(state.user?.id, data);
@@ -934,7 +1218,7 @@ const coverHTML = (item, className = "") => {
   const src = localCover || item?.coverUrl;
 
   if (src) {
-    return `<img class="cover cover--photo ${className}" src="${escapeHTML(src)}" alt="" loading="lazy" onerror="this.style.display='none'" />`;
+    return `<img class="cover cover--photo ${className}" src="${escapeHTML(src)}" alt="" loading="lazy" decoding="async" onerror="this.style.display='none'" />`;
   }
 
   const hash = hashString(title);
@@ -1132,6 +1416,14 @@ const afterRouteChange = ({ focusSearch = false, resetScroll = true } = {}) => {
   }
 
   updateSearchChrome();
+  // El modo de ordenar pertenece a una playlist concreta.
+  if (route.view !== "playlist" || Number(state.reorderPlaylist) !== Number(route.id)) {
+    state.reorderPlaylist = null;
+  }
+  // La selección múltiple solo vive en la biblioteca; al salir se descarta.
+  if (route.view !== "library" && typeof setSelectionMode === "function") {
+    setSelectionMode(false);
+  }
   renderView({ resetScroll });
   updateNavUI();
 
@@ -1206,6 +1498,7 @@ const resetNavigation = () => {
   state.historyIndex = 0;
   state.search = "";
   state.libraryTab = "songs";
+  state.rowLimit = 200;
   const input = $("#searchInput");
   if (input) input.value = "";
   updateSearchChrome();

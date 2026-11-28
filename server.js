@@ -54158,6 +54158,7 @@ async function ensureWaverNoteTables() {
       artist          TEXT NOT NULL DEFAULT '',
       album           TEXT NOT NULL DEFAULT '',
       genre           TEXT NOT NULL DEFAULT '',
+      lyrics          TEXT NOT NULL DEFAULT '',
       duration        DOUBLE PRECISION NOT NULL DEFAULT 0,
       audio_url       TEXT NOT NULL,
       audio_public_id TEXT,
@@ -54166,6 +54167,23 @@ async function ensureWaverNoteTables() {
       created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  // La letra la escribe el propio usuario. Es texto libre con saltos de línea,
+  // por eso va aparte de wavernoteText (que colapsa los espacios).
+  await pool.query(`
+    ALTER TABLE wavernote_tracks
+      ADD COLUMN IF NOT EXISTS lyrics TEXT NOT NULL DEFAULT ''
+  `).catch((err) => console.log(' Aviso: migración wavernote_tracks (lyrics):', err.message));
+  // Orden real del álbum y nivelación de volumen. Las filas viejas quedan en
+  // 0 / NULL y el cliente usa el orden de subida como antes.
+  await pool.query(`
+    ALTER TABLE wavernote_tracks
+      ADD COLUMN IF NOT EXISTS track_no INTEGER NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS disc_no INTEGER NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS release_year INTEGER,
+      ADD COLUMN IF NOT EXISTS album_artist TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS gain_db DOUBLE PRECISION,
+      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  `).catch((err) => console.log(' Aviso: migración wavernote_tracks (orden):', err.message));
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_wavernote_tracks_user
       ON wavernote_tracks(user_id, created_at DESC)
@@ -54280,6 +54298,39 @@ function wavernoteText(value, maxLength) {
     .slice(0, maxLength);
 }
 
+// La letra conserva los saltos de línea y los espacios internos. Solo se
+// limpian los caracteres de control que romperían el texto en el navegador.
+function wavernoteLyrics(value, maxLength = 20000) {
+  return String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, maxLength);
+}
+
+// Posición de pista o disco: acepta "3", "3/12" y valores fuera de rango.
+function wavernotePosition(value, max = 999) {
+  const match = String(value ?? '').match(/\d{1,4}/);
+  if (!match) return 0;
+  const number = Number(match[0]);
+  return Number.isInteger(number) && number > 0 && number <= max ? number : 0;
+}
+
+function wavernoteYear(value) {
+  const match = String(value ?? '').match(/(\d{4})/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  return year >= 1000 && year <= 2999 ? year : null;
+}
+
+function wavernoteGain(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const gain = Number(value);
+  if (!Number.isFinite(gain)) return null;
+  return Math.round(Math.min(Math.max(gain, -24), 24) * 10) / 10;
+}
+
 function wavernoteGuessFromFilename(originalName) {
   const fileName = path.basename(String(originalName || ''));
   const base = fileName
@@ -54298,18 +54349,29 @@ function wavernoteGuessFromFilename(originalName) {
   return { title: wavernoteText(base, 160) || 'Sin título', artist: '' };
 }
 
-function mapWaverNoteTrack(row) {
-  return {
+function mapWaverNoteTrack(row, { lyrics = true } = {}) {
+  const track = {
     id: Number(row.id),
     title: row.title,
     artist: row.artist || '',
     album: row.album || '',
+    albumArtist: row.album_artist || '',
     genre: row.genre || '',
     duration: Number(row.duration) || 0,
+    trackNo: Number(row.track_no) || 0,
+    discNo: Number(row.disc_no) || 0,
+    year: row.release_year ? Number(row.release_year) : null,
+    gainDb: row.gain_db === null || row.gain_db === undefined ? null : Number(row.gain_db),
+    hasLyrics: Boolean(String(row.lyrics || '').trim()),
     audioUrl: row.audio_url,
     coverUrl: row.cover_url || null,
-    createdAt: row.created_at
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at
   };
+  // La lista completa viaja sin letras: son hasta 20 KB por canción y no se
+  // necesitan para pintar la biblioteca. Se piden al abrir la letra o el editor.
+  if (lyrics) track.lyrics = row.lyrics || '';
+  return track;
 }
 
 function mapWaverNotePlaylist(row) {
@@ -55230,14 +55292,25 @@ app.get('/wavernote/library', wavernoteAuth, async (req, res) => {
       )
     ]);
 
-    return res.json({
+    const payload = {
       success: true,
       user: { id: req.wavernoteUser.id, username: req.wavernoteUser.username },
-      tracks: tracksResult.rows.map(mapWaverNoteTrack),
+      tracks: tracksResult.rows.map((row) => mapWaverNoteTrack(row, { lyrics: false })),
       playlists: playlistsResult.rows.map(mapWaverNotePlaylist),
       likes: likesResult.rows.map((row) => Number(row.track_id)),
       pending: pendingResult.rows.map(mapWaverNotePendingTrack)
-    });
+    };
+
+    // ETag sobre el contenido: si nada cambió, el cuerpo no viaja. La app
+    // revalida al abrir y al volver a primer plano.
+    const body = JSON.stringify(payload);
+    const etag = 'W/"' + crypto.createHash('sha1').update(body).digest('hex') + '"';
+    res.set('ETag', etag);
+    res.set('Cache-Control', 'private, no-cache');
+    if (String(req.headers['if-none-match'] || '') === etag) {
+      return res.status(304).end();
+    }
+    return res.type('application/json').send(body);
   } catch (err) {
     console.error('[WAVERNOTE] library:', err);
     return res.status(500).json({ error: 'No se pudo cargar tu biblioteca.' });
@@ -55667,8 +55740,14 @@ app.post('/wavernote/tracks', wavernoteAuth, wavernoteUpload, async (req, res) =
   const title = wavernoteText(body.title, 160) || guess.title;
   const artist = wavernoteText(body.artist, 120) || guess.artist;
   const albumInput = wavernoteText(body.album, 120);
+  const albumArtist = wavernoteText(body.albumArtist, 120);
   const genre = wavernoteText(body.genre, 60);
+  const lyrics = wavernoteLyrics(body.lyrics);
   const duration = Math.min(Math.max(Number(body.duration) || 0, 0), 6 * 60 * 60);
+  const trackNo = wavernotePosition(body.trackNo);
+  const discNo = wavernotePosition(body.discNo, 99) || 1;
+  const releaseYear = wavernoteYear(body.year);
+  const gainDb = wavernoteGain(body.gainDb);
 
   if (!title) {
     await Promise.all([
@@ -55725,16 +55804,23 @@ app.post('/wavernote/tracks', wavernoteAuth, wavernoteUpload, async (req, res) =
 
     const { rows } = await pool.query(
       `INSERT INTO wavernote_tracks
-         (user_id, title, artist, album, genre, duration, audio_url, audio_public_id, cover_url, cover_public_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         (user_id, title, artist, album, album_artist, genre, lyrics, duration,
+          track_no, disc_no, release_year, gain_db, audio_url, audio_public_id, cover_url, cover_public_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        RETURNING *`,
       [
         userId,
         title,
         artist,
         album,
+        albumArtist || artist || '',
         genre,
+        lyrics,
         duration,
+        trackNo,
+        discNo,
+        releaseYear,
+        gainDb,
         audioUrl,
         audioPublicId,
         inheritedCover || null,
@@ -55779,20 +55865,14 @@ app.patch('/wavernote/tracks/:id', wavernoteAuth, wavernoteUpload, async (req, r
   }
 
   const coverFile = req.files?.cover?.[0] || null;
-  const uploadedCoverUrl = coverFile
-    ? coverFile.path || coverFile.secure_url || coverFile.url || ''
-    : '';
-  const uploadedCoverPublicId = coverFile
-    ? coverFile.filename || coverFile.public_id || ''
-    : '';
-  const removeCover = String(req.body?.removeCover || '').toLowerCase() === 'true';
+  const newCoverUrl = coverFile ? (coverFile.path || coverFile.secure_url || coverFile.url || '') : '';
+  const newCoverPublicId = coverFile ? (coverFile.filename || coverFile.public_id || '') : '';
 
-  if (coverFile && !uploadedCoverUrl) {
-    await wavernoteDestroyAsset(uploadedCoverPublicId, 'image');
+  if (coverFile && !newCoverUrl) {
+    await wavernoteDestroyAsset(newCoverPublicId, 'image');
     return res.status(500).json({ error: 'Cloudinary no devolvió la URL de la portada.' });
   }
 
-  let saved = false;
   try {
     await ensureWaverNoteTables();
     const current = await pool.query(
@@ -55800,7 +55880,7 @@ app.patch('/wavernote/tracks/:id', wavernoteAuth, wavernoteUpload, async (req, r
       [trackId, req.wavernoteUser.id]
     );
     if (!current.rows.length) {
-      await wavernoteDestroyAsset(uploadedCoverPublicId, 'image');
+      await wavernoteDestroyAsset(newCoverPublicId, 'image');
       return res.status(404).json({ error: 'La canción no existe en tu biblioteca.' });
     }
 
@@ -55808,44 +55888,146 @@ app.patch('/wavernote/tracks/:id', wavernoteAuth, wavernoteUpload, async (req, r
     const body = req.body || {};
     const title = body.title === undefined ? row.title : wavernoteText(body.title, 160);
     if (!title) {
-      await wavernoteDestroyAsset(uploadedCoverPublicId, 'image');
+      await wavernoteDestroyAsset(newCoverPublicId, 'image');
       return res.status(400).json({ error: 'La canción necesita un título.' });
     }
 
     const artist = body.artist === undefined ? row.artist : wavernoteText(body.artist, 120);
     const album = body.album === undefined ? row.album : wavernoteText(body.album, 120);
+    const albumArtist =
+      body.albumArtist === undefined ? row.album_artist || '' : wavernoteText(body.albumArtist, 120);
     const genre = body.genre === undefined ? row.genre : wavernoteText(body.genre, 60);
-
-    let coverUrl = row.cover_url || null;
-    let coverPublicId = row.cover_public_id || null;
-    if (coverFile) {
-      coverUrl = uploadedCoverUrl;
-      coverPublicId = uploadedCoverPublicId || null;
-    } else if (removeCover) {
-      coverUrl = null;
-      coverPublicId = null;
-    }
+    const lyrics = body.lyrics === undefined ? row.lyrics || '' : wavernoteLyrics(body.lyrics);
+    const trackNo =
+      body.trackNo === undefined ? Number(row.track_no) || 0 : wavernotePosition(body.trackNo);
+    const discNo =
+      body.discNo === undefined
+        ? Number(row.disc_no) || 1
+        : wavernotePosition(body.discNo, 99) || 1;
+    const releaseYear =
+      body.year === undefined ? row.release_year || null : wavernoteYear(body.year);
+    const gainDb = body.gainDb === undefined ? row.gain_db : wavernoteGain(body.gainDb);
+    const removeCover = String(body.removeCover ?? '').toLowerCase() === 'true';
+    const nextCoverUrl = coverFile ? newCoverUrl : removeCover ? null : row.cover_url || null;
+    const nextCoverPublicId = coverFile
+      ? newCoverPublicId
+      : removeCover
+        ? null
+        : row.cover_public_id || null;
 
     const { rows } = await pool.query(
       `UPDATE wavernote_tracks
-          SET title = $1, artist = $2, album = $3, genre = $4,
-              cover_url = $5, cover_public_id = $6
-        WHERE id = $7 AND user_id = $8
+          SET title = $1, artist = $2, album = $3, album_artist = $4, genre = $5,
+              lyrics = $6, track_no = $7, disc_no = $8, release_year = $9,
+              gain_db = $10, cover_url = $11, cover_public_id = $12, updated_at = NOW()
+        WHERE id = $13 AND user_id = $14
         RETURNING *`,
-      [title, artist, album, genre, coverUrl, coverPublicId, trackId, req.wavernoteUser.id]
+      [
+        title,
+        artist,
+        album,
+        albumArtist || artist || '',
+        genre,
+        lyrics,
+        trackNo,
+        discNo,
+        releaseYear,
+        gainDb,
+        nextCoverUrl,
+        nextCoverPublicId,
+        trackId,
+        req.wavernoteUser.id
+      ]
     );
-    saved = true;
 
-    // La portada anterior se borra recién cuando la fila ya apunta a la nueva.
-    if ((coverFile || removeCover) && row.cover_public_id && row.cover_public_id !== coverPublicId) {
+    // La portada anterior ya no la usa nadie: se borra de Cloudinary.
+    if (
+      (coverFile || removeCover) &&
+      row.cover_public_id &&
+      row.cover_public_id !== nextCoverPublicId
+    ) {
       await wavernoteDestroyAsset(row.cover_public_id, 'image');
     }
 
     return res.json({ success: true, track: mapWaverNoteTrack(rows[0]) });
   } catch (err) {
-    if (!saved) await wavernoteDestroyAsset(uploadedCoverPublicId, 'image');
     console.error('[WAVERNOTE] update track:', err);
+    await wavernoteDestroyAsset(newCoverPublicId, 'image');
     return res.status(500).json({ error: 'No se pudo actualizar la canción.' });
+  }
+});
+
+// La letra se pide solo cuando hace falta: la biblioteca completa no la trae.
+app.get('/wavernote/tracks/:id/lyrics', wavernoteAuth, async (req, res) => {
+  const trackId = Number(req.params.id);
+  if (!Number.isInteger(trackId) || trackId <= 0) {
+    return res.status(400).json({ error: 'Canción inválida.' });
+  }
+
+  try {
+    await ensureWaverNoteTables();
+    const { rows } = await pool.query(
+      'SELECT lyrics FROM wavernote_tracks WHERE id = $1 AND user_id = $2 LIMIT 1',
+      [trackId, req.wavernoteUser.id]
+    );
+    if (!rows.length) {
+      return res.status(404).json({ error: 'La canción no existe en tu biblioteca.' });
+    }
+    return res.json({ success: true, lyrics: rows[0].lyrics || '' });
+  } catch (err) {
+    console.error('[WAVERNOTE] track lyrics:', err);
+    return res.status(500).json({ error: 'No se pudo cargar la letra.' });
+  }
+});
+
+// Edición a nivel álbum: los datos que comparten todas las pistas se cambian
+// una sola vez. La portada se sigue editando por canción.
+app.patch('/wavernote/albums', wavernoteAuth, async (req, res) => {
+  const body = req.body || {};
+  const currentAlbum = body.currentAlbum === undefined ? null : wavernoteText(body.currentAlbum, 120);
+  if (currentAlbum === null) {
+    return res.status(400).json({ error: 'Elegí un álbum para editar.' });
+  }
+
+  // El título por sí solo no identifica un álbum: dos discos homónimos de
+  // artistas distintos se editan por separado. Si el cliente no manda el
+  // artista, se conserva el comportamiento anterior.
+  const currentAlbumArtist =
+    body.currentAlbumArtist === undefined ? null : wavernoteText(body.currentAlbumArtist, 120);
+
+  const nextAlbum = body.album === undefined ? currentAlbum : wavernoteText(body.album, 120);
+  const artist = body.artist === undefined ? null : wavernoteText(body.artist, 120);
+  const albumArtist = body.albumArtist === undefined ? null : wavernoteText(body.albumArtist, 120);
+  const genre = body.genre === undefined ? null : wavernoteText(body.genre, 60);
+  const year = body.year === undefined ? null : wavernoteYear(body.year);
+
+  try {
+    await ensureWaverNoteTables();
+    const { rowCount } = await pool.query(
+      `UPDATE wavernote_tracks
+          SET album = $1,
+              artist = COALESCE($2, artist),
+              album_artist = COALESCE($3, album_artist),
+              genre = COALESCE($4, genre),
+              release_year = COALESCE($5, release_year),
+              updated_at = NOW()
+        WHERE user_id = $6 AND album = $7
+          AND ($8::text IS NULL OR COALESCE(album_artist, '') = $8)`,
+      [
+        nextAlbum,
+        artist,
+        albumArtist,
+        genre,
+        year,
+        req.wavernoteUser.id,
+        currentAlbum,
+        currentAlbumArtist
+      ]
+    );
+    return res.json({ success: true, updated: Number(rowCount) || 0 });
+  } catch (err) {
+    console.error('[WAVERNOTE] update album:', err);
+    return res.status(500).json({ error: 'No se pudo actualizar el álbum.' });
   }
 });
 
@@ -56043,6 +56225,72 @@ app.post('/wavernote/playlists/:id/tracks', wavernoteAuth, async (req, res) => {
   } catch (err) {
     console.error('[WAVERNOTE] add track to playlist:', err);
     return res.status(500).json({ error: 'No se pudo agregar la canción a la playlist.' });
+  }
+});
+
+// Reordenar una playlist. El orden es manual y se guarda tal cual: las
+// vistas por título o artista son solo de pantalla.
+app.put('/wavernote/playlists/:id/order', wavernoteAuth, async (req, res) => {
+  const playlistId = Number(req.params.id);
+  const raw = Array.isArray(req.body?.trackIds) ? req.body.trackIds : null;
+  const trackIds = raw ? raw.map(Number) : [];
+  if (
+    !Number.isInteger(playlistId) ||
+    playlistId <= 0 ||
+    !trackIds.length ||
+    trackIds.some((id) => !Number.isInteger(id) || id <= 0) ||
+    new Set(trackIds).size !== trackIds.length
+  ) {
+    return res.status(400).json({ error: 'El orden de la playlist no es válido.' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await ensureWaverNoteTables();
+    const userId = req.wavernoteUser.id;
+
+    await client.query('BEGIN');
+    const playlist = await client.query(
+      'SELECT 1 FROM wavernote_playlists WHERE id = $1 AND user_id = $2',
+      [playlistId, userId]
+    );
+    if (!playlist.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'La playlist no existe.' });
+    }
+
+    const existing = await client.query(
+      'SELECT track_id FROM wavernote_playlist_tracks WHERE playlist_id = $1',
+      [playlistId]
+    );
+    const current = new Set(existing.rows.map((row) => Number(row.track_id)));
+    if (current.size !== trackIds.length || trackIds.some((id) => !current.has(id))) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'La playlist cambió mientras la ordenabas. Abrila de nuevo para ver el orden actual.'
+      });
+    }
+
+    await client.query(
+      `UPDATE wavernote_playlist_tracks AS pt
+          SET position = ordered.pos
+         FROM (
+           SELECT track_id, (ordinality - 1)::int AS pos
+             FROM unnest($2::bigint[]) WITH ORDINALITY AS v(track_id, ordinality)
+         ) AS ordered
+        WHERE pt.playlist_id = $1 AND pt.track_id = ordered.track_id`,
+      [playlistId, trackIds]
+    );
+    await client.query('COMMIT');
+
+    const updated = await getWaverNotePlaylist(userId, playlistId);
+    return res.json({ success: true, playlist: updated });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[WAVERNOTE] reorder playlist:', err);
+    return res.status(500).json({ error: 'No se pudo guardar el orden de la playlist.' });
+  } finally {
+    client.release();
   }
 });
 

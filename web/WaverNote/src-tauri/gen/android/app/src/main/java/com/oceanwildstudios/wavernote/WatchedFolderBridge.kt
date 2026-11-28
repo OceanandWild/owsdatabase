@@ -5,7 +5,9 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -64,6 +66,11 @@ object WatchedFolderBridge {
   private val scanner = Executors.newSingleThreadExecutor()
   private val uploader = Executors.newFixedThreadPool(2)
 
+  // URIs que llegan desde "Abrir con" o "Compartir". Se consumen de a una
+  // tanda y se suben desde el mismo puente que la carpeta vigilada.
+  private val sharedUris = mutableListOf<Uri>()
+  private val sharedLock = Any()
+
   fun attachActivity(value: Activity) {
     activity = value
   }
@@ -74,6 +81,176 @@ object WatchedFolderBridge {
 
   fun detachActivity(value: Activity) {
     if (activity === value) activity = null
+  }
+
+  /**
+   * Guarda los audios de un intent de Android. En arranque frío la WebView
+   * todavía no existe: el frontend los pide al terminar de iniciar sesión.
+   */
+  fun enqueueSharedIntent(intent: Intent?) {
+    if (intent == null) return
+    val action = intent.action ?: return
+    val current = activity ?: return
+    val uris = mutableListOf<Uri>()
+
+    if (action == Intent.ACTION_VIEW) {
+      intent.data?.let { uris.add(it) }
+    } else if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+      val clip = intent.clipData
+      if (clip != null) {
+        for (index in 0 until clip.itemCount) {
+          clip.getItemAt(index)?.uri?.let { uris.add(it) }
+        }
+      }
+
+      if (uris.isEmpty()) {
+        val extra: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+          @Suppress("DEPRECATION")
+          intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+        extra?.let { uris.add(it) }
+      }
+
+      if (action == Intent.ACTION_SEND_MULTIPLE) {
+        val extraList: ArrayList<Uri>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+          @Suppress("DEPRECATION")
+          intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+        }
+        extraList?.forEach { uris.add(it) }
+      }
+    } else {
+      return
+    }
+
+    val accepted = uris.distinctBy { it.toString() }.filter { isAudioUri(current, it) }
+    if (accepted.isEmpty()) return
+
+    accepted.forEach { uri ->
+      try {
+        current.contentResolver.takePersistableUriPermission(
+          uri,
+          Intent.FLAG_GRANT_READ_URI_PERMISSION
+        )
+      } catch (err: Exception) {
+        // El permiso temporal alcanza para la subida inmediata.
+      }
+      synchronized(sharedLock) {
+        if (sharedUris.none { it.toString() == uri.toString() }) sharedUris.add(uri)
+      }
+    }
+
+    emit("onSharedFiles", JSONObject().put("count", accepted.size).toString())
+  }
+
+  @JavascriptInterface
+  fun consumeSharedFiles(): String {
+    val current = activity
+      ?: return errorPayload("La actividad no está disponible.").toString()
+
+    val batch = synchronized(sharedLock) {
+      val copy = sharedUris.toList()
+      sharedUris.clear()
+      copy
+    }
+
+    val files = JSONArray()
+    batch.forEach { uri ->
+      try {
+        files.put(sharedMetadata(current, uri))
+      } catch (err: Exception) {
+        // Un archivo que ya no está disponible no corta el resto.
+      }
+    }
+
+    return JSONObject()
+      .put("ok", true)
+      .put("files", files)
+      .toString()
+  }
+
+  private fun sharedMetadata(current: Activity, uri: Uri): JSONObject {
+    var name = uri.lastPathSegment.orEmpty().ifBlank { "audio" }
+    var size = 0L
+
+    try {
+      current.contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+        null,
+        null,
+        null
+      )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+          if (nameIndex >= 0) {
+            cursor.getString(nameIndex)?.takeIf { it.isNotBlank() }?.let { name = it }
+          }
+          if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+            size = cursor.getLong(sizeIndex)
+          }
+        }
+      }
+    } catch (err: Exception) {
+      // Sin columnas del proveedor se usa el nombre del URI.
+    }
+
+    var title = ""
+    var artist = ""
+    var album = ""
+    var genre = ""
+    var duration = 0L
+    val retriever = MediaMetadataRetriever()
+
+    try {
+      retriever.setDataSource(current, uri)
+      title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty()
+      artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
+      album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty()
+      genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE).orEmpty()
+      duration = (
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+          ?.toLongOrNull() ?: 0L
+        ) / 1000L
+    } catch (err: Exception) {
+      // Sin etiquetas: el nombre del archivo alcanza para la ficha.
+    } finally {
+      try {
+        retriever.release()
+      } catch (err: Exception) {
+        // noop
+      }
+    }
+
+    if (title.isBlank()) title = name.substringBeforeLast('.', name)
+
+    return JSONObject()
+      .put("uri", uri.toString())
+      .put("name", name)
+      .put("size", size)
+      .put("title", title)
+      .put("artist", artist)
+      .put("album", album)
+      .put("genre", genre)
+      .put("duration", duration)
+  }
+
+  private fun isAudioUri(current: Activity, uri: Uri): Boolean {
+    val mime = try {
+      current.contentResolver.getType(uri).orEmpty().lowercase()
+    } catch (err: Exception) {
+      ""
+    }
+    if (mime.startsWith("audio/")) return true
+
+    val extension = uri.lastPathSegment.orEmpty()
+      .substringAfterLast('.', "")
+      .lowercase()
+    return AUDIO_EXTENSIONS.contains(extension)
   }
 
   @JavascriptInterface

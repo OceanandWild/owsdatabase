@@ -2,6 +2,42 @@
    WaverNote · listas, detalles y biblioteca
    ============================================================ */
 
+/* Orden de la lista completa: un selector compacto que no compite con
+   "Reproducir todo". */
+.section__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.library-sort {
+  display: inline-flex;
+  align-items: center;
+}
+
+.library-sort__select {
+  min-height: 34px;
+  padding: 0 30px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.library-sort__select:hover {
+  border-color: rgba(var(--accent-rgb), 0.42);
+}
+
+.library-sort__select:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
+}
+
 mark {
   padding: 0 2px;
   border-radius: 3px;

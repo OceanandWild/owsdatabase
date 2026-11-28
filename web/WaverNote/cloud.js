@@ -38,6 +38,9 @@ const cloudStorageKey = () => {
 const cloudSettingsSnapshot = () => ({
   volume: clamp(Number(state.volume) || 0, 0, 1),
   muted: Boolean(state.muted),
+  fadeTracks: Boolean(state.fadeTracks),
+  normalize: Boolean(state.normalize),
+  offlineWifiOnly: Boolean(state.offlineWifiOnly),
   shuffle: Boolean(state.shuffle),
   repeat: ["off", "all", "one"].includes(state.repeat) ? state.repeat : "off",
   libraryTab: ["songs", "most-played", "albums", "playlists", "pending"].includes(
@@ -54,6 +57,7 @@ const cloudSettingsSnapshot = () => ({
   trendSets: typeof trendSetsSnapshot === "function" ? trendSetsSnapshot() : [],
   trendActiveSet: typeof trendActiveSetId === "function" ? trendActiveSetId() : "all",
   autoQueue: normalizeAutoQueue(state.autoQueue),
+  librarySort: normalizeLibrarySort(state.librarySort),
   randomExcluded: [...state.randomExcluded],
   route: { ...state.route }
 });
@@ -354,9 +358,7 @@ const normalizeCloudRoute = (raw) => {
   return null;
 };
 
-const loadCloudData = async () => {
-  if (!state.user?.id || waCloud.hydrated) return;
-
+const readLocalCloudSnapshot = () => {
   const local = readCloudLocal() || {};
   const localSettings =
     local.settings && typeof local.settings === "object" && !Array.isArray(local.settings)
@@ -369,6 +371,27 @@ const loadCloudData = async () => {
   const localRecent = Array.isArray(local.recent)
     ? local.recent.map(Number).filter(Number.isFinite)
     : state.recent.slice();
+
+  return { local, localSettings, localPlayback, localRecent };
+};
+
+// Antes de tocar la red: la sesión, la cola y las preferencias guardadas en
+// este dispositivo ya alcanzan para pintar la app.
+const applyCloudLocal = () => {
+  const { localSettings, localPlayback, localRecent } = readLocalCloudSnapshot();
+  waCloud.restore = {
+    settings: localSettings,
+    playback: localPlayback,
+    recent: localRecent
+  };
+  waCloud.restoreRoute = normalizeCloudRoute(localSettings?.route);
+  return waCloud.restore;
+};
+
+const loadCloudData = async () => {
+  if (!state.user?.id || waCloud.hydrated) return;
+
+  const { localSettings, localPlayback, localRecent } = readLocalCloudSnapshot();
 
   const [stateResult, playsResult] = await Promise.allSettled([
     api("/wavernote/state"),
@@ -468,6 +491,18 @@ const applyCloudRestore = () => {
   const volume = Number(settings.volume);
   if (Number.isFinite(volume)) state.volume = clamp(volume, 0, 1);
   if (typeof settings.muted === "boolean") state.muted = settings.muted;
+  if (typeof settings.fadeTracks === "boolean") {
+    state.fadeTracks = settings.fadeTracks;
+    writeJSON(STORAGE.fadeTracks, state.fadeTracks);
+  }
+  if (typeof settings.normalize === "boolean") {
+    state.normalize = settings.normalize;
+    writeJSON(STORAGE.normalize, state.normalize);
+  }
+  if (typeof settings.offlineWifiOnly === "boolean") {
+    state.offlineWifiOnly = settings.offlineWifiOnly;
+    writeJSON(STORAGE.offlineWifiOnly, state.offlineWifiOnly);
+  }
   if (typeof settings.shuffle === "boolean") state.shuffle = settings.shuffle;
   if (["off", "all", "one"].includes(settings.repeat)) state.repeat = settings.repeat;
   if (["songs", "most-played", "albums", "playlists", "pending"].includes(settings.libraryTab)) {
@@ -495,6 +530,10 @@ const applyCloudRestore = () => {
   if (typeof settings.autoQueue === "string") {
     state.autoQueue = normalizeAutoQueue(settings.autoQueue);
     writeJSON(STORAGE.autoQueue, state.autoQueue);
+  }
+  if (typeof settings.librarySort === "string") {
+    state.librarySort = normalizeLibrarySort(settings.librarySort);
+    writeJSON(STORAGE.librarySort, state.librarySort);
   }
   if (Array.isArray(settings.randomExcluded)) {
     state.randomExcluded = new Set(normalizeRandomExcluded(settings.randomExcluded));
@@ -615,6 +654,218 @@ const resetCloudSync = () => {
 };
 
 /* ------------------------------------------------------------
+   Cambios sin conexión
+   ------------------------------------------------------------ */
+
+const pendingMutationKey = () => `wavernote.pending.v1.${Number(state.user?.id) || 0}`;
+
+const readPendingMutations = () => {
+  const list = readJSON(pendingMutationKey(), []);
+  return Array.isArray(list) ? list.filter((item) => item && item.type) : [];
+};
+
+const writePendingMutations = (list) => {
+  writeJSON(pendingMutationKey(), list.slice(-500));
+  updateMutationBadge();
+};
+
+let mutationBadgeToken = 0;
+
+const updateMutationBadge = () => {
+  const badge = $("#syncBadge");
+  if (!badge) return;
+
+  const token = ++mutationBadgeToken;
+  const count = readPendingMutations().length;
+  const uploads =
+    typeof waOffline?.pendingUploadCount === "function"
+      ? waOffline.pendingUploadCount()
+      : Promise.resolve(0);
+
+  Promise.resolve(uploads)
+    .catch(() => 0)
+    .then((pendingUploads) => {
+      if (token !== mutationBadgeToken) return;
+      const total = count + Number(pendingUploads || 0);
+      badge.hidden = total === 0;
+      const label = $("#syncCount");
+      if (label) label.textContent = String(total);
+      badge.title = total
+        ? `${total} ${total === 1 ? "cambio guardado" : "cambios guardados"} en este dispositivo. Tocá para verlos.`
+        : "";
+    });
+};
+
+const mergePendingMutation = (list, mutation) => {
+  const next = list.filter((item) => {
+    if (["like", "unlike"].includes(mutation.type) && ["like", "unlike"].includes(item.type)) {
+      return Number(item.trackId) !== Number(mutation.trackId);
+    }
+    if (
+      ["playlist-add", "playlist-remove"].includes(mutation.type) &&
+      ["playlist-add", "playlist-remove"].includes(item.type)
+    ) {
+      return !(
+        Number(item.playlistId) === Number(mutation.playlistId) &&
+        Number(item.trackId) === Number(mutation.trackId)
+      );
+    }
+    if (mutation.type === "playlist-order" && item.type === "playlist-order") {
+      return Number(item.playlistId) !== Number(mutation.playlistId);
+    }
+    if (mutation.type === "track-update" && item.type === "track-update") {
+      return Number(item.trackId) !== Number(mutation.trackId);
+    }
+    if (mutation.type === "album-update" && item.type === "album-update") {
+      return (
+        item.currentAlbum !== mutation.currentAlbum ||
+        String(item.currentAlbumArtist || "") !== String(mutation.currentAlbumArtist || "")
+      );
+    }
+    return true;
+  });
+
+  // Ediciones sucesivas del mismo elemento se combinan en una sola.
+  if (mutation.type === "track-update") {
+    const previous = list.find(
+      (item) => item.type === "track-update" && Number(item.trackId) === Number(mutation.trackId)
+    );
+    if (previous) mutation = { ...previous, ...mutation, fields: { ...previous.fields, ...mutation.fields } };
+  }
+  if (mutation.type === "album-update") {
+    const previous = list.find(
+      (item) =>
+        item.type === "album-update" &&
+        item.currentAlbum === mutation.currentAlbum &&
+        String(item.currentAlbumArtist || "") === String(mutation.currentAlbumArtist || "")
+    );
+    if (previous) mutation = { ...previous, ...mutation, fields: { ...previous.fields, ...mutation.fields } };
+  }
+
+  next.push({ ...mutation, at: Date.now() });
+  return next;
+};
+
+const queueMutation = (mutation) => {
+  if (!mutation?.type) return;
+  const list = readPendingMutations();
+  writePendingMutations(mergePendingMutation(list, mutation));
+  invalidateLibraryEtag();
+  if (typeof persistLibraryCache === "function") persistLibraryCache();
+  if (navigator.onLine !== false) window.setTimeout(() => void replayMutations(), 1500);
+};
+
+const sendPendingMutation = async (mutation) => {
+  switch (mutation.type) {
+    case "like":
+      await api(`/wavernote/tracks/${mutation.trackId}/like`, { method: "POST" });
+      break;
+    case "unlike":
+      await api(`/wavernote/tracks/${mutation.trackId}/like`, { method: "DELETE" });
+      break;
+    case "playlist-add":
+      await api(`/wavernote/playlists/${mutation.playlistId}/tracks`, {
+        method: "POST",
+        body: { trackId: Number(mutation.trackId) }
+      });
+      break;
+    case "playlist-remove":
+      await api(`/wavernote/playlists/${mutation.playlistId}/tracks/${mutation.trackId}`, {
+        method: "DELETE"
+      });
+      break;
+    case "playlist-order":
+      await api(`/wavernote/playlists/${mutation.playlistId}/order`, {
+        method: "PUT",
+        body: { trackIds: mutation.trackIds.map(Number) }
+      });
+      break;
+    case "track-update":
+      await api(`/wavernote/tracks/${mutation.trackId}`, {
+        method: "PATCH",
+        body: mutation.fields
+      });
+      break;
+    case "album-update":
+      await api("/wavernote/albums", { method: "PATCH", body: mutation.fields });
+      break;
+    default:
+      break;
+  }
+};
+
+let mutationReplay = null;
+
+const replayMutations = async ({ quiet = false } = {}) => {
+  if (mutationReplay) return mutationReplay;
+  if (!navigator.onLine) {
+    updateMutationBadge();
+    return null;
+  }
+
+  const snapshot = readPendingMutations();
+  if (!snapshot.length) {
+    updateMutationBadge();
+    return null;
+  }
+
+  mutationReplay = (async () => {
+    let remaining = snapshot.slice();
+    let completed = 0;
+    let dropped = 0;
+
+    for (const mutation of snapshot) {
+      try {
+        await sendPendingMutation(mutation);
+        completed += 1;
+      } catch (err) {
+        if (isOfflineError(err)) break;
+        // Un 4xx ya no se puede resolver reintentando (canción borrada,
+        // playlist eliminada): se descarta para no trabar el resto.
+        dropped += 1;
+      }
+      remaining = remaining.filter((item) => item !== mutation);
+      writePendingMutations(remaining);
+    }
+
+    updateMutationBadge();
+
+    if (completed) {
+      invalidateLibraryEtag();
+      try {
+        await refreshLibrary({ silent: true, retry: true });
+      } catch (err) {
+        /* al volver la conexión se reintenta */
+      }
+      renderSidebarPlaylists();
+      renderView({ resetScroll: false });
+      updateNowPlaying();
+      updateHighlights();
+      if (typeof scheduleCloudSync === "function") {
+        scheduleCloudSync("settings");
+        scheduleCloudSync("playback");
+      }
+      if (!quiet) {
+        toast(`${completed} ${completed === 1 ? "cambio subido" : "cambios subidos"}.`);
+      }
+    }
+
+    if (dropped && !quiet) {
+      toast(`${dropped} ${dropped === 1 ? "cambio" : "cambios"} no se pudo aplicar y se descartó.`, "error");
+    }
+
+    return { completed, dropped, remaining: remaining.length };
+  })();
+
+  try {
+    return await mutationReplay;
+  } finally {
+    mutationReplay = null;
+    updateMutationBadge();
+  }
+};
+
+/* ------------------------------------------------------------
    Cierre de la app y reconexión
    ------------------------------------------------------------ */
 
@@ -629,6 +880,10 @@ window.addEventListener("beforeunload", flushCloudNow);
 window.addEventListener("online", () => {
   flushCloudSync();
   flushPlaySync();
+  window.setTimeout(async () => {
+    await replayMutations({ quiet: true });
+    if (typeof replayPendingUploads === "function") await replayPendingUploads({ quiet: true });
+  }, 1200);
 });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") flushCloudNow();

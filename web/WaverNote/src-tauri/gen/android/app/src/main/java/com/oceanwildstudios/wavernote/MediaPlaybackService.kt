@@ -5,11 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -88,6 +93,56 @@ class MediaPlaybackService : Service() {
   private var artworkUrl = ""
   private var foregroundStarted = false
   private var wakeLock: PowerManager.WakeLock? = null
+  private lateinit var audioManager: AudioManager
+  private var audioFocusRequest: AudioFocusRequest? = null
+  private var hasAudioFocus = false
+  private var ducked = false
+  private var resumeOnFocusGain = false
+  private var noisyRegistered = false
+
+  private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+    when (change) {
+      AudioManager.AUDIOFOCUS_LOSS -> {
+        hasAudioFocus = false
+        resumeOnFocusGain = false
+        MediaBridge.dispatch("pause")
+        optimism(false)
+      }
+      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+        // Una llamada o un video corto: se pausa y, si seguía sonando, se
+        // retoma cuando la otra app devuelve el foco.
+        resumeOnFocusGain = snapshot.isPlaying
+        MediaBridge.dispatch("pause")
+        optimism(false)
+      }
+      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+        ducked = true
+        MediaBridge.dispatch("duck:1")
+      }
+      AudioManager.AUDIOFOCUS_GAIN -> {
+        if (ducked) {
+          ducked = false
+          MediaBridge.dispatch("duck:0")
+        }
+        if (resumeOnFocusGain) {
+          resumeOnFocusGain = false
+          MediaBridge.dispatch("play")
+        }
+      }
+    }
+  }
+
+  private val noisyReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+      if (intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+      // Se desconectaron los audífonos: pausa y sin reanudación automática.
+      resumeOnFocusGain = false
+      MediaBridge.dispatch("pause")
+      optimism(false)
+      abandonAudioFocus()
+      unregisterNoisyReceiver()
+    }
+  }
 
   private data class Snapshot(
     val title: String = "WaverNote",
@@ -103,6 +158,7 @@ class MediaPlaybackService : Service() {
     super.onCreate()
     isRunning = true
     instance = this
+    audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
     createChannel()
 
     session = MediaSessionCompat(this, "WaverNote").apply {
@@ -164,6 +220,8 @@ class MediaPlaybackService : Service() {
       ACTION_PREVIOUS -> MediaBridge.dispatch("previous")
       ACTION_STOP -> {
         MediaBridge.dispatch("stop")
+        abandonAudioFocus()
+        unregisterNoisyReceiver()
         stopSelfSafely()
       }
       else -> stopSelfSafely()
@@ -178,6 +236,8 @@ class MediaPlaybackService : Service() {
     isRunning = false
     if (instance === this) instance = null
     updateWakeLock(false)
+    abandonAudioFocus()
+    unregisterNoisyReceiver()
     artworkExecutor.shutdownNow()
     session.isActive = false
     session.release()
@@ -199,6 +259,10 @@ class MediaPlaybackService : Service() {
     } catch (err: Exception) {
       return
     }
+
+    // Si el usuario volvió a reproducir mientras el foco estaba prestado,
+    // no se reanuda otra vez cuando el sistema lo devuelva.
+    if (data.optBoolean("isPlaying", false)) resumeOnFocusGain = false
 
     snapshot = Snapshot(
       title = data.optString("title", "WaverNote"),
@@ -230,6 +294,7 @@ class MediaPlaybackService : Service() {
     }
 
     updateWakeLock(snapshot.isPlaying)
+    syncAudioFocus()
     updateSession()
     val notification = buildNotification()
 
@@ -259,6 +324,89 @@ class MediaPlaybackService : Service() {
       foregroundStarted = false
       stopSelfSafely()
     }
+  }
+
+  /**
+   * Pide el foco de audio mientras suena la cola. Así otra app (una llamada,
+   * un video) puede pausar o bajar WaverNote, y los audífonos desconectados
+   * no siguen sonando por el parlante.
+   */
+  private fun syncAudioFocus() {
+    if (snapshot.isPlaying) {
+      requestAudioFocus()
+      registerNoisyReceiver()
+      return
+    }
+
+    // Si la pausa vino de una pérdida transitoria de foco (una llamada), se
+    // conserva la solicitud para poder retomar cuando el sistema la devuelva.
+    if (resumeOnFocusGain) {
+      registerNoisyReceiver()
+      return
+    }
+
+    abandonAudioFocus()
+    unregisterNoisyReceiver()
+  }
+
+  private fun requestAudioFocus() {
+    if (hasAudioFocus) return
+
+    val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val attributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
+      val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(attributes)
+        .setOnAudioFocusChangeListener(focusListener)
+        .setWillPauseWhenDucked(false)
+        .build()
+      audioFocusRequest = request
+      audioManager.requestAudioFocus(request)
+    } else {
+      @Suppress("DEPRECATION")
+      audioManager.requestAudioFocus(
+        focusListener,
+        AudioManager.STREAM_MUSIC,
+        AudioManager.AUDIOFOCUS_GAIN
+      )
+    }
+
+    hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+  }
+
+  private fun abandonAudioFocus() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+    } else {
+      @Suppress("DEPRECATION")
+      audioManager.abandonAudioFocus(focusListener)
+    }
+    audioFocusRequest = null
+    hasAudioFocus = false
+    ducked = false
+    resumeOnFocusGain = false
+  }
+
+  private fun registerNoisyReceiver() {
+    if (noisyRegistered) return
+    try {
+      registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+      noisyRegistered = true
+    } catch (err: Exception) {
+      noisyRegistered = false
+    }
+  }
+
+  private fun unregisterNoisyReceiver() {
+    if (!noisyRegistered) return
+    try {
+      unregisterReceiver(noisyReceiver)
+    } catch (err: Exception) {
+      // El sistema pudo haberlo quitado al recrear el servicio.
+    }
+    noisyRegistered = false
   }
 
   /**

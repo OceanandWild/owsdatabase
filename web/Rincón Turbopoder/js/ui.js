@@ -227,6 +227,15 @@
       return '<span>' + item.qty + ' × ' + escapeHtml(item.name) + ' <span class="muted">· ' + money(Number(item.price) * Number(item.qty)) + '</span></span>';
     }).join('');
     const statuses = ['pendiente', 'confirmado', 'enviado', 'entregado', 'cancelado'];
+    const paymentStatus = String(order.paymentStatus || 'offline').toLowerCase();
+    const payLabel = paymentStatus === 'paid'
+      ? 'Pagado'
+      : (paymentStatus === 'pending'
+        ? 'MP pendiente'
+        : (paymentStatus === 'rejected' || paymentStatus === 'cancelled'
+          ? 'Pago rechazado'
+          : (paymentStatus === 'refunded' || paymentStatus === 'charged_back' ? 'Reembolsado' : 'A coordinar')));
+    const payClass = paymentStatus === 'paid' ? 'is-paid' : (paymentStatus === 'pending' ? 'is-pending' : (paymentStatus === 'rejected' || paymentStatus === 'cancelled' ? 'is-bad' : ''));
     const selector = opts.editable
       ? '<select class="status-select" data-action="order-status" data-id="' + order.id + '">' +
         statuses.map(function (status) {
@@ -245,9 +254,10 @@
           selector +
         '</div>' +
         '<div class="order-items">' + items + '</div>' +
+        '<div class="order-pay"><span class="pay-pill ' + payClass + '">' + payLabel + '</span><span class="tiny muted">' + (order.paymentMethod === 'mercadopago' ? 'Mercado Pago' : 'Pago a coordinar') + '</span></div>' +
         '<div class="order-bottom">' +
           '<span class="tiny muted">' + escapeHtml(order.buyerName) + ' · ' + escapeHtml(order.buyerEmail) + '</span>' +
-          '<strong>' + money(order.total) + '</strong>' +
+          '<strong>' + money(order.subtotal) + '</strong>' +
         '</div>' +
       '</div>'
     );

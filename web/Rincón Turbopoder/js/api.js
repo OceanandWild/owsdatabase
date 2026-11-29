@@ -172,6 +172,8 @@
 
     checkout: function (payload) { return request('/orders', json('POST', payload)); },
     orderByCode: function (code, email) { return request('/orders/' + encodeURIComponent(code) + qs({ email: email })); },
+    confirmPayment: function (paymentId) { return request('/payments/confirm', json('POST', { paymentId: paymentId })); },
+    retryPayment: function (payload) { return request('/payments/retry', json('POST', payload)); },
 
     adminSummary: function () { return request('/admin/summary'); },
     adminProducts: function (storeId) { return request('/admin/products' + qs({ storeId: storeId })); },

@@ -366,7 +366,7 @@ app.options(/.*/, cors(corsOptions));
 
 // ===== RINCÓN TURBOPODER (API multitienda) =====
 // Monta /turbopoder con tablas propias turbopoder_*; no toca el resto del backend.
-registerTurboPoder(app, { pool, upload, bcrypt, jwt, getStudioSecret });
+registerTurboPoder(app, { pool, upload, bcrypt, jwt, getStudioSecret, mpAccessToken: MP_ACCESS_TOKEN });
 
 // JSON body parser con configuración permisiva y manejo de errores explícito
 app.use(express.json({

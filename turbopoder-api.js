@@ -25,11 +25,15 @@ const ACCENTS = ['#d9ff3c', '#ff3d8b', '#35e0ff', '#ffb340', '#a78bfa', '#3ddc97
 
 const ORDER_STATUSES = ['pendiente', 'confirmado', 'enviado', 'entregado', 'cancelado'];
 
-// Envío plano por pedido. A partir de FREE_SHIPPING_FROM el envío corre por
-// cuenta de la tienda. Ambos valores se publican en /turbopoder/meta para
-// que el carrito muestre exactamente lo que va a cobrar el servidor.
-const SHIPPING_FLAT = 2500;
+// Envío por tienda. Desde FREE_SHIPPING_FROM lo absorbe la tienda; por debajo
+// corre por cuenta del comprador y lo cobra la agencia que despacha (Correo
+// Uruguayo, DAC, etc.). No hay monto fijo: el costo depende de la agencia y
+// del destino. Por eso el envío no se suma al pago online de los productos.
 const FREE_SHIPPING_FROM = 5000;
+
+const PAYMENT_METHODS = ['mercadopago', 'coordinar'];
+const PAYMENT_REF_PREFIX = 'TP';
+const DEFAULT_PUBLIC_SITE = 'https://owsdatabase.onrender.com/rincon-turbopoder';
 
 const MAX_PRODUCTS_PER_STORE = 120;
 const MAX_ORDER_ITEMS = 25;
@@ -191,6 +195,25 @@ function sqlMoney(value) {
   return Number(value) || 0;
 }
 
+function paymentReference(codes) {
+  return PAYMENT_REF_PREFIX + '|' + codes.join(',');
+}
+
+function parsePaymentReference(value) {
+  const raw = String(value == null ? '' : value).trim();
+  if (raw.indexOf(PAYMENT_REF_PREFIX + '|') !== 0) return [];
+  return raw.slice(PAYMENT_REF_PREFIX.length + 1)
+    .split(',')
+    .map(function (code) { return code.trim().toUpperCase(); })
+    .filter(function (code) { return /^RT-[A-Z0-9]{6}$/.test(code); })
+    .slice(0, 25);
+}
+
+function isPublicHttps(value) {
+  return /^https:\/\//i.test(String(value || ''))
+    && !/^https:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(String(value || ''));
+}
+
 /* -------------------------------------------------------------------------- */
 
 export function registerTurboPoder(app, deps) {
@@ -200,6 +223,11 @@ export function registerTurboPoder(app, deps) {
   const bcrypt = options.bcrypt;
   const jwt = options.jwt;
   const getStudioSecret = options.getStudioSecret;
+  const mpAccessToken = String(options.mpAccessToken || process.env.MP_ACCESS_TOKEN || '').trim();
+  const publicSite = String(process.env.TURBOPODER_PUBLIC_URL || DEFAULT_PUBLIC_SITE).replace(/\/+$/, '');
+  let publicOrigin = 'https://owsdatabase.onrender.com';
+  try { publicOrigin = new URL(publicSite).origin; } catch (_) {}
+  const mpWebhookUrl = publicOrigin + '/turbopoder/payments/webhook';
 
   if (!pool || !upload || !bcrypt || !jwt || typeof getStudioSecret !== 'function') {
     console.warn('[TURBOPODER] Faltan dependencias (pool, upload, bcrypt, jwt o secreto); la API no se monta.');
@@ -235,6 +263,219 @@ export function registerTurboPoder(app, deps) {
         }
       });
     };
+  }
+
+
+  function mpRequest(pathname, options) {
+    if (!mpAccessToken) {
+      throw fail(503, 'Mercado Pago no está configurado en el servidor. Elegí coordinar el pago con la tienda.');
+    }
+    const opts = options || {};
+    return fetch('https://api.mercadopago.com' + pathname, {
+      method: opts.method || 'GET',
+      headers: {
+        Authorization: 'Bearer ' + mpAccessToken,
+        'Content-Type': 'application/json'
+      },
+      body: opts.body ? JSON.stringify(opts.body) : undefined
+    }).catch(function () {
+      throw fail(502, 'No pudimos conectar con Mercado Pago. Probá de nuevo en un momento.');
+    }).then(async function (response) {
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok) {
+        const detail = data.message || data.error || 'Mercado Pago rechazó la operación.';
+        const error = fail(502, 'No pudimos procesar el pago con Mercado Pago: ' + detail);
+        error.mpStatus = response.status;
+        throw error;
+      }
+      return data;
+    });
+  }
+
+  async function createPaymentPreference(orders, buyerEmail) {
+    const codes = orders.map(function (order) { return order.code; });
+    const items = [];
+    orders.forEach(function (order) {
+      (order.items || []).forEach(function (item) {
+        const price = Number(item.price);
+        const qty = Math.max(1, Number(item.qty) || 1);
+        if (!Number.isFinite(price) || price <= 0) return;
+        items.push({
+          title: String(item.name || 'Producto').slice(0, 250),
+          quantity: qty,
+          unit_price: Math.round(price * 100) / 100,
+          currency_id: 'UYU'
+        });
+      });
+    });
+    if (!items.length) throw fail(400, 'El pedido no tiene productos para cobrar.');
+
+    const body = {
+      external_reference: paymentReference(codes),
+      statement_descriptor: 'TURBOPODER',
+      items: items,
+      back_urls: {
+        success: publicSite + '/?mp=success',
+        failure: publicSite + '/?mp=failure',
+        pending: publicSite + '/?mp=pending'
+      },
+      metadata: {
+        source: 'turbopoder',
+        order_codes: codes.join(','),
+        buyer_email: String(buyerEmail || '').slice(0, 160)
+      }
+    };
+    if (isPublicHttps(publicSite)) body.auto_return = 'approved';
+    if (isPublicHttps(mpWebhookUrl)) body.notification_url = mpWebhookUrl;
+
+    const result = await mpRequest('/checkout/preferences', { method: 'POST', body: body });
+    const initPoint = result.init_point || result.sandbox_init_point || '';
+    if (!initPoint) throw fail(502, 'Mercado Pago no devolvió una dirección de pago.');
+    return {
+      preferenceId: result.id || '',
+      initPoint: initPoint,
+      sandboxInitPoint: result.sandbox_init_point || ''
+    };
+  }
+
+  function fetchMpPayment(paymentId) {
+    const id = String(paymentId == null ? '' : paymentId).trim();
+    if (!/^\d{1,30}$/.test(id)) throw fail(400, 'El identificador de pago no es válido.');
+    return mpRequest('/v1/payments/' + encodeURIComponent(id));
+  }
+
+  async function restoreOrderStock(client, orderIds) {
+    if (!orderIds.length) return;
+    await client.query(
+      'UPDATE turbopoder_products p SET stock = p.stock + agg.qty, sales = GREATEST(p.sales - agg.qty, 0) ' +
+      'FROM (SELECT product_id, SUM(qty)::int AS qty FROM turbopoder_order_items ' +
+      'WHERE order_id = ANY($1::int[]) AND product_id IS NOT NULL GROUP BY product_id) agg ' +
+      'WHERE p.id = agg.product_id',
+      [orderIds]
+    );
+  }
+
+  async function cancelOrdersByCodes(codes, paymentStatus) {
+    if (!codes.length) return [];
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const found = await client.query(
+        'SELECT id, code, status, payment_status FROM turbopoder_orders WHERE code = ANY($1::text[]) FOR UPDATE',
+        [codes]
+      );
+      const cancellable = found.rows.filter(function (row) {
+        return row.status !== 'cancelado' && row.payment_status !== 'paid';
+      });
+      if (cancellable.length) {
+        const ids = cancellable.map(function (row) { return Number(row.id); });
+        await client.query(
+          "UPDATE turbopoder_orders SET status = 'cancelado', payment_status = $1 WHERE id = ANY($2::int[])",
+          [paymentStatus || 'cancelled', ids]
+        );
+        await restoreOrderStock(client, ids);
+      }
+      await client.query('COMMIT');
+      return found.rows.map(function (row) { return row.code; });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(function () {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  // Aplica el resultado de Mercado Pago a todos los pedidos de un checkout.
+  // Es idempotente: el retorno del navegador y el webhook pueden llamarlo.
+  async function applyPaymentToOrders(payment) {
+    const reference = String(payment && payment.external_reference || '').trim();
+    const codes = parsePaymentReference(reference);
+    if (!codes.length) {
+      return { ok: false, ignored: true, error: 'El pago no corresponde a un pedido de Rincón Turbopoder.' };
+    }
+    const status = String(payment.status || '').toLowerCase();
+    const paymentId = String(payment.id || '').trim();
+    const amount = Number(payment.transaction_amount || 0);
+    const currency = String(payment.currency_id || '').toUpperCase();
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const found = await client.query(
+        'SELECT id, code, status, payment_status, total FROM turbopoder_orders WHERE code = ANY($1::text[]) FOR UPDATE',
+        [codes]
+      );
+      if (!found.rows.length) {
+        await client.query('ROLLBACK');
+        return { ok: false, ignored: true, error: 'No encontramos los pedidos de este pago.' };
+      }
+      const rows = found.rows;
+      const foundCodes = rows.map(function (row) { return row.code; });
+      const expected = rows.reduce(function (sum, row) { return sum + sqlMoney(row.total); }, 0);
+
+      if (status === 'approved') {
+        if (currency && currency !== 'UYU') {
+          await client.query('ROLLBACK');
+          return { ok: false, error: 'La moneda del pago no corresponde a pesos uruguayos.' };
+        }
+        if (amount > 0 && Math.abs(amount - expected) > 1) {
+          await client.query('ROLLBACK');
+          return { ok: false, error: 'El monto del pago no coincide con el total del pedido.' };
+        }
+        const alreadyPaid = rows.every(function (row) { return row.payment_status === 'paid'; });
+        await client.query(
+          "UPDATE turbopoder_orders SET payment_status = 'paid', payment_method = 'mercadopago', " +
+          'payment_id = $1, paid_at = COALESCE(paid_at, NOW()), ' +
+          "status = CASE WHEN status = 'pendiente' THEN 'confirmado' ELSE status END " +
+          'WHERE code = ANY($2::text[])',
+          [paymentId, foundCodes]
+        );
+        await client.query('COMMIT');
+        return { ok: true, paymentStatus: 'paid', codes: foundCodes, alreadyApplied: alreadyPaid };
+      }
+
+      if (status === 'rejected' || status === 'cancelled') {
+        const cancellable = rows.filter(function (row) {
+          return row.status !== 'cancelado' && row.payment_status !== 'paid';
+        });
+        if (cancellable.length) {
+          const ids = cancellable.map(function (row) { return Number(row.id); });
+          await client.query(
+            "UPDATE turbopoder_orders SET status = 'cancelado', payment_status = $1, payment_id = $2 WHERE id = ANY($3::int[])",
+            [status, paymentId, ids]
+          );
+          await restoreOrderStock(client, ids);
+        }
+        await client.query(
+          'UPDATE turbopoder_orders SET payment_id = $1 WHERE code = ANY($2::text[]) AND (payment_id IS NULL OR payment_id = \'\')',
+          [paymentId, foundCodes]
+        );
+        await client.query('COMMIT');
+        return { ok: true, paymentStatus: status, codes: foundCodes, cancelled: cancellable.length };
+      }
+
+      if (status === 'refunded' || status === 'charged_back') {
+        await client.query(
+          'UPDATE turbopoder_orders SET payment_status = $1, payment_id = $2 WHERE code = ANY($3::text[])',
+          [status, paymentId, foundCodes]
+        );
+        await client.query('COMMIT');
+        return { ok: true, paymentStatus: status, codes: foundCodes };
+      }
+
+      await client.query(
+        "UPDATE turbopoder_orders SET payment_status = 'pending', payment_method = 'mercadopago', payment_id = $1 " +
+        "WHERE code = ANY($2::text[]) AND payment_status <> 'paid'",
+        [paymentId, foundCodes]
+      );
+      await client.query('COMMIT');
+      return { ok: true, paymentStatus: 'pending', codes: foundCodes };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(function () {});
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   // La identidad la emite Ocean Pay (cuenta Surface). TurboPoder no guarda
@@ -417,9 +658,16 @@ export function registerTurboPoder(app, deps) {
             value TEXT NOT NULL
           )
         `);
+        await pool.query("ALTER TABLE turbopoder_orders ADD COLUMN IF NOT EXISTS shipping_mode VARCHAR(20) NOT NULL DEFAULT 'collect'");
+        await pool.query("ALTER TABLE turbopoder_orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(20) NOT NULL DEFAULT 'offline'");
+        await pool.query('ALTER TABLE turbopoder_orders ADD COLUMN IF NOT EXISTS payment_method VARCHAR(40) NOT NULL DEFAULT \'coordinar\'');
+        await pool.query('ALTER TABLE turbopoder_orders ADD COLUMN IF NOT EXISTS payment_id VARCHAR(80)');
+        await pool.query('ALTER TABLE turbopoder_orders ADD COLUMN IF NOT EXISTS preference_id VARCHAR(120)');
+        await pool.query('ALTER TABLE turbopoder_orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ');
         await pool.query('CREATE INDEX IF NOT EXISTS idx_tp_products_store ON turbopoder_products(store_id)').catch(function () {});
         await pool.query('CREATE INDEX IF NOT EXISTS idx_tp_orders_store ON turbopoder_orders(store_id)').catch(function () {});
         await pool.query('CREATE INDEX IF NOT EXISTS idx_tp_orders_buyer ON turbopoder_orders(buyer_email)').catch(function () {});
+        await pool.query('CREATE INDEX IF NOT EXISTS idx_tp_orders_payment ON turbopoder_orders(payment_id)').catch(function () {});
         await clearLegacyDemo();
       })().catch(function (error) {
         tablesReady = null;
@@ -491,6 +739,12 @@ export function registerTurboPoder(app, deps) {
       subtotal: sqlMoney(row.subtotal),
       shipping: sqlMoney(row.shipping),
       total: sqlMoney(row.total),
+      shippingMode: row.shipping_mode || (sqlMoney(row.subtotal) >= FREE_SHIPPING_FROM ? 'free' : 'collect'),
+      paymentStatus: row.payment_status || 'offline',
+      paymentMethod: row.payment_method || 'coordinar',
+      paymentId: row.payment_id || '',
+      preferenceId: row.preference_id || '',
+      paidAt: row.paid_at || null,
       status: row.status,
       createdAt: row.created_at,
       items: (row.items || []).map(function (item) {
@@ -517,7 +771,18 @@ export function registerTurboPoder(app, deps) {
     res.json({
       categories: CATEGORIES,
       accents: ACCENTS,
-      shipping: { flat: SHIPPING_FLAT, freeFrom: FREE_SHIPPING_FROM },
+      shipping: {
+        freeFrom: FREE_SHIPPING_FROM,
+        payer: 'buyer',
+        freeShippingPayer: 'store',
+        mode: 'agency',
+        note: 'Las compras menores al mínimo pagan el envío en destino, según la agencia despachante.'
+      },
+      payments: {
+        currency: 'UYU',
+        mercadopago: Boolean(mpAccessToken),
+        methods: PAYMENT_METHODS
+      },
       limits: { productsPerStore: MAX_PRODUCTS_PER_STORE, imagesPerProduct: 3 },
       stats: stats.rows[0] || { stores: 0, products: 0, orders: 0, categories: 0 }
     });
@@ -856,6 +1121,8 @@ export function registerTurboPoder(app, deps) {
     const buyerPhone = text(body.buyerPhone, 40);
     const address = trimmed(body.address, 240);
     const note = trimmed(body.note, 500);
+    const requestedPayment = text(body.paymentMethod, 24).toLowerCase();
+    const paymentMethod = PAYMENT_METHODS.indexOf(requestedPayment) !== -1 ? requestedPayment : 'coordinar';
 
     if (buyerName.length < 2) throw fail(400, 'Necesitamos el nombre de quien recibe.');
     if (!isEmail(buyerEmail)) throw fail(400, 'Revisá el correo: no parece válido.');
@@ -907,8 +1174,12 @@ export function registerTurboPoder(app, deps) {
         for (const line of group.lines) {
           subtotal += sqlMoney(line.row.price) * line.qty;
         }
-        const shipping = subtotal >= FREE_SHIPPING_FROM ? 0 : SHIPPING_FLAT;
-        const total = subtotal + shipping;
+        // El envío no se cobra online: lo paga el comprador a la agencia en
+        // destino, salvo que la compra de esa tienda alcance el mínimo.
+        const shippingMode = subtotal >= FREE_SHIPPING_FROM ? 'free' : 'collect';
+        const shipping = 0;
+        const total = subtotal;
+        const paymentStatus = paymentMethod === 'mercadopago' ? 'pending' : 'offline';
 
         let code = orderCode();
         for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -918,9 +1189,9 @@ export function registerTurboPoder(app, deps) {
         }
 
         const order = await client.query(
-          'INSERT INTO turbopoder_orders (code, store_id, buyer_id, buyer_name, buyer_email, buyer_phone, address, note, subtotal, shipping, total, status) ' +
-          "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pendiente') RETURNING *",
-          [code, group.storeId, buyerId, buyerName, buyerEmail, buyerPhone, address, note, subtotal, shipping, total]
+          'INSERT INTO turbopoder_orders (code, store_id, buyer_id, buyer_name, buyer_email, buyer_phone, address, note, subtotal, shipping, total, status, shipping_mode, payment_method, payment_status) ' +
+          "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pendiente', $12, $13, $14) RETURNING *",
+          [code, group.storeId, buyerId, buyerName, buyerEmail, buyerPhone, address, note, subtotal, shipping, total, shippingMode, paymentMethod, paymentStatus]
         );
         const orderRow = order.rows[0];
 
@@ -957,10 +1228,35 @@ export function registerTurboPoder(app, deps) {
       client.release();
     }
 
+    let payment = null;
+    if (paymentMethod === 'mercadopago') {
+      const codes = created.map(function (order) { return order.code; });
+      try {
+        const preference = await createPaymentPreference(created, buyerEmail);
+        await pool.query(
+          'UPDATE turbopoder_orders SET preference_id = $1 WHERE code = ANY($2::text[])',
+          [preference.preferenceId, codes]
+        );
+        created.forEach(function (order) { order.preferenceId = preference.preferenceId; });
+        payment = {
+          method: 'mercadopago',
+          preferenceId: preference.preferenceId,
+          initPoint: preference.initPoint,
+          sandboxInitPoint: preference.sandboxInitPoint
+        };
+      } catch (error) {
+        await cancelOrdersByCodes(codes, 'cancelled').catch(function (cancelError) {
+          console.error('[TURBOPODER] No se pudieron cancelar los pedidos sin pago:', cancelError);
+        });
+        throw error;
+      }
+    }
+
     res.status(201).json({
       success: true,
       orders: created,
-      total: created.reduce(function (sum, order) { return sum + order.total; }, 0)
+      total: created.reduce(function (sum, order) { return sum + order.total; }, 0),
+      payment: payment
     });
   }));
 
@@ -980,6 +1276,92 @@ export function registerTurboPoder(app, deps) {
     res.json({ order: mapOrder({ ...result.rows[0], items: items.rows }) });
   }));
 
+
+  /* ------------------------------- pagos ---------------------------------- */
+
+  router.post('/payments/confirm', wrap(async function (req, res) {
+    await ensureTables();
+    const paymentId = String((req.body && req.body.paymentId) || req.query.payment_id || '').trim();
+    if (!paymentId) throw fail(400, 'Falta el identificador del pago.');
+    const payment = await fetchMpPayment(paymentId);
+    const result = await applyPaymentToOrders(payment);
+    if (!result.ok) throw fail(result.ignored ? 404 : 400, result.error || 'No pudimos validar el pago.');
+    res.json({
+      success: true,
+      paymentStatus: result.paymentStatus,
+      codes: result.codes || [],
+      alreadyApplied: Boolean(result.alreadyApplied)
+    });
+  }));
+
+  // Permite reintentar el pago de un pedido pendiente desde la página de
+  // seguimiento, sin tener que volver a cargar el carrito.
+  router.post('/payments/retry', wrap(async function (req, res) {
+    await ensureTables();
+    const code = text(req.body && req.body.code, 24).toUpperCase();
+    const email = String((req.body && req.body.email) || '').trim().toLowerCase();
+    if (!code || !isEmail(email)) throw fail(400, 'Necesitamos el código del pedido y el correo de la compra.');
+
+    const found = await pool.query(
+      'SELECT o.*, s.name AS store_name, s.slug AS store_slug, s.emoji AS store_emoji, s.accent AS store_accent ' +
+      'FROM turbopoder_orders o JOIN turbopoder_stores s ON s.id = o.store_id ' +
+      'WHERE o.code = $1 AND LOWER(o.buyer_email) = $2 LIMIT 1',
+      [code, email]
+    );
+    if (!found.rows.length) throw fail(404, 'No encontramos un pedido con esos datos.');
+    const row = found.rows[0];
+    if (row.payment_status === 'paid') throw fail(409, 'Este pedido ya está pagado.');
+    if (row.status === 'cancelado') throw fail(409, 'Este pedido está cancelado y no se puede pagar.');
+
+    const items = await pool.query('SELECT name, qty, price FROM turbopoder_order_items WHERE order_id = $1 ORDER BY id', [row.id]);
+    const order = mapOrder({ ...row, items: items.rows });
+    const preference = await createPaymentPreference([order], row.buyer_email);
+    await pool.query(
+      "UPDATE turbopoder_orders SET preference_id = $1, payment_method = 'mercadopago', payment_status = 'pending' WHERE id = $2",
+      [preference.preferenceId, row.id]
+    );
+    res.json({
+      success: true,
+      payment: {
+        method: 'mercadopago',
+        preferenceId: preference.preferenceId,
+        initPoint: preference.initPoint,
+        sandboxInitPoint: preference.sandboxInitPoint
+      }
+    });
+  }));
+
+  // Mercado Pago avisa acá aunque el comprador cierre la pestaña. Siempre se
+  // valida el pago contra la API de Mercado Pago antes de tocar los pedidos.
+  router.post('/payments/webhook', async function (req, res) {
+    const type = String(
+      req.query.type || req.query.topic || (req.body && req.body.type) || (req.body && req.body.topic) || ''
+    ).toLowerCase();
+    const paymentId = String(
+      req.query['data.id'] ||
+      (req.query.data && req.query.data.id) ||
+      (req.body && req.body.data && req.body.data.id) ||
+      req.query.id ||
+      (req.body && req.body.payment_id) ||
+      ''
+    ).trim();
+
+    if (!paymentId) return res.status(200).json({ success: true, ignored: true, reason: 'sin paymentId' });
+    if (type && type !== 'payment') return res.status(200).json({ success: true, ignored: true, reason: 'tipo no soportado' });
+
+    try {
+      const payment = await fetchMpPayment(paymentId);
+      const result = await applyPaymentToOrders(payment);
+      return res.status(200).json({ success: true, ...result });
+    } catch (error) {
+      if (error && error.exposeStatus === 400) {
+        return res.status(200).json({ success: false, ignored: true, reason: 'pago inválido' });
+      }
+      console.error('[TURBOPODER] Webhook de Mercado Pago:', error);
+      return res.status(500).json({ error: 'No pudimos procesar la notificación de pago.' });
+    }
+  });
+
   /* ------------------------------- admin ---------------------------------- */
 
   router.get('/admin/summary', requireAdmin, wrap(async function (_req, res) {
@@ -990,7 +1372,7 @@ export function registerTurboPoder(app, deps) {
       "(SELECT COUNT(*) FROM turbopoder_products p WHERE p.store_id = s.id AND p.status = 'activo')::int AS active_products, " +
       '(SELECT COUNT(*) FROM turbopoder_orders o WHERE o.store_id = s.id)::int AS orders, ' +
       "(SELECT COUNT(*) FROM turbopoder_orders o WHERE o.store_id = s.id AND o.status = 'pendiente')::int AS pending, " +
-      "COALESCE((SELECT SUM(o.total) FROM turbopoder_orders o WHERE o.store_id = s.id AND o.status <> 'cancelado'), 0) AS revenue " +
+      "COALESCE((SELECT SUM(o.total) FROM turbopoder_orders o WHERE o.store_id = s.id AND o.status <> 'cancelado' AND o.payment_status IN ('paid', 'offline')), 0) AS revenue " +
       'FROM turbopoder_stores s ORDER BY s.created_at DESC'
     );
 
@@ -1010,7 +1392,7 @@ export function registerTurboPoder(app, deps) {
       "(SELECT COUNT(*) FROM turbopoder_products WHERE status = 'activo')::int AS active_products, " +
       "(SELECT COUNT(*) FROM turbopoder_orders)::int AS orders, " +
       "(SELECT COUNT(*) FROM turbopoder_orders WHERE status = 'pendiente')::int AS pending, " +
-      "(SELECT COALESCE(SUM(total), 0) FROM turbopoder_orders WHERE status <> 'cancelado') AS revenue"
+      "(SELECT COALESCE(SUM(total), 0) FROM turbopoder_orders WHERE status <> 'cancelado' AND payment_status IN ('paid', 'offline')) AS revenue"
     );
     const t = totals.rows[0] || {};
 

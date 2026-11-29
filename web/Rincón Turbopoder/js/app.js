@@ -13,7 +13,8 @@
   const icon = UI.icon;
 
   const CART_KEY = 'turbopoder_cart';
-  const SHIPPING = { flat: 2500, freeFrom: 5000 };
+  const PENDING_PAYMENT_KEY = 'turbopoder_pending_payment';
+  const SHIPPING = { freeFrom: 5000 };
   const CATEGORY_EMOJI = {
     'Tecnología': '💻', 'Hogar': '🛋️', 'Moda': '👕', 'Comida': '🥐', 'Juguetes': '🧸',
     'Arte': '🎨', 'Deportes': '🛹', 'Música': '🎸', 'Libros': '📚', 'Jardín': '🌿',
@@ -96,9 +97,8 @@
       group.subtotal += item.price * item.qty;
     });
     return Array.from(groups.values()).map(function (group) {
-      const free = group.subtotal >= shippingFreeFrom();
-      group.shipping = free ? 0 : shippingFlat();
-      group.total = group.subtotal + group.shipping;
+      group.freeShipping = group.subtotal >= shippingFreeFrom();
+      group.total = group.subtotal;
       return group;
     });
   }
@@ -106,12 +106,8 @@
   function cartTotals() {
     const groups = cartGroups();
     const subtotal = groups.reduce(function (sum, g) { return sum + g.subtotal; }, 0);
-    const shipping = groups.reduce(function (sum, g) { return sum + g.shipping; }, 0);
-    return { groups: groups, subtotal: subtotal, shipping: shipping, total: subtotal + shipping };
-  }
-
-  function shippingFlat() {
-    return state.meta && state.meta.shipping ? Number(state.meta.shipping.flat) : SHIPPING.flat;
+    const hasShippingCost = groups.some(function (g) { return !g.freeShipping; });
+    return { groups: groups, subtotal: subtotal, total: subtotal, hasShippingCost: hasShippingCost };
   }
 
   function shippingFreeFrom() {
@@ -197,19 +193,19 @@
   function cartShippingMeter(totals) {
     if (!totals.groups.length) return '';
     const freeFrom = shippingFreeFrom();
-    const pending = totals.groups.filter(function (group) { return group.shipping > 0; });
+    const pending = totals.groups.filter(function (group) { return !group.freeShipping; });
     if (!pending.length) {
       return '<div class="cart-ship-card is-free">' +
-        '<div class="cart-ship-head"><span class="cart-ship-icon">✓</span><div><b>Envío gratis desbloqueado</b><small>Todo el pedido viaja sin costo de envío.</small></div></div>' +
+        '<div class="cart-ship-head"><span class="cart-ship-icon">✓</span><div><b>Envío gratis desbloqueado</b><small>Compra desde ' + money(freeFrom) + ': lo absorbe la tienda.</small></div></div>' +
         '<div class="cart-ship-track"><span style="width:100%"></span></div>' +
       '</div>';
     }
     const group = pending.sort(function (a, b) { return (freeFrom - a.subtotal) - (freeFrom - b.subtotal); })[0];
     const remaining = Math.max(0, freeFrom - group.subtotal);
-    const progress = Math.max(6, Math.min(100, Math.round((group.subtotal / freeFrom) * 100)));
+    const progress = Math.max(6, Math.min(99, Math.round((group.subtotal / freeFrom) * 100)));
     const extra = pending.length > 1 ? ' (+' + (pending.length - 1) + ' tienda' + (pending.length > 2 ? 's' : '') + ')' : '';
     return '<div class="cart-ship-card">' +
-      '<div class="cart-ship-head"><span class="cart-ship-icon">🚚</span><div><b>Te faltan ' + money(remaining) + ' para envío gratis</b><small>En ' + esc(group.storeName) + extra + ' · desde ' + money(freeFrom) + ' por tienda.</small></div></div>' +
+      '<div class="cart-ship-head"><span class="cart-ship-icon">🚚</span><div><b>Te faltan ' + money(remaining) + ' para envío gratis</b><small>En ' + esc(group.storeName) + extra + ' · gratis desde ' + money(freeFrom) + ' por tienda. Si no llegás, el envío corre por cuenta del cliente y el costo depende de la agencia despachante (Correo Uruguayo, DAC, etc.).</small></div></div>' +
       '<div class="cart-ship-track"><span style="width:' + progress + '%"></span></div>' +
     '</div>';
   }
@@ -242,12 +238,13 @@
       '<p class="cart-pack-note">Cada tienda prepara y envía su parte del pedido.</p>';
     foot.innerHTML = '<div class="cart-totals">' +
         '<div><span>Productos</span><b>' + money(totals.subtotal) + '</b></div>' +
-        '<div><span>Envío</span><b class="' + (totals.shipping ? '' : 'is-free') + '">' + (totals.shipping ? money(totals.shipping) : 'Gratis') + '</b></div>' +
+        '<div><span>Envío' + (totals.hasShippingCost ? ' <span class="tiny muted">(según agencia)</span>' : '') + '</span><b class="' + (totals.hasShippingCost ? '' : 'is-free') + '">' + (totals.hasShippingCost ? 'A cargo del cliente' : 'Gratis') + '</b></div>' +
       '</div>' +
-      '<div class="cart-total"><span>Total</span><strong>' + money(totals.total) + '</strong></div>' +
+      '<div class="cart-total"><span>Total productos</span><strong>' + money(totals.total) + '</strong></div>' +
+      '<p class="cart-ship-policy">' + icon('package', 13) + ' Envío gratis desde ' + money(shippingFreeFrom()) + ' por tienda. Si la compra es menor, corre por cuenta del cliente y el costo depende de la agencia despachante (Correo Uruguayo, DAC, etc.). Se paga en destino.</p>' +
       '<a class="btn btn-turbo btn-block" href="#/carrito">Finalizar compra ' + icon('arrowRight', 16) + '</a>' +
       '<button class="cart-keep" type="button" data-action="close-cart">Seguir mirando</button>' +
-      '<p class="cart-panel-note">Sin pagos online: coordinás con cada tienda.</p>';
+      '<p class="cart-panel-note">Pagá online con Mercado Pago o coordiná con cada tienda.</p>';
   }
 
   let cartReturnFocus = null;
@@ -481,12 +478,14 @@
         productGrid(fresh, {}) + '</section>' : '') +
 
       '<section class="section container" id="pasos">' +
-        sectionHead('Comprar acá, en tres pasos', 'Sin cuenta, sin pagos online y sin letra chica.') +
+        sectionHead('Comprar acá, en tres pasos', 'Sin cuenta, con pago online o coordinado, y sin letra chica.') +
         '<div class="steps">' +
           '<article class="step"><div class="num">01</div><h3>Elegí tu rincón</h3><p>Entrá a una tienda, mirá las fotos y sumá lo que te guste al carrito. Podés mezclar rincones en un mismo pedido.</p></article>' +
-          '<article class="step"><div class="num">02</div><h3>Confirmá el pedido</h3><p>Dejanos tus datos de entrega. No se paga online: cada tienda coordina el medio de pago con vos.</p></article>' +
+          '<article class="step"><div class="num">02</div><h3>Confirmá el pedido</h3><p>Dejanos tus datos de entrega. Pagá online con Mercado Pago o coordiná el medio de pago con cada tienda.</p></article>' +
           '<article class="step"><div class="num">03</div><h3>Seguí el envío</h3><p>Guardá el código. Con tu correo podés ver en qué anda el pedido, sin crear cuenta.</p></article>' +
-        '</div></section>' +
+        '</div>' +
+        '<p class="steps-note">' + icon('package', 14) + ' Envío gratis desde ' + money(shippingFreeFrom()) + ' por tienda. Si la compra es menor, corre por cuenta del cliente y el costo depende de la agencia despachante (Correo Uruguayo, DAC, etc.).</p>' +
+        '</section>' +
 
       '<section class="container"><div class="cta-band">' +
         '<div><h2>¿Ya hiciste un pedido?</h2>' +
@@ -754,7 +753,7 @@
               '<button class="btn btn-turbo" type="button" id="detailAdd"' + (out ? ' disabled' : '') + '>' + icon('cart', 16) + ' Agregar al carrito</button>' +
               '<button class="btn btn-ghost" type="button" id="detailBuy"' + (out ? ' disabled' : '') + '>Comprar ya</button>' +
             '</div>' +
-            '<p class="shipping-note">' + icon('package', 15) + ' Envío ' + money(shippingFlat()) + ' por tienda · gratis desde ' + money(shippingFreeFrom()) + '</p>' +
+            '<p class="shipping-note">' + icon('package', 15) + ' Envío gratis desde ' + money(shippingFreeFrom()) + ' por tienda. Si la compra es menor, corre por cuenta del cliente y el costo depende de la agencia despachante (Correo Uruguayo, DAC, etc.).</p>' +
             '<div class="row" style="border-top:1px solid var(--line);padding-top:16px">' +
               '<span class="tiny muted">Categoría: <a href="#/catalogo?cat=' + encodeURIComponent(product.category) + '" style="color:var(--turbo)">' + esc(product.category) + '</a></span>' +
               '<span class="spacer"></span>' +
@@ -805,7 +804,7 @@
     const draft = state.checkoutDraft || {};
     const count = cartCount();
     const shippingLines = totals.groups.map(function (group) {
-      return '<div class="summary-row"><span>' + esc(group.storeName) + '</span><strong class="' + (group.shipping ? '' : 'free-text') + '">' + (group.shipping ? money(group.shipping) : 'Gratis') + '</strong></div>';
+      return '<div class="summary-row"><span>' + esc(group.storeName) + (group.freeShipping ? '' : ' <span class="tiny muted">(según agencia)</span>') + '</span><strong class="' + (group.freeShipping ? 'free-text' : '') + '">' + (group.freeShipping ? 'Gratis' : 'A cargo del cliente') + '</strong></div>';
     }).join('');
     const miniItems = state.cart.map(function (item) {
       return '<div class="checkout-mini">' +
@@ -833,11 +832,38 @@
               '<label class="field"><span>Dirección</span><input class="input" name="address" required minlength="5" value="' + esc(draft.address || '') + '" placeholder="Calle, número, piso" /></label>' +
               '<label class="field full"><span>Nota para la tienda</span><textarea class="textarea" name="note" maxlength="500" placeholder="Horarios, referencias, algún detalle">' + esc(draft.note || '') + '</textarea></label>' +
             '</div>' +
+            '<div class="checkout-section-head checkout-pay-head"><span class="checkout-step">02</span><div><h2>Pago</h2><p>Elegí cómo pagar los productos. El envío se paga aparte, en destino.</p></div></div>' +
+            '<div class="pay-methods" id="payMethods">' +
+              '<label class="pay-method' + (draft.paymentMethod === 'coordinar' ? '' : ' is-active') + '" data-pay-method="mercadopago">' +
+                '<input type="radio" name="paymentMethod" value="mercadopago"' + (draft.paymentMethod === 'coordinar' ? '' : ' checked') + ' />' +
+                '<span class="pay-method-icon pay-mp">MP</span>' +
+                '<span class="pay-method-copy"><b>Mercado Pago</b><small>Tarjeta, débito o saldo en cuenta. Pago protegido.</small></span>' +
+                '<span class="pay-method-tag">Online</span>' +
+              '</label>' +
+              '<label class="pay-method' + (draft.paymentMethod === 'coordinar' ? ' is-active' : '') + '" data-pay-method="coordinar">' +
+                '<input type="radio" name="paymentMethod" value="coordinar"' + (draft.paymentMethod === 'coordinar' ? ' checked' : '') + ' />' +
+                '<span class="pay-method-icon">🤝</span>' +
+                '<span class="pay-method-copy"><b>Coordinar con la tienda</b><small>Pagás al recibir o por el medio que acuerden.</small></span>' +
+              '</label>' +
+            '</div>' +
+            '<p class="pay-note" id="payNote">Mercado Pago cobra solo los productos. El envío, si corresponde, se paga en destino.</p>' +
             '<div class="checkout-callout">' +
               '<span class="checkout-callout-icon">' + icon('package', 18) + '</span>' +
-              '<p><b>Envío ' + money(shippingFlat()) + ' por tienda · gratis desde ' + money(shippingFreeFrom()) + '.</b><br />Cada rincón prepara su parte y coordina la entrega con vos.</p>' +
+              '<div>' +
+                '<p><b>Envío gratis desde ' + money(shippingFreeFrom()) + ' por tienda.</b><br />Si la compra es menor, corre por cuenta del cliente y el costo depende de la agencia despachante (Correo Uruguayo, DAC, etc.).</p>' +
+                '<details class="shipping-policy">' +
+                  '<summary>¿Quién paga el envío?</summary>' +
+                  '<div class="shipping-policy-body">' +
+                    '<p>El envío no tiene un monto fijo: lo determina la agencia que despacha (Correo Uruguayo, DAC u otra).</p>' +
+                    '<p>Si tu compra en esa tienda llega a ' + money(shippingFreeFrom()) + ', el envío es gratis y lo absorbe la tienda.</p>' +
+                    '<p>Si la compra es menor, el envío corre por cuenta del cliente. El costo depende de la agencia y del destino.</p>' +
+                    '<p>El envío se paga en destino, al recibir el pedido: no se suma al pago de los productos. El costo depende de la agencia (Correo Uruguayo, DAC, etc.).</p>' +
+                    '<p>La tienda despacha sin adelantar el costo del envío.</p>' +
+                  '</div>' +
+                '</details>' +
+              '</div>' +
             '</div>' +
-            '<p class="tiny muted mt-16">El pago se arregla directo con cada tienda, al recibir o por el medio que acuerden. No se cobra online.</p>' +
+            '<p class="tiny muted mt-16">Con Mercado Pago pagás online los productos; el envío, si corresponde, se paga en destino. Si elegís coordinar, arreglás el pago directo con cada tienda.</p>' +
           '</form>' +
           '<aside class="checkout-aside">' +
             '<div class="checkout-aside-head"><h2>Tu pedido</h2><button type="button" data-action="open-cart">Editar</button></div>' +
@@ -845,11 +871,12 @@
             '<div class="checkout-summary">' +
               '<div class="summary-row"><span>Productos</span><strong>' + money(totals.subtotal) + '</strong></div>' +
               shippingLines +
-              '<p class="checkout-ship-note">El envío se calcula por tienda.</p>' +
+              '<p class="checkout-ship-note">Envío gratis desde ' + money(shippingFreeFrom()) + ' por tienda. Si la compra es menor, corre por cuenta del cliente según la agencia.</p>' +
             '</div>' +
-            '<div class="summary-total"><span>Total</span><span>' + money(totals.total) + '</span></div>' +
-            '<button class="btn btn-turbo btn-block mt-16" type="submit" form="checkoutForm" id="checkoutBtn">Confirmar pedido</button>' +
-            '<p class="tiny muted mt-8">Sin pagos online: coordinás con cada rincón.</p>' +
+            '<div class="summary-total"><span>Total productos</span><span>' + money(totals.total) + '</span></div>' +
+            '<p class="tiny muted mt-8">' + (totals.hasShippingCost ? 'El envío se paga aparte, en destino.' : 'Envío gratis: lo absorbe la tienda.') + '</p>' +
+            '<button class="btn btn-turbo btn-block mt-16" type="submit" form="checkoutForm" id="checkoutBtn">' + (draft.paymentMethod === 'coordinar' ? 'Confirmar pedido' : 'Pagar con Mercado Pago') + '</button>' +
+            '<p class="tiny muted mt-8">Pagá online con Mercado Pago o coordiná con cada rincón.</p>' +
           '</aside>' +
         '</div>' +
       '</div>'
@@ -858,14 +885,41 @@
     const form = document.getElementById('checkoutForm');
     const button = document.getElementById('checkoutBtn');
     if (!form || !button) return;
+
+    function selectedPaymentMethod() {
+      const input = form.querySelector('input[name="paymentMethod"]:checked');
+      return input ? input.value : 'mercadopago';
+    }
+
+    function syncPaymentUi() {
+      const method = selectedPaymentMethod();
+      form.querySelectorAll('.pay-method').forEach(function (label) {
+        label.classList.toggle('is-active', label.getAttribute('data-pay-method') === method);
+      });
+      const note = document.getElementById('payNote');
+      if (note) {
+        note.textContent = method === 'mercadopago'
+          ? 'Mercado Pago cobra solo los productos. El envío, si corresponde, se paga en destino.'
+          : 'Coordinás el pago de los productos con cada tienda. El envío, si corresponde, se paga en destino.';
+      }
+      if (!button.disabled) button.textContent = method === 'mercadopago' ? 'Pagar con Mercado Pago' : 'Confirmar pedido';
+    }
+
     form.addEventListener('input', function () {
       state.checkoutDraft = UI.formDataToObject(form);
     });
+    form.addEventListener('change', function () {
+      state.checkoutDraft = UI.formDataToObject(form);
+      syncPaymentUi();
+    });
+    syncPaymentUi();
+
     form.addEventListener('submit', async function (event) {
       event.preventDefault();
       if (!form.reportValidity()) return;
+      const method = selectedPaymentMethod();
       button.disabled = true;
-      button.textContent = 'Confirmando…';
+      button.textContent = method === 'mercadopago' ? 'Creando pago…' : 'Confirmando…';
       try {
         const payload = UI.formDataToObject(form);
         const data = await Api.checkout({
@@ -874,22 +928,42 @@
           buyerEmail: payload.buyerEmail,
           buyerPhone: payload.buyerPhone,
           address: payload.address,
-          note: payload.note
+          note: payload.note,
+          paymentMethod: method
         });
         const orders = data.orders || [];
+        const codes = orders.map(function (order) { return order.code; });
         Api.lastEmail(payload.buyerEmail);
-        state.lastOrders = { codes: orders.map(function (order) { return order.code; }), email: payload.buyerEmail, at: Date.now() };
+        state.lastOrders = { codes: codes, email: payload.buyerEmail, at: Date.now() };
         try { sessionStorage.setItem('turbopoder_last_orders', JSON.stringify(state.lastOrders)); } catch (error) {}
+
+        if (method === 'mercadopago') {
+          const payment = data.payment || {};
+          if (!payment.initPoint) throw new Error('Mercado Pago no devolvió una dirección de pago. Probá de nuevo.');
+          savePendingPayment({
+            cart: state.cart.slice(),
+            draft: payload,
+            email: payload.buyerEmail,
+            codes: codes,
+            at: Date.now()
+          });
+          state.cart = [];
+          state.checkoutDraft = {};
+          saveCart();
+          window.location.href = payment.initPoint;
+          return;
+        }
+
         state.cart = [];
         state.checkoutDraft = {};
         saveCart();
         UI.toast('Pedido confirmado. Te dejamos el detalle.', 'success');
-        if (orders.length) navigate('/pedido/' + orders[0].code + '?email=' + encodeURIComponent(payload.buyerEmail));
+        if (codes.length) navigate('/pedido/' + codes[0] + '?email=' + encodeURIComponent(payload.buyerEmail));
         else navigate('/');
       } catch (error) {
         UI.toast(error.message, 'error');
         button.disabled = false;
-        button.textContent = 'Confirmar pedido';
+        syncPaymentUi();
       }
     });
   }
@@ -901,6 +975,119 @@
       return raw ? JSON.parse(raw) : null;
     } catch (error) { return null; }
   }
+
+  function savePendingPayment(data) {
+    try { sessionStorage.setItem(PENDING_PAYMENT_KEY, JSON.stringify(data)); } catch (error) {}
+  }
+
+  function readPendingPayment() {
+    try {
+      const raw = sessionStorage.getItem(PENDING_PAYMENT_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (error) { return null; }
+  }
+
+  function clearPendingPayment() {
+    try { sessionStorage.removeItem(PENDING_PAYMENT_KEY); } catch (error) {}
+  }
+
+  function restorePendingPayment() {
+    const pending = readPendingPayment();
+    if (!pending) return false;
+    if (Array.isArray(pending.cart) && pending.cart.length) {
+      state.cart = pending.cart;
+      saveCart();
+    }
+    if (pending.draft) state.checkoutDraft = pending.draft;
+    clearPendingPayment();
+    return true;
+  }
+
+  function rememberOrders(codes, email) {
+    state.lastOrders = { codes: codes || [], email: email || '', at: Date.now() };
+    try { sessionStorage.setItem('turbopoder_last_orders', JSON.stringify(state.lastOrders)); } catch (error) {}
+  }
+
+  function startOrderPayment(code, email, button) {
+    if (!code || !email) return;
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Abriendo Mercado Pago…';
+    }
+    Api.retryPayment({ code: code, email: email }).then(function (data) {
+      const initPoint = data.payment && data.payment.initPoint;
+      if (!initPoint) throw new Error('Mercado Pago no devolvió una dirección de pago. Probá de nuevo.');
+      savePendingPayment({ cart: [], draft: {}, email: email, codes: [code], at: Date.now() });
+      window.location.href = initPoint;
+    }).catch(function (error) {
+      UI.toast(error.message, 'error');
+      if (button) {
+        button.disabled = false;
+        button.textContent = 'Pagar con Mercado Pago';
+      }
+    });
+  }
+
+  // Mercado Pago vuelve con ?payment_id=...&status=... en la URL. Validamos el
+  // pago contra el backend antes de mostrar el pedido como acreditado.
+  async function handlePaymentReturn() {
+    const params = new URLSearchParams(window.location.search);
+    const mp = String(params.get('mp') || '').toLowerCase();
+    const paymentId = String(params.get('payment_id') || params.get('collection_id') || '').trim();
+    if (!mp && !paymentId) return false;
+
+    const pending = readPendingPayment();
+    const email = (pending && pending.email) || Api.lastEmail() || '';
+    const clean = window.location.pathname + (window.location.hash || '');
+    window.history.replaceState({}, document.title, clean);
+
+    if (!paymentId) {
+      if (mp === 'failure') {
+        restorePendingPayment();
+        UI.toast('El pago no se completó. El carrito sigue intacto para reintentar.', 'error');
+        navigate('/carrito');
+        return true;
+      }
+      if (mp === 'pending') {
+        UI.toast('El pago quedó pendiente de confirmación.', 'info');
+        const codes = (pending && pending.codes) || [];
+        if (codes.length) {
+          rememberOrders(codes, email);
+          navigate('/pedido/' + codes[0] + '?email=' + encodeURIComponent(email));
+          return true;
+        }
+      }
+      return false;
+    }
+
+    try {
+      const data = await Api.confirmPayment(paymentId);
+      const codes = data.codes || [];
+      const status = String(data.paymentStatus || '').toLowerCase();
+      if (status === 'paid') {
+        clearPendingPayment();
+        Api.lastEmail(email);
+        rememberOrders(codes, email);
+        UI.toast('Pago acreditado. ¡Gracias!', 'success');
+        if (codes.length) navigate('/pedido/' + codes[0] + '?email=' + encodeURIComponent(email));
+        return true;
+      }
+      if (status === 'rejected' || status === 'cancelled') {
+        restorePendingPayment();
+        UI.toast('El pago fue rechazado. El carrito sigue intacto para reintentar.', 'error');
+        navigate('/carrito');
+        return true;
+      }
+      rememberOrders(codes, email);
+      UI.toast('El pago quedó pendiente de confirmación.', 'info');
+      if (codes.length) navigate('/pedido/' + codes[0] + '?email=' + encodeURIComponent(email));
+      return true;
+    } catch (error) {
+      UI.toast(error.message, 'error');
+      return false;
+    }
+  }
+
 
   function orderTrack(status) {
     const steps = ['pendiente', 'confirmado', 'enviado', 'entregado'];
@@ -943,11 +1130,34 @@
     const itemRows = (order.items || []).map(function (item) {
       return '<div class="summary-row"><span>' + item.qty + ' × ' + esc(item.name) + '</span><strong>' + money(Number(item.price) * Number(item.qty)) + '</strong></div>';
     }).join('');
+    const freeShipping = order.shippingMode ? order.shippingMode === 'free' : Number(order.subtotal) >= shippingFreeFrom();
+    const paymentStatus = String(order.paymentStatus || 'offline').toLowerCase();
+    const isPaid = paymentStatus === 'paid';
+    const isPendingPayment = paymentStatus === 'pending';
+    const isRejectedPayment = paymentStatus === 'rejected' || paymentStatus === 'cancelled';
+    const isRefundedPayment = paymentStatus === 'refunded' || paymentStatus === 'charged_back';
+    const paymentLabel = isPaid ? 'Acreditado' : (isPendingPayment ? 'Pendiente' : (isRefundedPayment ? 'Reembolsado' : (isRejectedPayment ? 'No completado' : 'A coordinar')));
+    const paymentNote = isPaid
+      ? 'Pago acreditado con Mercado Pago. Guardá este comprobante.'
+      : (isPendingPayment
+        ? 'Estamos esperando la confirmación de Mercado Pago. Si no se acreditó, podés reintentar el pago.'
+        : (isRefundedPayment
+          ? 'Mercado Pago reembolsó este pago. Si tenés dudas, contactá a la tienda.'
+          : (isRejectedPayment
+            ? 'El pago no se completó. Podés reintentarlo con otro medio desde acá.'
+            : 'El pago de los productos se coordina directo con la tienda, al recibir o por el medio que acuerden.')));
+    const canRetryPayment = !isPaid && !isRefundedPayment && order.status !== 'cancelado' && (order.paymentMethod === 'mercadopago' || isRejectedPayment);
+    const flashTitle = isPaid ? 'Pago acreditado' : (isPendingPayment ? 'Pedido reservado' : 'Pedido confirmado');
+    const flashText = isPaid
+      ? 'Mercado Pago confirmó el pago. Guardá el código ' + esc(order.code) + ' para seguir el pedido.'
+      : (isPendingPayment
+        ? 'Guardá el código ' + esc(order.code) + '. Estamos esperando la confirmación de Mercado Pago.'
+        : 'Guarda el código ' + esc(order.code) + ': con eso y tu correo podés seguirlo cuando quieras.');
 
     setView(
       '<div class="container">' +
         '<nav class="breadcrumb"><a href="#/">Inicio</a><span>/</span><span>Seguimiento</span></nav>' +
-        (isFresh ? '<div class="order-flash"><span class="flash-check">✓</span><div><b>Pedido confirmado</b><p>Guarda el código ' + esc(order.code) + ': con eso y tu correo podés seguirlo cuando quieras.</p></div></div>' : '') +
+        (isFresh ? '<div class="order-flash"><span class="flash-check">' + (isPaid ? '✓' : '•') + '</span><div><b>' + flashTitle + '</b><p>' + flashText + '</p></div></div>' : '') +
         '<div class="page-head" style="padding-top:0"><div class="row"><h1>Pedido ' + esc(order.code) + '</h1><span class="status-pill ' + esc(order.status) + '">' + esc(order.status) + '</span></div>' +
         '<p>' + UI.dateLong(order.createdAt) + ' · ' + esc(order.storeName) + '</p></div>' +
         orderTrack(order.status) +
@@ -955,8 +1165,12 @@
           '<div class="summary-card" style="position:static">' +
             '<h2>Lo que pediste</h2>' + itemRows +
             '<div class="summary-row" style="border-top:1px solid var(--line);margin-top:8px;padding-top:12px"><span>Subtotal</span><strong>' + money(order.subtotal) + '</strong></div>' +
-            '<div class="summary-row"><span>Envío</span><strong>' + (Number(order.shipping) ? money(order.shipping) : 'Gratis') + '</strong></div>' +
-            '<div class="summary-total"><span>Total</span><span>' + money(order.total) + '</span></div>' +
+            '<div class="summary-row"><span>Envío <span class="tiny muted">' + (freeShipping ? '(lo absorbe la tienda)' : '(según agencia)') + '</span></span><strong class="' + (freeShipping ? 'free-text' : '') + '">' + (freeShipping ? 'Gratis' : 'A cargo del cliente') + '</strong></div>' +
+            '<div class="summary-row"><span>Pago <span class="tiny muted">(' + (order.paymentMethod === 'mercadopago' ? 'Mercado Pago' : 'a coordinar') + ')</span></span><strong class="' + (isPaid ? 'free-text' : '') + '">' + paymentLabel + '</strong></div>' +
+            '<div class="summary-total"><span>Total productos</span><span>' + money(order.subtotal) + '</span></div>' +
+            '<p class="order-ship-note">' + (freeShipping ? 'El envío de este pedido lo absorbe la tienda: no se paga aparte.' : 'El envío se paga en destino. El costo depende de la agencia despachante (Correo Uruguayo, DAC, etc.).') + '</p>' +
+            '<p class="order-pay-note' + (isPaid ? ' is-paid' : '') + '">' + paymentNote + '</p>' +
+            (canRetryPayment ? '<button class="btn btn-turbo btn-block mt-16" type="button" data-action="pay-order" data-code="' + esc(order.code) + '" data-email="' + esc(order.buyerEmail) + '">Pagar con Mercado Pago</button>' : '') +
           '</div>' +
           '<div class="summary-card" style="position:static">' +
             '<h2>Entrega</h2>' +
@@ -1217,8 +1431,9 @@
         (user.isOwner ? '<a class="' + (tab === 'admins' ? 'is-active' : '') + '" href="' + adminHref('admins') + '">Admins</a>' : '') +
         '</div>';
 
+      const shippingNote = '<div class="admin-shipping-note">' + icon('package', 16) + '<p><b>Envío:</b> compras desde ' + money(shippingFreeFrom()) + ' por tienda tienen envío gratis: lo absorbe la tienda. Si la compra es menor, el envío corre por cuenta del cliente y el costo depende de la agencia despachante (Correo Uruguayo, DAC, etc.). La tienda no fija ni adelanta ese costo. Aplica a todos los productos y secciones de la tienda.</p><p>El envío se paga en destino. Despachá el pedido y el comprador lo abona al recibirlo: no lo incluyas en el pago de los productos ni lo pagues vos a la agencia.</p></div>';
       const container = document.getElementById('adminBody');
-      if (container) container.innerHTML = actions + tabs + storeSwitch + bodyHtml;
+      if (container) container.innerHTML = actions + tabs + storeSwitch + shippingNote + bodyHtml;
       const searchForm = document.getElementById('adminSearchForm');
       if (searchForm) {
         searchForm.addEventListener('submit', function (event) {
@@ -1529,6 +1744,10 @@
 
     if (action === 'logout') { logout(); return; }
     if (action === 'retry') { renderRoute(); return; }
+    if (action === 'pay-order') {
+      startOrderPayment(trigger.getAttribute('data-code'), trigger.getAttribute('data-email'), trigger);
+      return;
+    }
     if (action === 'new-store') { openStoreModal(); return; }
 
     if (action === 'edit-store') {
@@ -1711,6 +1930,7 @@
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     });
     renderRoute();
+    handlePaymentReturn();
     refreshStatus();
     getMeta().catch(function () {});
     ensureAdmin().catch(function () {});

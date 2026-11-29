@@ -1,11 +1,11 @@
 {
-  "version": "1.3.1",
-  "notes": "Rendimiento renovado en Android, arranque con la biblioteca guardada, álbumes agrupados por artista y orden de la biblioteca. El reproductor suma temporizador de sueño, fundido cruzado, nivelación de volumen y aleatorio sin repetir artista. El aviso «A continuación» entra en etapas y las descargas pueden esperar a Wi-Fi. WaverNote también aparece en «Abrir con» y «Compartir» para archivos de audio.",
-  "pub_date": "2026-11-28T23:03:28Z",
+  "version": "1.3.2",
+  "notes": "Reproducción estable en Android: la música ya no se pausa sola al arrancar ni pide tocar play varias veces. El estado se mantiene sincronizado cuando el sistema pausa o reanuda el audio.",
+  "pub_date": "2026-11-29T00:20:17Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.3.1/WaverNote_1.3.1_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaXFwSjJSVzVBQW5jUmdKbE5nUUlnRnNOME9TZlVIbUJBNUs0L1lyVVd6TndodTIxNE5hVkdUZG5sa2pRYnErVXEwMEhReVVvYVZ5RFl1cnNvU3Bla1BaNURLNlp4N1FrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTA2NzMzCWZpbGU6V2F2ZXJOb3RlXzEuMy4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjMuMQphKzBIdnZvd3NCbzdzNUwrOU9tS1JRMVJhUHQ0STJySmRtWGdjUk1QdVQ3YktVcWdYUHVkQ3l5SWZYbGhDR2dhUnZBU25za1lGZ01Tc0pLR3poOFdCZz09Cg=="
+      "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.3.2/WaverNote_1.3.2_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaXFwSjJSVzVBQW96Z28rYUhoWFhaeTlESjl5dGVHK1RoUkdQQW1DUHNhV2ZaUWxOc2xoQkNpQmpZL09nQkNBVjdJaVRpU1hyWUI2YWZOa1NaQzZCODZQaVMvTEVxMWdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTExMzE5CWZpbGU6V2F2ZXJOb3RlXzEuMy4yX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjMuMgpPakYyYm1KZWdGd0hLTnk3ZmJsV24wYlMrYzJIL0tUdEdhTmJOS0dZdVFLRUdscE5WWkFmUnlDNjJqVGVpR1VXZXVxaVRKSncxUzZVMTNyeEllbXBEUT09Cg=="
     }
   }
 }

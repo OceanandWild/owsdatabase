@@ -50,6 +50,13 @@ class WaveEngine {
     this.onMetadata = null;
     this.onError = null;
     this.onBuffering = null;
+    // El sistema puede pausar o reanudar el <audio> por su cuenta (llamadas,
+    // audífonos, foco de audio). Estos avisos mantienen la interfaz al día.
+    this.onPause = null;
+    this.onPlaying = null;
+    // Evita confundir una pausa propia (cambio de pista, fundido) con una
+    // pausa externa mientras el elemento se está preparando.
+    this.suppressPauseUntil = 0;
   }
 
   attachElement(element, slot) {
@@ -72,7 +79,15 @@ class WaveEngine {
       if (slot === this.activeIndex) this.setBuffering(true);
     });
     element.addEventListener("playing", () => {
-      if (slot === this.activeIndex) this.setBuffering(false);
+      if (slot !== this.activeIndex) return;
+      this.setBuffering(false);
+      this.onPlaying?.();
+    });
+    element.addEventListener("pause", () => {
+      if (slot !== this.activeIndex) return;
+      if (element.ended) return;
+      if (performance.now() < this.suppressPauseUntil) return;
+      this.onPause?.();
     });
     element.addEventListener("canplaythrough", () => {
       if (slot === this.activeIndex) this.setBuffering(false);
@@ -263,6 +278,9 @@ class WaveEngine {
       (target.currentSrc && target.currentSrc === source);
 
     if (!sameSource) {
+      // Cambiar la fuente puede disparar un "pause" del elemento anterior:
+      // se marca como propio para no avisarle al reproductor.
+      this.suppressPauseUntil = performance.now() + 500;
       // Si esta canción ya estaba precargada para el siguiente turno, se suelta
       // el elemento de precarga: si no, el archivo se descargaría dos veces.
       if (this.prefetchUrl === source) this.clearPrefetch();
@@ -325,6 +343,7 @@ class WaveEngine {
     try {
       await target.play();
     } catch (err) {
+      this.lastError = err?.name || "playback";
       if (crossfade) {
         this.activeIndex = targetIndex === 0 ? 1 : 0;
         this.slots[targetIndex].gain = 1;
@@ -392,6 +411,7 @@ class WaveEngine {
   }
 
   pause() {
+    this.suppressPauseUntil = performance.now() + 500;
     this.slots.forEach((slot) => {
       try {
         slot.el.pause();
@@ -403,6 +423,7 @@ class WaveEngine {
   }
 
   stop() {
+    this.suppressPauseUntil = performance.now() + 500;
     this.cancelCrossfade();
     this.slots.forEach((slot) => {
       try {
@@ -425,6 +446,14 @@ class WaveEngine {
 
   getTime() {
     return Number(this.activeElement().currentTime) || 0;
+  }
+
+  isPaused() {
+    return Boolean(this.activeElement().paused);
+  }
+
+  hasEnded() {
+    return Boolean(this.activeElement().ended);
   }
 
   getDuration() {

@@ -223,6 +223,41 @@ engine.onBuffering = (buffering) => {
   updateBufferingUI();
 };
 
+// El sistema también puede pausar el audio: una llamada, los audífonos
+// desconectados o el foco de audio. Se confirma contra el elemento real para
+// no reaccionar al "pause" que dispara un cambio de pista.
+const handleExternalPause = () => {
+  window.setTimeout(() => {
+    if (!state.isPlaying) return;
+    if (!engine.isPaused() || engine.hasEnded()) return;
+    state.isPlaying = false;
+    state.isBuffering = false;
+    state.currentTime = clamp(engine.getTime(), 0, state.duration);
+    updateBufferingUI();
+    updatePlayButton();
+    updateHighlights();
+    updateProgressUI();
+    renderQueue();
+    syncMediaSessionState();
+    syncPlaybackState();
+  }, 220);
+};
+
+// Si el sistema devuelve el foco, Chromium puede reanudar solo: la interfaz
+// tiene que reflejarlo sin esperar a que el usuario vuelva a tocar play.
+const handleExternalPlay = () => {
+  if (state.isPlaying) return;
+  state.isPlaying = true;
+  updatePlayButton();
+  updateHighlights();
+  renderQueue();
+  syncMediaSessionState();
+  syncPlaybackState();
+};
+
+engine.onPause = handleExternalPause;
+engine.onPlaying = handleExternalPlay;
+
 // La barra de progreso y el reloj no necesitan 60 cuadros por segundo:
 // refrescarlos en cada cuadro pesa el hilo principal y la app se traba
 // justo cuando está sonando la canción.
@@ -1435,6 +1470,14 @@ const playbackFailureMessage = (track, fallback) => {
   return fallback;
 };
 
+// AbortError aparece cuando el audio se pausa mientras arranca (por ejemplo,
+// porque el sistema tomó el foco). No es un fallo del archivo ni del formato:
+// el estado ya quedó en pausa y no hace falta un cartel de error.
+const reportPlaybackFailure = (track, fallback) => {
+  if (engine.lastError === "AbortError") return;
+  toast(playbackFailureMessage(track, fallback), "error");
+};
+
 /* ------------------------------------------------------------
    Volumen, fundido y temporizador
    ------------------------------------------------------------ */
@@ -1645,12 +1688,9 @@ const playCurrent = ({ crossfade = 0 } = {}) => {
         updatePlayButton();
         updateHighlights();
         renderQueue();
-        toast(
-          playbackFailureMessage(
-            track,
-            "El navegador no pudo iniciar el audio. Probá de nuevo con un clic."
-          ),
-          "error"
+        reportPlaybackFailure(
+          track,
+          "El navegador no pudo iniciar el audio. Probá de nuevo con un clic."
         );
       }
       syncMediaSessionState();
@@ -1717,10 +1757,7 @@ const togglePlay = () => {
         updatePlayButton();
         updateHighlights();
         renderQueue();
-        toast(
-          playbackFailureMessage(track, "No se pudo reanudar el audio. Probá de nuevo."),
-          "error"
-        );
+        reportPlaybackFailure(track, "No se pudo reanudar el audio. Probá de nuevo.");
       }
       syncMediaSessionState();
     })

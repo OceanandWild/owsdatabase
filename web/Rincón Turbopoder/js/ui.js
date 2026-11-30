@@ -58,7 +58,24 @@
     pause: '<path d="M9 5v14M15 5v14"/>',
     play: '<path d="m8 5 11 7-11 7V5Z"/>',
     tag: '<path d="M4 4h8l8 8-8 8-8-8V4Z"/><circle cx="8.5" cy="8.5" r="1.4"/>',
-    user: '<circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1.4-4 4.1-6 7.5-6s6.1 2 7.5 6"/>'
+    user: '<circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1.4-4 4.1-6 7.5-6s6.1 2 7.5 6"/>',
+    chat: '<path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.2 9.2 0 0 1-3.5-.7L3 21l1.8-4.2A8.3 8.3 0 0 1 3.5 11.5 8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5Z"/><path d="M8 10h8M8 13.5h5"/>',
+    send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+    phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.5 2.1L8 10a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c.9.3 1.9.6 2.9.7a2 2 0 0 1 1.7 2Z"/>',
+    video: '<rect x="2" y="6" width="14" height="12" rx="3"/><path d="m16 10 6-3v10l-6-3"/>',
+    videoOff: '<path d="m16 10 6-3v10l-6-3"/><path d="M2 6h10a4 4 0 0 1 4 4v4"/><path d="M2 2l20 20"/>',
+    mic: '<rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5M8 22h8"/>',
+    micOff: '<path d="M9 9v4a3 3 0 0 0 6 0v-1"/><path d="M15 5a3 3 0 0 0-6 0v2"/><path d="M5 10a7 7 0 0 0 11 5.6"/><path d="M19 10a7 7 0 0 1-.4 2.3"/><path d="M12 17v5M8 22h8"/><path d="M2 2l20 20"/>',
+    smile: '<circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01M15 9h.01"/>',
+    paperclip: '<path d="m21.4 11.6-8.9 8.9a6 6 0 0 1-8.5-8.5l9.5-9.5a4 4 0 0 1 5.7 5.7l-9.5 9.5a2 2 0 0 1-2.8-2.8l8.8-8.8"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/>',
+    bellOff: '<path d="M18 8a6 6 0 0 0-9.3-5"/><path d="M6 9c0 7-3 7-3 9h14"/><path d="M10 21h4"/><path d="M2 2l20 20"/>',
+    checkCheck: '<path d="m2 12 4 4L16 6"/><path d="m10 16 2 2L22 8"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 15-4-4L5 20"/>',
+    inbox: '<path d="M4 4h16v16H4z"/><path d="M4 13h4l2 3h4l2-3h4"/>',
+    archive: '<path d="M4 8h16v12H4z"/><path d="M3 4h18v4H3z"/><path d="M10 12h4"/>',
+    download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/>'
   };
 
   function icon(name, size) {

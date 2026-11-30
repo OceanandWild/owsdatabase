@@ -482,22 +482,28 @@
     btn.classList.toggle('is-user', admin);
   }
 
+  function announceAccount() {
+    window.dispatchEvent(new CustomEvent('tp:account', { detail: { user: state.user || null } }));
+  }
+
   function applySession(user, token) {
     state.user = user;
     Api.setSession(token, user);
     updateAccount();
+    announceAccount();
   }
 
   function logout() {
     Api.clearSession();
     state.user = null;
     updateAccount();
+    announceAccount();
     UI.toast('Sesión de administración cerrada.', 'success');
     navigate('/admin');
   }
 
   async function ensureAdmin() {
-    if (!Api.getToken()) { state.user = null; updateAccount(); return null; }
+    if (!Api.getToken()) { state.user = null; updateAccount(); announceAccount(); return null; }
     if (state.user && state.user.isAdmin) return state.user;
     try {
       const data = await Api.me();
@@ -505,6 +511,7 @@
         Api.clearSession();
         state.user = null;
         updateAccount();
+        announceAccount();
         return null;
       }
       const user = Object.assign({}, data.user, { isAdmin: true, isOwner: Boolean(data.isOwner) });
@@ -515,6 +522,7 @@
         Api.clearSession();
         state.user = null;
         updateAccount();
+        announceAccount();
       }
     }
     return null;
@@ -998,6 +1006,7 @@
               '<button class="btn btn-turbo" type="button" id="detailAdd"' + (out ? ' disabled' : '') + '>' + icon('cart', 16) + ' Agregar al carrito</button>' +
               '<button class="btn btn-ghost" type="button" id="detailBuy"' + (out ? ' disabled' : '') + '>Comprar ya</button>' +
             '</div>' +
+            '<button class="btn btn-ghost product-ask" type="button" id="detailAsk">' + icon('chat', 16) + ' Preguntar por este producto</button>' +
             '<p class="shipping-note">' + icon('package', 15) + ' Envío gratis desde ' + money(shippingFreeFrom()) + ' por tienda. Si la compra es menor, corre por cuenta del cliente y el costo depende de la agencia despachante (Correo Uruguayo, DAC, etc.).</p>' +
             '<div class="row" style="border-top:1px solid var(--line);padding-top:16px">' +
               '<span class="tiny muted">Categoría: <a href="#/catalogo?cat=' + encodeURIComponent(product.category) + '" style="color:var(--turbo)">' + esc(product.category) + '</a></span>' +
@@ -1071,6 +1080,19 @@
     if (buyBtn && !out) buyBtn.addEventListener('click', function () {
       if (!requireVariants()) return;
       if (addToCart(product, qty, { size: selectedSize, color: selectedColor, open: false })) navigate('/carrito');
+    });
+
+    const askBtn = document.getElementById('detailAsk');
+    if (askBtn) askBtn.addEventListener('click', function () {
+      if (!window.TPChat) { UI.toast('El chat está cargando. Probá de nuevo en un segundo.', 'info'); return; }
+      window.TPChat.askAboutProduct({
+        id: product.id,
+        name: product.name,
+        price: product.price,
+        imageUrl: images[0] || product.imageUrl || '',
+        emoji: product.emoji,
+        storeName: product.storeName
+      });
     });
 
     const galleryMain = document.getElementById('galleryMain');
@@ -1698,7 +1720,9 @@
     setView('<div class="container">' + pageHead('Administración', 'Armá las tiendas, cargá productos y seguí los pedidos.') +
       '<div class="admin-session"><span>@' + esc(user.username) + '</span>' +
         '<span class="admin-badge' + (user.isOwner ? ' owner' : '') + '">' + (user.isOwner ? 'Cuenta principal' : 'Admin') + '</span>' +
-        '<span class="spacer"></span><button class="btn btn-ghost btn-sm" type="button" data-action="logout">Cerrar sesión</button></div>' +
+        '<span class="spacer"></span>' +
+        '<button class="btn btn-turbo btn-sm" type="button" data-chat-open="inbox">' + icon('chat', 15) + ' Mensajes <span class="admin-chat-unread" id="adminChatUnread" hidden></span></button>' +
+        '<button class="btn btn-ghost btn-sm" type="button" data-action="logout">Cerrar sesión</button></div>' +
       '<div class="dash-top" id="adminStats">' + UI.skeletonGrid(5) + '</div>' +
       '<div id="adminBody">' + UI.skeletonGrid(4) + '</div></div>');
 

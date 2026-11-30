@@ -15,6 +15,7 @@
  * ========================================================================== */
 
 import express from 'express';
+import { registerTurboPoderChat } from './turbopoder-chat.js';
 
 const CATEGORIES = [
   'Tecnología', 'Hogar', 'Moda', 'Comida', 'Juguetes', 'Arte', 'Deportes',
@@ -1094,6 +1095,20 @@ export function registerTurboPoder(app, deps) {
     };
   }
 
+  /* -------------------------------- chat ---------------------------------- */
+
+  // Chat estilo Messenger montado en /turbopoder/chat. Comparte pool, multer de
+  // Cloudinary y la identidad Surface; los visitantes usan un JWT propio.
+  registerTurboPoderChat(router, {
+    pool: pool,
+    upload: upload,
+    jwt: jwt,
+    getStudioSecret: getStudioSecret,
+    actorFor: actorFor,
+    fail: fail,
+    wrap: wrap
+  });
+
   /* ------------------------------- sesión -------------------------------- */
 
   router.get('/health', function (_req, res) {
@@ -1980,6 +1995,17 @@ export function registerTurboPoder(app, deps) {
     await pool.query('UPDATE ocean_pay_users SET is_admin = $1 WHERE id = $2', [req.body.isAdmin, targetId]);
     res.json({ success: true, id: targetId, isAdmin: req.body.isAdmin });
   }));
+
+  // Errores de middleware (por ejemplo, adjuntos del chat rechazados por
+  // multer): siempre respondemos JSON, nunca la página HTML de Express.
+  router.use(function (error, _req, res, next) {
+    if (res.headersSent) return next(error);
+    if (error && error.exposeStatus) {
+      return res.status(error.exposeStatus).json({ error: error.message });
+    }
+    console.error('[TURBOPODER]', error);
+    res.status(500).json({ error: 'No pudimos completar la operación. Probá de nuevo en un momento.' });
+  });
 
   console.log('[TURBOPODER] API montada en /turbopoder');
 }

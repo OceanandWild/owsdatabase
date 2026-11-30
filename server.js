@@ -8509,7 +8509,8 @@ try {
     app.use('/rincon-turbopoder', express.static(turboWebDir, {
       maxAge: '1h',
       setHeaders: (res, filePath) => {
-        if (/\.html?$/i.test(String(filePath || ''))) {
+        const name = String(filePath || '');
+        if (/\.html?$/i.test(name) || /(^|[\\/])sw\.js$/i.test(name)) {
           res.setHeader('Cache-Control', 'no-cache');
         }
       }

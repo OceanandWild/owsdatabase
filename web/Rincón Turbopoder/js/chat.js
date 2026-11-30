@@ -79,7 +79,11 @@
     titleBase: '',
     faviconBase: '',
     lastReadAt: 0,
-    productPickerOpen: false
+    productPickerOpen: false,
+    swRegistration: null,
+    pushKey: '',
+    pushActive: false,
+    pushToken: 0
   };
 
   /* ------------------------------- utilidades ------------------------------ */
@@ -369,6 +373,107 @@
     return apiFetch(path, { method: method, body: payload });
   }
 
+  /* ------------------------------- web push -------------------------------- */
+
+  function pushSupported() {
+    return 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
+  }
+
+  function iosNeedsInstall() {
+    const ua = String(navigator.userAgent || '');
+    const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (!ios) return false;
+    const standalone = navigator.standalone === true ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches);
+    return !standalone;
+  }
+
+  function pushKeyBytes(base64) {
+    const padding = '='.repeat((4 - (base64.length % 4)) % 4);
+    const raw = atob((base64 + padding).replace(/-/g, '+').replace(/_/g, '/'));
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+    return bytes;
+  }
+
+  function registerChatWorker() {
+    if (!('serviceWorker' in navigator)) return Promise.resolve(null);
+    if (state.swRegistration) return Promise.resolve(state.swRegistration);
+    return navigator.serviceWorker.register('sw.js', { scope: './' }).then(function (registration) {
+      state.swRegistration = registration;
+      if (registration.active) return registration;
+      // El registro existe antes de que el worker quede activo; esperamos para
+      // poder suscribirnos al push sin el error "no active Service Worker".
+      return navigator.serviceWorker.ready.then(function () { return registration; });
+    }).catch(function () { return null; });
+  }
+
+  function pushPublicKey() {
+    if (state.pushKey) return Promise.resolve(state.pushKey);
+    return apiFetch('/push/key', { timeout: 10000 }).then(function (data) {
+      state.pushKey = data && data.publicKey ? data.publicKey : '';
+      return state.pushKey;
+    });
+  }
+
+  function subscribePush() {
+    if (!pushSupported() || !state.notifications) return Promise.resolve(false);
+    const token = (state.pushToken || 0) + 1;
+    state.pushToken = token;
+    const stale = function () { return token !== state.pushToken || !state.notifications; };
+    return registerChatWorker().then(function (registration) {
+      if (!registration || stale()) return false;
+      return pushPublicKey().then(function (key) {
+        if (!key || stale()) return false;
+        return registration.pushManager.getSubscription().then(function (existing) {
+          if (existing) return existing;
+          return registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: pushKeyBytes(key)
+          });
+        }).then(function (subscription) {
+          if (!subscription) return false;
+          const staleCleanup = function () {
+            // Si sigue activo, otro intento más nuevo se va a encargar de la
+            // suscripción: no la damos de baja desde acá.
+            if (state.notifications) return Promise.resolve(false);
+            return subscription.unsubscribe().catch(function () {}).then(function () { return false; });
+          };
+          if (stale()) return staleCleanup();
+          return apiJson('POST', '/push/subscribe', { subscription: subscription.toJSON() }).then(function () {
+            if (stale()) return staleCleanup();
+            state.pushActive = true;
+            return true;
+          });
+        });
+      });
+    }).catch(function (error) {
+      console.warn('[chat] push subscribe:', error && error.message ? error.message : error);
+      state.pushActive = false;
+      return false;
+    });
+  }
+
+  function unsubscribePush() {
+    const token = (state.pushToken || 0) + 1;
+    state.pushToken = token;
+    state.pushActive = false;
+    if (!pushSupported()) return Promise.resolve();
+    return registerChatWorker().then(function (registration) {
+      if (!registration) return null;
+      return registration.pushManager.getSubscription();
+    }).then(function (subscription) {
+      if (!subscription || token !== state.pushToken) return null;
+      return apiJson('POST', '/push/unsubscribe', { endpoint: subscription.endpoint })
+        .catch(function () {})
+        .then(function () {
+          if (token !== state.pushToken) return null;
+          return subscription.unsubscribe().catch(function () {});
+        })
+        .then(function () { if (token === state.pushToken) state.pushActive = false; });
+    }).catch(function () { if (token === state.pushToken) state.pushActive = false; });
+  }
+
   function detectBase() {
     if (Object.prototype.hasOwnProperty.call(window, 'TP_CHAT_BASE')) {
       return Promise.resolve(String(window.TP_CHAT_BASE || '').replace(/\/+$/, ''));
@@ -559,6 +664,28 @@
 
   /* ----------------------------- notificaciones ---------------------------- */
 
+  function showBrowserNotification(title, options, threadId) {
+    const opts = Object.assign({ silent: true }, options || {});
+    opts.icon = new URL('icon-192.png', window.location.href).href;
+    const target = threadId ? String(threadId) : '';
+    const fallback = function () {
+      try {
+        const notification = new Notification(title, opts);
+        notification.onclick = function () {
+          window.focus();
+          if (target) open({ view: 'thread', threadId: target });
+          notification.close();
+        };
+      } catch (error) {}
+    };
+    if (state.pushActive && state.swRegistration && typeof state.swRegistration.showNotification === 'function') {
+      opts.data = { threadId: target, url: window.location.pathname + (target ? '?chat=' + encodeURIComponent(target) : '') };
+      state.swRegistration.showNotification(title, opts).catch(fallback);
+      return;
+    }
+    fallback();
+  }
+
   function notifyMessage(thread, message) {
     if (!thread || !message) return;
     if (message.senderRole === role()) return;
@@ -575,20 +702,15 @@
     const preview = truncate(messagePreview(message), 120) || 'Nuevo mensaje';
     playPop();
     const shouldBrowser = state.notifications && (document.hidden || !state.open || state.activeThreadId !== thread.id);
-    if (shouldBrowser && 'Notification' in window && Notification.permission === 'granted') {
-      try {
-        const notification = new Notification(title, {
-          body: preview,
-          tag: 'tp-chat-' + thread.id,
-          icon: state.faviconBase || undefined,
-          silent: true
-        });
-        notification.onclick = function () {
-          window.focus();
-          open({ view: 'thread', threadId: thread.id });
-          notification.close();
-        };
-      } catch (error) {}
+    // Si la página está en segundo plano y el push está activo, el aviso lo
+    // muestra el service worker aunque el SSE siga conectado: así no se
+    // pierde en móviles que suspenden la pestaña.
+    const pushWillNotify = document.hidden && state.pushActive;
+    if (shouldBrowser && !pushWillNotify && 'Notification' in window && Notification.permission === 'granted') {
+      showBrowserNotification(title, {
+        body: preview,
+        tag: 'tp-chat-' + thread.id
+      }, thread.id);
     }
     if (!document.hidden && (!state.open || state.activeThreadId !== thread.id)) {
       UI.toast(title + ': ' + preview, 'info');
@@ -604,23 +726,33 @@
     const body = thread.product && thread.product.name
       ? 'Consulta por ' + thread.product.name
       : (thread.lastMessagePreview || 'Quiere hablar con el administrador.');
-    if (state.notifications && 'Notification' in window && Notification.permission === 'granted') {
-      try {
-        const notification = new Notification(title, { body: body, tag: 'tp-thread-' + thread.id, icon: state.faviconBase || undefined, silent: true });
-        notification.onclick = function () { window.focus(); open({ view: 'thread', threadId: thread.id }); notification.close(); };
-      } catch (error) {}
+    if (state.notifications && !(document.hidden && state.pushActive) && 'Notification' in window && Notification.permission === 'granted') {
+      showBrowserNotification(title, { body: body, tag: 'tp-thread-' + thread.id }, thread.id);
     }
     if (!document.hidden) UI.toast(title + '. ' + body, 'info');
   }
 
   function requestNotifications() {
-    if (!('Notification' in window)) { toast('Este navegador no soporta notificaciones.', 'error'); return; }
+    if (!('Notification' in window)) {
+      toast(iosNeedsInstall()
+        ? 'En iPhone, agregá el sitio a la pantalla de inicio para recibir avisos.'
+        : 'Este navegador no soporta notificaciones.', 'error');
+      return;
+    }
     if (Notification.permission === 'granted') {
       state.notifications = !state.notifications;
       storeSet(STORE.notify, state.notifications ? '1' : '0');
       renderHeader();
-      if (state.notifications) hideNotifyBanner();
-      toast(state.notifications ? 'Notificaciones activadas.' : 'Notificaciones silenciadas.', 'success');
+      if (state.notifications) {
+        hideNotifyBanner();
+        subscribePush().then(function (ok) {
+          if (!state.notifications) return;
+          toast(ok ? 'Listo: te avisamos aunque cierres la página.' : 'Avisos activados en esta pestaña.', 'success');
+        });
+      } else {
+        unsubscribePush();
+        toast('Notificaciones silenciadas.', 'success');
+      }
       return;
     }
     if (Notification.permission === 'denied') {
@@ -633,7 +765,10 @@
       renderHeader();
       if (state.notifications) hideNotifyBanner();
       if (state.notifications) {
-        toast('Listo: te avisamos cuando llegue un mensaje.', 'success');
+        subscribePush().then(function (ok) {
+          if (!state.notifications) return;
+          toast(ok ? 'Listo: te avisamos aunque cierres la página.' : 'Avisos activados en esta pestaña.', 'success');
+        });
         playPop();
       } else {
         toast('No se activaron las notificaciones.', 'info');
@@ -741,6 +876,8 @@
       loadMeta();
       render();
       bootMode();
+      if (state.notifications) subscribePush();
+      consumeChatLink();
     }).catch(function () {
       state.base = (Api.base || '') + '/turbopoder/chat';
       state.baseResolved = true;
@@ -748,6 +885,20 @@
       render();
       bootMode();
     });
+  }
+
+  function consumeChatLink() {
+    let target = '';
+    try {
+      const params = new URLSearchParams(window.location.search);
+      target = params.get('chat') || '';
+      if (!target) return;
+      params.delete('chat');
+      const query = params.toString();
+      window.history.replaceState(null, '', window.location.pathname + (query ? '?' + query : '') + window.location.hash);
+    } catch (error) { return; }
+    if (target === 'inbox') open({ view: 'inbox' });
+    else open({ view: 'thread', threadId: target });
   }
 
   function loadMeta() {
@@ -793,6 +944,13 @@
         if (state.mode === 'visitor') bootMode();
       }
     });
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', function (event) {
+        const data = event.data || {};
+        if (data.type !== 'tp-chat-open') return;
+        open(data.threadId ? { view: 'thread', threadId: String(data.threadId) } : { view: 'inbox' });
+      });
+    }
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden && state.open && state.activeThreadId) markRead();
     });
@@ -1389,7 +1547,7 @@
     const hiddenAt = Number(storeGet(STORE.banner, 0)) || 0;
     if (hiddenAt && Date.now() - hiddenAt < 3 * 24 * 60 * 60 * 1000) return '';
     return '<div class="chat-banner">' + icon('bell', 15) +
-      '<div><b>No te pierdas la respuesta.</b> Activá los avisos del navegador para enterarte al toque.</div>' +
+      '<div><b>No te pierdas la respuesta.</b> Activá los avisos y enterate aunque cierres la página.</div>' +
       '<button type="button" data-chat-notify>Activar</button>' +
       '<button type="button" class="chat-banner-x" data-chat-notify-dismiss aria-label="Ahora no" title="Ahora no">×</button>' +
     '</div>';
@@ -2339,11 +2497,11 @@
       state.incomingCall = call;
       renderCall();
       startRingtone();
-      if (state.notifications && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
-        try {
-          const notification = new Notification('Llamada entrante', { body: (call.kind === 'video' ? 'Videollamada' : 'Llamada de voz') + ' de ' + (call.peerName || 'Rincón Turbopoder'), tag: 'tp-call-' + call.id, silent: true });
-          notification.onclick = function () { window.focus(); notification.close(); };
-        } catch (error) {}
+      if (state.notifications && document.hidden && !state.pushActive && 'Notification' in window && Notification.permission === 'granted') {
+        showBrowserNotification('Llamada entrante', {
+          body: (call.kind === 'video' ? 'Videollamada' : 'Llamada de voz') + ' de ' + (call.peerName || 'Rincón Turbopoder'),
+          tag: 'tp-call-' + call.id
+        }, call.threadId || state.activeThreadId);
       }
       return;
     }

@@ -208,16 +208,148 @@ export function registerTurboPoderChat(router, deps) {
             logged BOOLEAN NOT NULL DEFAULT FALSE
           )
         `);
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS turbopoder_chat_push_keys (
+            id INTEGER PRIMARY KEY,
+            public_key TEXT NOT NULL,
+            private_key TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `);
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS turbopoder_chat_push_subscriptions (
+            id BIGSERIAL PRIMARY KEY,
+            endpoint TEXT UNIQUE NOT NULL,
+            role VARCHAR(10) NOT NULL,
+            visitor_id UUID,
+            admin_name VARCHAR(120),
+            subscription JSONB NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `);
         await pool.query('CREATE INDEX IF NOT EXISTS idx_tp_chat_threads_visitor ON turbopoder_chat_threads(visitor_id, last_message_at DESC)').catch(function () {});
         await pool.query('CREATE INDEX IF NOT EXISTS idx_tp_chat_threads_status ON turbopoder_chat_threads(status, last_message_at DESC)').catch(function () {});
         await pool.query('CREATE INDEX IF NOT EXISTS idx_tp_chat_messages_thread ON turbopoder_chat_messages(thread_id, created_at)').catch(function () {});
         await pool.query('CREATE INDEX IF NOT EXISTS idx_tp_chat_calls_thread ON turbopoder_chat_calls(thread_id, status)').catch(function () {});
+        await pool.query('CREATE INDEX IF NOT EXISTS idx_tp_chat_push_role ON turbopoder_chat_push_subscriptions(role, visitor_id)').catch(function () {});
       })().catch(function (error) {
         tablesReady = null;
         throw error;
       });
     }
     return tablesReady;
+  }
+
+  /* -------------------------------- web push -------------------------------- */
+
+  let webpushLib = null;
+  let vapidCache = null;
+
+  async function loadWebPush() {
+    if (webpushLib) return webpushLib;
+    try {
+      const mod = await import('web-push');
+      webpushLib = mod.default || mod;
+      return webpushLib;
+    } catch (error) {
+      throw fail(503, 'Las notificaciones push no están configuradas en el servidor.');
+    }
+  }
+
+  async function ensureVapid() {
+    if (vapidCache) return vapidCache;
+    const webpush = await loadWebPush();
+    await ensureChatTables();
+    let result = await pool.query('SELECT public_key, private_key FROM turbopoder_chat_push_keys WHERE id = 1 LIMIT 1');
+    if (!result.rows.length) {
+      const keys = webpush.generateVAPIDKeys();
+      await pool.query(
+        'INSERT INTO turbopoder_chat_push_keys (id, public_key, private_key) VALUES (1, $1, $2) ON CONFLICT (id) DO NOTHING',
+        [keys.publicKey, keys.privateKey]
+      );
+      result = await pool.query('SELECT public_key, private_key FROM turbopoder_chat_push_keys WHERE id = 1 LIMIT 1');
+    }
+    const row = result.rows[0];
+    if (!row) throw fail(503, 'No pudimos preparar las notificaciones push.');
+    webpush.setVapidDetails(
+      String(process.env.TP_CHAT_VAPID_SUBJECT || 'mailto:noreply@owsdatabase.com'),
+      row.public_key,
+      row.private_key
+    );
+    vapidCache = { publicKey: row.public_key, privateKey: row.private_key, webpush: webpush };
+    return vapidCache;
+  }
+
+  async function sendPushToRows(rows, payload) {
+    if (!rows || !rows.length) return;
+    let ctx;
+    try {
+      ctx = await ensureVapid();
+    } catch (error) {
+      return;
+    }
+    const data = JSON.stringify(payload);
+    await Promise.all(rows.map(async function (row) {
+      try {
+        await ctx.webpush.sendNotification(row.subscription, data, { TTL: 3600, urgency: 'high' });
+      } catch (error) {
+        const status = Number(error && error.statusCode);
+        if (status === 404 || status === 410) {
+          await pool.query('DELETE FROM turbopoder_chat_push_subscriptions WHERE endpoint = $1', [row.endpoint]).catch(function () {});
+        }
+      }
+    }));
+  }
+
+  async function pushToAdmins(payload) {
+    const rows = await pool.query('SELECT endpoint, subscription FROM turbopoder_chat_push_subscriptions WHERE role = $1', ['admin']);
+    await sendPushToRows(rows.rows, payload);
+  }
+
+  async function pushToVisitor(visitorId, payload) {
+    const rows = await pool.query(
+      'SELECT endpoint, subscription FROM turbopoder_chat_push_subscriptions WHERE role = $1 AND visitor_id = $2::uuid',
+      ['visitor', visitorId]
+    );
+    await sendPushToRows(rows.rows, payload);
+  }
+
+  function messagePushPayload(thread, message, senderRole) {
+    const toAdmin = senderRole === 'visitor';
+    const title = toAdmin ? (thread.visitor_name || 'Visitante') : 'Rincón Turbopoder';
+    const body = text(messagePreview(message), 140) || 'Nuevo mensaje';
+    const threadId = String(thread.id);
+    return {
+      title: title,
+      body: body,
+      tag: 'tp-chat-' + threadId,
+      threadId: threadId,
+      url: '/rincon-turbopoder/?chat=' + encodeURIComponent(threadId)
+    };
+  }
+
+  function callPushPayload(thread, call, callerRole) {
+    const title = callerRole === 'admin'
+      ? 'Rincón Turbopoder'
+      : (thread.visitor_name || 'Un cliente');
+    const body = (call.kind === 'video' ? 'Videollamada' : 'Llamada de voz') + ' entrante';
+    const threadId = String(thread.id);
+    return {
+      title: title,
+      body: body,
+      tag: 'tp-call-' + call.id,
+      threadId: threadId,
+      url: '/rincon-turbopoder/?chat=' + encodeURIComponent(threadId)
+    };
+  }
+
+  function queueMessagePush(thread, message, senderRole) {
+    const payload = messagePushPayload(thread, message, senderRole);
+    const task = senderRole === 'visitor'
+      ? pushToAdmins(payload)
+      : pushToVisitor(thread.visitor_id, payload);
+    task.catch(function () {});
   }
 
   /* ---------------------------------- auth --------------------------------- */
@@ -524,6 +656,60 @@ export function registerTurboPoderChat(router, deps) {
     });
   }));
 
+  /* ------------------------------ push (web) ------------------------------- */
+
+  router.get(CHAT_PREFIX + '/push/key', wrap(async function (req, res) {
+    await ensureChatTables();
+    const vapid = await ensureVapid();
+    res.json({ publicKey: vapid.publicKey });
+  }));
+
+  router.post(CHAT_PREFIX + '/push/subscribe', wrap(async function (req, res) {
+    await ensureChatTables();
+    const actor = await requireChatActor(req);
+    const subscription = req.body && req.body.subscription;
+    if (!subscription || typeof subscription !== 'object' || !subscription.endpoint ||
+        !subscription.keys || !subscription.keys.p256dh || !subscription.keys.auth) {
+      throw fail(400, 'La suscripción de notificaciones está incompleta.');
+    }
+    const endpoint = text(subscription.endpoint, 800);
+    if (!/^https:\/\//i.test(endpoint)) throw fail(400, 'La suscripción de notificaciones no es válida.');
+    const visitorId = actor.role === 'visitor' ? actor.vid : null;
+    const adminName = actor.role === 'admin' ? actor.name : null;
+    await pool.query(
+      `INSERT INTO turbopoder_chat_push_subscriptions
+        (endpoint, role, visitor_id, admin_name, subscription)
+       VALUES ($1, $2, $3::uuid, $4, $5::jsonb)
+       ON CONFLICT (endpoint) DO UPDATE SET
+         role = EXCLUDED.role,
+         visitor_id = EXCLUDED.visitor_id,
+         admin_name = EXCLUDED.admin_name,
+         subscription = EXCLUDED.subscription,
+         updated_at = NOW()`,
+      [endpoint, actor.role, visitorId, adminName, JSON.stringify(subscription)]
+    );
+    res.json({ ok: true });
+  }));
+
+  router.post(CHAT_PREFIX + '/push/unsubscribe', wrap(async function (req, res) {
+    await ensureChatTables();
+    const actor = await requireChatActor(req);
+    const endpoint = text(req.body && req.body.endpoint, 800);
+    if (!endpoint) throw fail(400, 'Falta el identificador de la suscripción.');
+    if (actor.role === 'visitor') {
+      await pool.query(
+        'DELETE FROM turbopoder_chat_push_subscriptions WHERE endpoint = $1 AND role = $2 AND visitor_id = $3::uuid',
+        [endpoint, 'visitor', actor.vid]
+      );
+    } else {
+      await pool.query(
+        'DELETE FROM turbopoder_chat_push_subscriptions WHERE endpoint = $1 AND role = $2',
+        [endpoint, 'admin']
+      );
+    }
+    res.json({ ok: true });
+  }));
+
   /* --------------------------------- hilos ---------------------------------- */
 
   router.get(CHAT_PREFIX + '/threads', wrap(async function (req, res) {
@@ -698,6 +884,7 @@ export function registerTurboPoderChat(router, deps) {
       const view = mapThreadRow(fresh);
       const message = mapMessageRow(inserted.rows[0]);
       sendToThread(thread.visitor_id, 'message', { thread: view, message: message });
+      queueMessagePush(thread, message, actor.role);
       return { thread: view, message: message };
     } catch (error) {
       try { await client.query('ROLLBACK'); } catch (rollbackError) {}
@@ -888,6 +1075,11 @@ export function registerTurboPoderChat(router, deps) {
       action: 'incoming',
       call: mapCall(call, otherRole, thread)
     });
+    const callPush = callPushPayload(thread, call, actor.role);
+    const callTask = actor.role === 'visitor'
+      ? pushToAdmins(callPush)
+      : pushToVisitor(thread.visitor_id, callPush);
+    callTask.catch(function () {});
     res.status(201).json({ call: mapCall(call, actor.role, thread) });
   }));
 

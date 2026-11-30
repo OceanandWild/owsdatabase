@@ -474,6 +474,20 @@
     }).catch(function () { if (token === state.pushToken) state.pushActive = false; });
   }
 
+  function pushActorReady() {
+    if (state.mode === 'admin') return Boolean(Api.getToken && Api.getToken());
+    return Boolean(visitorToken());
+  }
+
+  function syncPushSubscription() {
+    if (!state.notifications) { state.pushActive = false; return Promise.resolve(false); }
+    // La suscripción del navegador es única por endpoint. Si el visitante
+    // todavía no tiene sesión, esperamos a que /session le asigne su UUID
+    // para no dejarla atada a un visitante anterior (o sin visitante).
+    if (!pushActorReady()) { state.pushActive = false; return Promise.resolve(false); }
+    return subscribePush();
+  }
+
   function detectBase() {
     if (Object.prototype.hasOwnProperty.call(window, 'TP_CHAT_BASE')) {
       return Promise.resolve(String(window.TP_CHAT_BASE || '').replace(/\/+$/, ''));
@@ -518,6 +532,7 @@
     storeRemove(STORE.visitor);
     storeRemove(STORE.thread);
     state.visitor = null;
+    state.pushActive = false;
   }
 
   function applyAccount(user) {
@@ -531,6 +546,7 @@
     state.mode = mode;
     state.admin = mode === 'admin' ? (user || Api.getUser()) : null;
     if (!changed) return;
+    state.pushActive = false;
     state.threads = [];
     state.messages = [];
     state.activeThreadId = null;
@@ -548,6 +564,7 @@
       if (!Api.getToken()) { state.error = 'Entrá al panel para responder los mensajes.'; render(); return; }
       connectStream();
       loadThreads().catch(function (error) { state.error = error.message; render(); });
+      if (state.notifications) syncPushSubscription();
     } else {
       if (!visitorToken()) { state.view = 'home'; render(); return; }
       apiFetch('/session').then(function (data) {
@@ -558,6 +575,7 @@
           state.activeThreadId = data.thread.id;
           storeSet(STORE.thread, data.thread.id);
         }
+        if (state.notifications) syncPushSubscription();
         connectStream();
         return loadThreads();
       }).then(function () {
@@ -732,6 +750,19 @@
     if (!document.hidden) UI.toast(title + '. ' + body, 'info');
   }
 
+  function announcePushState(ok) {
+    if (!state.notifications) return;
+    if (ok) {
+      toast('Listo: te avisamos aunque cierres la página.', 'success');
+      return;
+    }
+    if (!pushActorReady()) {
+      toast('Avisos activados. Empezá el chat para recibirlos aunque cierres la página.', 'success');
+      return;
+    }
+    toast('Avisos activados en esta pestaña.', 'success');
+  }
+
   function requestNotifications() {
     if (!('Notification' in window)) {
       toast(iosNeedsInstall()
@@ -745,10 +776,7 @@
       renderHeader();
       if (state.notifications) {
         hideNotifyBanner();
-        subscribePush().then(function (ok) {
-          if (!state.notifications) return;
-          toast(ok ? 'Listo: te avisamos aunque cierres la página.' : 'Avisos activados en esta pestaña.', 'success');
-        });
+        syncPushSubscription().then(announcePushState);
       } else {
         unsubscribePush();
         toast('Notificaciones silenciadas.', 'success');
@@ -765,10 +793,7 @@
       renderHeader();
       if (state.notifications) hideNotifyBanner();
       if (state.notifications) {
-        subscribePush().then(function (ok) {
-          if (!state.notifications) return;
-          toast(ok ? 'Listo: te avisamos aunque cierres la página.' : 'Avisos activados en esta pestaña.', 'success');
-        });
+        syncPushSubscription().then(announcePushState);
         playPop();
       } else {
         toast('No se activaron las notificaciones.', 'info');
@@ -876,7 +901,6 @@
       loadMeta();
       render();
       bootMode();
-      if (state.notifications) subscribePush();
       consumeChatLink();
     }).catch(function () {
       state.base = (Api.base || '') + '/turbopoder/chat';
@@ -2131,6 +2155,7 @@
       state.visitor = data.visitor;
       state.adminOnline = Boolean(data.adminOnline);
       state.error = '';
+      if (state.notifications) syncPushSubscription();
       connectStream();
       return loadThreads();
     }).then(function () {

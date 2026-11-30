@@ -377,6 +377,14 @@
       return Promise.resolve((Api.base || '') + '/turbopoder/chat');
     }
     const fallback = (Api.base || '') + '/turbopoder/chat';
+    const host = String(location.hostname || '').toLowerCase();
+    const localHost = host === 'localhost' || host === '127.0.0.1' || host === '::1' ||
+      host === '[::1]' || /\.local$/.test(host) ||
+      /^10\./.test(host) || /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+    // En producción el chat vive en /turbopoder/chat. Solo en local probamos
+    // /chat para no generar un 404 innecesario en cada visita al sitio real.
+    if (!localHost) return Promise.resolve(fallback);
     return new Promise(function (resolve) {
       const controller = new AbortController();
       const timer = setTimeout(function () { controller.abort(); }, 1400);

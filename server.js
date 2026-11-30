@@ -106,6 +106,39 @@ console.log('Ã¢Ã‹Å“Ã‚ÂÃ¯Ã‚Â¸Ã‚Â Usando Cloudinary (Ha
 
 const upload = multer({ storage });
 
+// Rincón Turbopoder: la misma subida acepta fotos de producto (hasta 12) y
+// videos cortos (hasta 2). Cloudinary elige imagen o video según el campo.
+const turbopoderMediaStorage = new CloudinaryStorage({
+  cloudinary: cloudinary,
+  params: (req, file) => {
+    if (file && file.fieldname === 'videos') {
+      return {
+        folder: 'turbopoder/videos',
+        resource_type: 'video',
+        allowed_formats: ['mp4', 'mov', 'webm'],
+        transformation: [{ width: 1280, crop: 'limit', quality: 'auto' }]
+      };
+    }
+    return {
+      folder: 'turbopoder/productos',
+      allowed_formats: ['jpg', 'png', 'jpeg', 'webp'],
+      transformation: [{ width: 1400, crop: 'limit', quality: 'auto' }]
+    };
+  }
+});
+const turbopoderUpload = multer({
+  storage: turbopoderMediaStorage,
+  limits: { fileSize: 100 * 1024 * 1024, files: 14 },
+  fileFilter: (req, file, cb) => {
+    if (file.fieldname === 'videos') {
+      if (/^video\//i.test(String(file.mimetype || ''))) return cb(null, true);
+      return cb(new Error('El video debe ser MP4, MOV o WEBM.'));
+    }
+    if (/^image\//i.test(String(file.mimetype || ''))) return cb(null, true);
+    return cb(new Error('Las fotos deben ser JPG, PNG o WebP.'));
+  }
+});
+
 // WildWave avatar uploads (Cloudinary)
 const wildwaveAvatarStorage = new CloudinaryStorage({
   cloudinary: cloudinary,
@@ -366,7 +399,7 @@ app.options(/.*/, cors(corsOptions));
 
 // ===== RINCÓN TURBOPODER (API multitienda) =====
 // Monta /turbopoder con tablas propias turbopoder_*; no toca el resto del backend.
-registerTurboPoder(app, { pool, upload, bcrypt, jwt, getStudioSecret, mpAccessToken: MP_ACCESS_TOKEN });
+registerTurboPoder(app, { pool, upload: turbopoderUpload, bcrypt, jwt, getStudioSecret, mpAccessToken: MP_ACCESS_TOKEN });
 
 // JSON body parser con configuración permisiva y manejo de errores explícito
 app.use(express.json({

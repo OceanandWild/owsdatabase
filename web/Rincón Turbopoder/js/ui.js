@@ -55,6 +55,7 @@
     external: '<path d="M14 4h6v6"/><path d="m20 4-9 9"/><path d="M18 14v6H4V6h6"/>',
     eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
     pause: '<path d="M9 5v14M15 5v14"/>',
+    play: '<path d="m8 5 11 7-11 7V5Z"/>',
     tag: '<path d="M4 4h8l8 8-8 8-8-8V4Z"/><circle cx="8.5" cy="8.5" r="1.4"/>',
     user: '<circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1.4-4 4.1-6 7.5-6s6.1 2 7.5 6"/>'
   };
@@ -95,9 +96,10 @@
     const title = escapeHtml(settings.title || '');
     const subtitle = settings.subtitle ? '<p>' + escapeHtml(settings.subtitle) + '</p>' : '';
     const label = escapeHtml(settings.label || 'Ventana');
+    const sizeClass = settings.size === 'wide' ? ' modal-wide' : '';
     root.innerHTML =
       '<div class="modal-backdrop" data-modal-backdrop>' +
-        '<div class="modal" role="dialog" aria-modal="true" aria-label="' + label + '">' +
+        '<div class="modal' + sizeClass + '" role="dialog" aria-modal="true" aria-label="' + label + '">' +
           '<div class="modal-head">' +
             '<div><h2>' + title + '</h2>' + subtitle + '</div>' +
             '<button class="modal-close" type="button" data-modal-close aria-label="Cerrar">' + icon('close', 16) + '</button>' +
@@ -224,7 +226,10 @@
   function orderCard(order, options) {
     const opts = options || {};
     const items = (order.items || []).map(function (item) {
-      return '<span>' + item.qty + ' × ' + escapeHtml(item.name) + ' <span class="muted">· ' + money(Number(item.price) * Number(item.qty)) + '</span></span>';
+      const variant = [item.size, item.color].filter(Boolean).join(' · ');
+      return '<span>' + item.qty + ' × ' + escapeHtml(item.name) +
+        (variant ? ' <span class="order-variant">' + escapeHtml(variant) + '</span>' : '') +
+        ' <span class="muted">· ' + money(Number(item.price) * Number(item.qty)) + '</span></span>';
     }).join('');
     const statuses = ['pendiente', 'confirmado', 'enviado', 'entregado', 'cancelado'];
     const paymentStatus = String(order.paymentStatus || 'offline').toLowerCase();

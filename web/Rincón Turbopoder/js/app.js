@@ -23,6 +23,19 @@
   const STORE_EMOJIS = ['🧰', '🛸', '🎧', '🌿', '🍊', '🎸', '📚', '🛹', '🎨', '🪴', '☕', '🃏', '👟', '💡', '🧵', '🪐', '🐈', '🐕'];
   const ACCENTS = ['#d9ff3c', '#ff3d8b', '#35e0ff', '#ffb340', '#a78bfa', '#3ddc97', '#ff6b4a', '#f2ead6'];
 
+  const COLOR_SWATCHES = {
+    negro: '#151515', blanco: '#f7f5ee', gris: '#9aa0a6', beige: '#e4d5b7', marron: '#7b4b2a',
+    rojo: '#e23b3b', rosa: '#f48fb1', azul: '#3b6fe2', celeste: '#7ec8f2', verde: '#3d9c5a',
+    amarillo: '#f2d34b', naranja: '#f28a3b', violeta: '#8e5bd9', lila: '#c7a6e8', dorado: '#d4af37',
+    plateado: '#c0c4c8', bordo: '#7a1f2b', crema: '#f3ead1', turquesa: '#3ec8c0', multicolor: 'linear-gradient(135deg,#e23b3b,#f2d34b,#3d9c5a,#3b6fe2)'
+  };
+
+  function colorSwatch(name) {
+    const key = String(name || '').trim().toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return COLOR_SWATCHES[key] || '';
+  }
+
   const state = {
     user: Api.getUser(),
     meta: null,
@@ -37,6 +50,22 @@
 
   /* ------------------------------- carrito -------------------------------- */
 
+  // Cada línea del carrito se identifica por producto + talle + color.
+  function cartKey(id, size, color) {
+    return String(Number(id)) + '::' + encodeURIComponent(String(size || '')) + '::' + encodeURIComponent(String(color || ''));
+  }
+
+  function itemVariant(item) {
+    return [item.size, item.color].filter(Boolean).join(' · ');
+  }
+
+  function variantStockUsed(id, exceptKey) {
+    return state.cart.reduce(function (sum, item) {
+      if (Number(item.id) !== Number(id) || item.key === exceptKey) return sum;
+      return sum + item.qty;
+    }, 0);
+  }
+
   function loadCart() {
     try {
       const raw = localStorage.getItem(CART_KEY);
@@ -45,7 +74,10 @@
       return parsed.filter(function (item) {
         return item && Number(item.id) > 0 && Number(item.qty) > 0;
       }).map(function (item) {
+        const size = String(item.size || '');
+        const color = String(item.color || '');
         return {
+          key: String(item.key || cartKey(item.id, size, color)),
           id: Number(item.id),
           qty: Math.min(20, Number(item.qty)),
           name: String(item.name || 'Producto'),
@@ -53,6 +85,8 @@
           emoji: String(item.emoji || '📦'),
           imageUrl: String(item.imageUrl || ''),
           stock: Number(item.stock) || 0,
+          size: size,
+          color: color,
           storeId: Number(item.storeId) || 0,
           storeName: String(item.storeName || ''),
           storeSlug: String(item.storeSlug || ''),
@@ -114,14 +148,20 @@
     return state.meta && state.meta.shipping ? Number(state.meta.shipping.freeFrom) : SHIPPING.freeFrom;
   }
 
-  function snapshot(product) {
+  function snapshot(product, options) {
+    const opts = options || {};
+    const size = String(opts.size || '');
+    const color = String(opts.color || '');
     return {
+      key: cartKey(product.id, size, color),
       id: Number(product.id),
       name: product.name,
       price: Number(product.price),
       emoji: product.emoji || '📦',
       imageUrl: product.imageUrl || '',
       stock: Number(product.stock) || 0,
+      size: size,
+      color: color,
       storeId: Number(product.storeId) || 0,
       storeName: product.storeName || '',
       storeSlug: product.storeSlug || '',
@@ -130,36 +170,49 @@
   }
 
   function addToCart(product, qty, options) {
-    const amount = Math.max(1, Number(qty) || 1);
-    const existing = state.cart.find(function (item) { return item.id === Number(product.id); });
+    const opts = options || {};
+    const size = String(opts.size || '');
+    const color = String(opts.color || '');
+    const key = cartKey(product.id, size, color);
     const stock = Number(product.stock) || 0;
+    const existing = state.cart.find(function (item) { return item.key === key; });
+    const used = variantStockUsed(product.id, key);
+    const available = Math.max(0, (stock || 20) - used);
+    if (available <= 0) {
+      UI.toast('No queda más stock de ' + product.name + ' para esa combinación.', 'error');
+      return false;
+    }
+    const amount = Math.max(1, Number(qty) || 1);
     if (existing) {
-      existing.qty = Math.min(20, stock || 20, existing.qty + amount);
+      existing.qty = Math.min(20, available, existing.qty + amount);
     } else {
-      const item = snapshot(product);
-      item.qty = Math.min(20, stock || 20, amount);
+      const item = snapshot(product, opts);
+      item.qty = Math.min(20, available, amount);
       state.cart.push(item);
     }
     saveCart();
-    UI.toast(product.name + ' entró al carrito.', 'success');
-    if (options && options.open === false) renderCartDrawer();
+    UI.toast(product.name + (size || color ? ' (' + [size, color].filter(Boolean).join(' · ') + ')' : '') + ' entró al carrito.', 'success');
+    if (opts.open === false) renderCartDrawer();
     else openCart();
+    return true;
   }
 
-  function setCartQty(id, qty) {
-    const item = state.cart.find(function (entry) { return entry.id === Number(id); });
+  function setCartQty(key, qty) {
+    const item = state.cart.find(function (entry) { return entry.key === key; });
     if (!item) return;
     if (qty <= 0) {
-      state.cart = state.cart.filter(function (entry) { return entry.id !== Number(id); });
+      state.cart = state.cart.filter(function (entry) { return entry.key !== key; });
     } else {
-      item.qty = Math.min(20, item.stock || 20, qty);
+      const used = variantStockUsed(item.id, key);
+      const available = Math.max(1, (item.stock || 20) - used);
+      item.qty = Math.min(20, available, qty);
     }
     saveCart();
     renderCartDrawer();
   }
 
-  function removeFromCart(id) {
-    state.cart = state.cart.filter(function (entry) { return entry.id !== Number(id); });
+  function removeFromCart(key) {
+    state.cart = state.cart.filter(function (entry) { return entry.key !== key; });
     saveCart();
     renderCartDrawer();
   }
@@ -176,16 +229,16 @@
       '</a>' +
       '<div class="cart-line-copy">' +
         '<a class="cart-line-name" href="#/producto/' + item.id + '">' + esc(item.name) + '</a>' +
-        '<span class="cart-line-store">' + esc(item.storeName) + '</span>' +
+        '<span class="cart-line-store">' + esc(item.storeName) + (itemVariant(item) ? ' · <b class="cart-line-variant">' + esc(itemVariant(item)) + '</b>' : '') + '</span>' +
         '<div class="cart-line-qty">' +
-          '<button type="button" data-action="cart-minus" data-id="' + item.id + '" aria-label="Restar uno">−</button>' +
+          '<button type="button" data-action="cart-minus" data-key="' + esc(item.key) + '" aria-label="Restar uno">−</button>' +
           '<span>' + item.qty + '</span>' +
-          '<button type="button" data-action="cart-plus" data-id="' + item.id + '" aria-label="Sumar uno">+</button>' +
+          '<button type="button" data-action="cart-plus" data-key="' + esc(item.key) + '" aria-label="Sumar uno">+</button>' +
         '</div>' +
       '</div>' +
       '<div class="cart-line-side">' +
         '<strong>' + money(item.price * item.qty) + '</strong>' +
-        '<button class="cart-line-remove" type="button" data-action="cart-remove" data-id="' + item.id + '">Quitar</button>' +
+        '<button class="cart-line-remove" type="button" data-action="cart-remove" data-key="' + esc(item.key) + '">Quitar</button>' +
       '</div>' +
     '</article>';
   }
@@ -717,25 +770,75 @@
     const data = await Api.product(id);
     const product = data.product;
     const related = data.related || [];
-    const images = (product.images && product.images.length ? product.images : (product.imageUrl ? [product.imageUrl] : [])).slice(0, 3);
+    const images = (product.images && product.images.length ? product.images : (product.imageUrl ? [product.imageUrl] : [])).slice(0, 12);
+    const videos = (product.videoUrls || []).slice(0, 2);
+    const sizes = product.sizes || [];
+    const colors = product.colors || [];
+    const attributes = product.attributes || [];
     const out = Number(product.stock) <= 0;
     const low = product.stock > 0 && product.stock <= 5;
     const stockClass = out ? 'out' : (low ? 'low' : '');
     const stockText = out ? 'Sin stock por ahora' : (low ? 'Quedan ' + product.stock + ' unidades' : product.stock + ' disponibles');
     state.productIndex[product.id] = product;
 
-    const media = images.length
-      ? '<img id="galleryMain" src="' + esc(images[0]) + '" alt="' + esc(product.name) + '" />' +
-        (images.length > 1 ? '<div class="gallery-thumbs">' + images.map(function (src, index) {
-          return '<button type="button" class="gallery-thumb' + (index === 0 ? ' is-active' : '') + '" data-gallery-src="' + esc(src) + '" aria-label="Ver foto ' + (index + 1) + '"><img src="' + esc(src) + '" alt="" /></button>';
-        }).join('') + '</div>' : '')
-      : '<span class="tile-emoji" aria-hidden="true">' + esc(product.emoji) + '</span>';
+    const galleryItems = images.map(function (src) { return { type: 'image', src: src }; })
+      .concat(videos.map(function (src) { return { type: 'video', src: src }; }));
+    let stage = '<span class="tile-emoji" aria-hidden="true">' + esc(product.emoji) + '</span>';
+    if (images.length) {
+      stage = '<img id="galleryMain" src="' + esc(images[0]) + '" alt="' + esc(product.name) + '" />' +
+        '<video id="galleryVideo" class="gallery-video" controls playsinline preload="metadata" poster="' + esc(images[0]) + '" hidden></video>';
+    } else if (videos.length) {
+      stage = '<video id="galleryVideo" class="gallery-video" controls playsinline preload="metadata" src="' + esc(videos[0]) + '"></video>' +
+        '<img id="galleryMain" alt="' + esc(product.name) + '" hidden />';
+    }
+    const media = stage +
+      (galleryItems.length > 1 ? '<div class="gallery-thumbs">' + galleryItems.map(function (item, index) {
+        if (item.type === 'video') {
+          const poster = images[0] || '';
+          return '<button type="button" class="gallery-thumb gallery-thumb-video" data-gallery-type="video" data-gallery-src="' + esc(item.src) + '" aria-label="Ver video">' +
+            (poster ? '<img src="' + esc(poster) + '" alt="" />' : '<span class="gallery-thumb-empty"></span>') +
+            '<span class="gallery-thumb-play">' + icon('play', 18) + '</span></button>';
+        }
+        return '<button type="button" class="gallery-thumb' + (index === 0 ? ' is-active' : '') + '" data-gallery-type="image" data-gallery-src="' + esc(item.src) + '" aria-label="Ver foto ' + (index + 1) + '"><img src="' + esc(item.src) + '" alt="" /></button>';
+      }).join('') + '</div>' : '');
+
+    const specs = [];
+    if (product.condition) specs.push({ label: 'Condición', value: product.condition });
+    if (product.brand) specs.push({ label: 'Marca', value: product.brand });
+    if (product.measurements) specs.push({ label: 'Medidas', value: product.measurements });
+    attributes.forEach(function (item) {
+      if (item && item.label && item.value) specs.push({ label: item.label, value: item.value });
+    });
+    const specsHtml = specs.length
+      ? '<dl class="product-specs">' + specs.map(function (spec) {
+          return '<div><dt>' + esc(spec.label) + '</dt><dd>' + esc(spec.value) + '</dd></div>';
+        }).join('') + '</dl>'
+      : '';
+
+    const sizeBlock = sizes.length
+      ? '<div class="variant-block">' +
+          '<div class="variant-head"><span class="variant-label">Talle</span><span class="variant-value" id="sizeValue">Elegí tu talle</span></div>' +
+          '<div class="variant-options" role="group" aria-label="Talle">' + sizes.map(function (size) {
+            return '<button class="variant-chip" type="button" data-size="' + esc(size) + '" aria-pressed="false">' + esc(size) + '</button>';
+          }).join('') + '</div>' +
+        '</div>'
+      : '';
+    const colorBlock = colors.length
+      ? '<div class="variant-block">' +
+          '<div class="variant-head"><span class="variant-label">Color</span><span class="variant-value" id="colorValue">Elegí tu color</span></div>' +
+          '<div class="variant-options" role="group" aria-label="Color">' + colors.map(function (color) {
+            const swatch = colorSwatch(color);
+            return '<button class="variant-chip variant-color" type="button" data-color="' + esc(color) + '" aria-pressed="false">' +
+              '<span class="color-dot" style="--swatch:' + esc(swatch || 'transparent') + '"></span>' + esc(color) + '</button>';
+          }).join('') + '</div>' +
+        '</div>'
+      : '';
 
     setView(
       '<div class="container">' +
         '<nav class="breadcrumb"><a href="#/catalogo">Catálogo</a><span>/</span><a href="#/tienda/' + esc(product.storeSlug) + '">' + esc(product.storeName) + '</a></nav>' +
         '<div class="product-layout">' +
-          '<div class="product-hero-media' + (images.length > 1 ? ' has-gallery' : '') + '" style="--glow:' + esc(product.storeAccent) + '">' +
+          '<div class="product-hero-media' + (galleryItems.length > 1 ? ' has-gallery' : '') + '" style="--glow:' + esc(product.storeAccent) + '">' +
             media +
           '</div>' +
           '<div class="product-info">' +
@@ -743,11 +846,15 @@
               '<span class="store-emoji" aria-hidden="true">' + esc(product.storeEmoji) + '</span>' +
               '<span>' + esc(product.storeName) + '<br /><small class="muted">' + esc(product.storeTagline || 'Rincón independiente') + '</small></span>' +
             '</a>' +
-            '<h1>' + esc(product.name) + '</h1>' +
-            '<div class="row"><span class="tiny muted">' + product.sales + (product.sales === 1 ? ' vendido' : ' vendidos') + '</span></div>' +
+            '<div class="product-title-row"><h1>' + esc(product.name) + '</h1>' +
+              (product.condition ? '<span class="condition-pill">' + esc(product.condition) + '</span>' : '') + '</div>' +
+            '<div class="row"><span class="tiny muted">' + product.sales + (product.sales === 1 ? ' vendido' : ' vendidos') + '</span>' +
+              (product.brand ? '<span class="tiny muted">Marca: <b>' + esc(product.brand) + '</b></span>' : '') + '</div>' +
             '<div class="product-price-row"><span class="price">' + money(product.price) + '</span>' +
               '<span class="stock-pill ' + stockClass + '">' + esc(stockText) + '</span></div>' +
             '<p class="product-desc">' + (product.description ? esc(product.description) : 'Todavía no hay una descripción para este producto.') + '</p>' +
+            sizeBlock + colorBlock +
+            specsHtml +
             '<div class="buy-row">' +
               '<div class="stepper"><button type="button" data-qty-minus aria-label="Restar">−</button><span id="detailQty">1</span><button type="button" data-qty-plus aria-label="Sumar">+</button></div>' +
               '<button class="btn btn-turbo" type="button" id="detailAdd"' + (out ? ' disabled' : '') + '>' + icon('cart', 16) + ' Agregar al carrito</button>' +
@@ -767,6 +874,8 @@
     );
 
     let qty = 1;
+    let selectedSize = '';
+    let selectedColor = '';
     const qtyLabel = document.getElementById('detailQty');
     const minus = document.querySelector('[data-qty-minus]');
     const plus = document.querySelector('[data-qty-plus]');
@@ -774,18 +883,83 @@
     if (minus) minus.addEventListener('click', function () { qty = Math.max(1, qty - 1); paintQty(); });
     if (plus) plus.addEventListener('click', function () { qty = Math.min(Math.max(1, product.stock), 20, qty + 1); paintQty(); });
 
+    document.querySelectorAll('[data-size]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        selectedSize = button.getAttribute('data-size');
+        document.querySelectorAll('[data-size]').forEach(function (other) {
+          const active = other === button;
+          other.classList.toggle('is-active', active);
+          other.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        const value = document.getElementById('sizeValue');
+        if (value) value.textContent = selectedSize;
+      });
+    });
+    document.querySelectorAll('[data-color]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        selectedColor = button.getAttribute('data-color');
+        document.querySelectorAll('[data-color]').forEach(function (other) {
+          const active = other === button;
+          other.classList.toggle('is-active', active);
+          other.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        const value = document.getElementById('colorValue');
+        if (value) value.textContent = selectedColor;
+      });
+    });
+
+    function requireVariants() {
+      if (sizes.length && !selectedSize) {
+        UI.toast('Elegí un talle para continuar.', 'info');
+        const first = document.querySelector('[data-size]');
+        if (first) first.focus();
+        return false;
+      }
+      if (colors.length && !selectedColor) {
+        UI.toast('Elegí un color para continuar.', 'info');
+        const first = document.querySelector('[data-color]');
+        if (first) first.focus();
+        return false;
+      }
+      return true;
+    }
+
     const addBtn = document.getElementById('detailAdd');
-    if (addBtn && !out) addBtn.addEventListener('click', function () { addToCart(product, qty); });
+    if (addBtn && !out) addBtn.addEventListener('click', function () {
+      if (!requireVariants()) return;
+      addToCart(product, qty, { size: selectedSize, color: selectedColor });
+    });
     const buyBtn = document.getElementById('detailBuy');
-    if (buyBtn && !out) buyBtn.addEventListener('click', function () { addToCart(product, qty, { open: false }); navigate('/carrito'); });
+    if (buyBtn && !out) buyBtn.addEventListener('click', function () {
+      if (!requireVariants()) return;
+      if (addToCart(product, qty, { size: selectedSize, color: selectedColor, open: false })) navigate('/carrito');
+    });
 
     const galleryMain = document.getElementById('galleryMain');
+    const galleryVideo = document.getElementById('galleryVideo');
     const thumbs = document.querySelectorAll('[data-gallery-src]');
     thumbs.forEach(function (thumb) {
       thumb.addEventListener('click', function () {
-        if (!galleryMain) return;
-        galleryMain.src = thumb.getAttribute('data-gallery-src');
+        const type = thumb.getAttribute('data-gallery-type');
+        const src = thumb.getAttribute('data-gallery-src');
         thumbs.forEach(function (other) { other.classList.toggle('is-active', other === thumb); });
+        if (type === 'video') {
+          if (galleryMain) galleryMain.hidden = true;
+          if (galleryVideo) {
+            if (galleryVideo.getAttribute('src') !== src) galleryVideo.src = src;
+            galleryVideo.hidden = false;
+            galleryVideo.play().catch(function () {});
+          }
+          return;
+        }
+        if (galleryVideo) {
+          galleryVideo.pause();
+          galleryVideo.hidden = true;
+        }
+        if (galleryMain) {
+          galleryMain.src = src;
+          galleryMain.hidden = false;
+        }
       });
     });
   }
@@ -811,7 +985,7 @@
         '<span class="checkout-mini-thumb" style="--glow:' + esc(item.storeAccent) + '">' +
           (item.imageUrl ? '<img src="' + esc(item.imageUrl) + '" alt="" />' : esc(item.emoji)) +
         '</span>' +
-        '<span class="checkout-mini-copy"><b>' + esc(item.name) + '</b><small>' + item.qty + ' × ' + esc(item.storeName) + '</small></span>' +
+        '<span class="checkout-mini-copy"><b>' + esc(item.name) + '</b><small>' + item.qty + ' × ' + esc(item.storeName) + (itemVariant(item) ? ' · ' + esc(itemVariant(item)) : '') + '</small></span>' +
         '<strong>' + money(item.price * item.qty) + '</strong>' +
       '</div>';
     }).join('');
@@ -923,7 +1097,7 @@
       try {
         const payload = UI.formDataToObject(form);
         const data = await Api.checkout({
-          items: state.cart.map(function (item) { return { productId: item.id, qty: item.qty }; }),
+          items: state.cart.map(function (item) { return { productId: item.id, qty: item.qty, size: item.size || '', color: item.color || '' }; }),
           buyerName: payload.buyerName,
           buyerEmail: payload.buyerEmail,
           buyerPhone: payload.buyerPhone,
@@ -1128,7 +1302,10 @@
     const last = state.lastOrders || readLastOrders();
     const isFresh = last && (last.codes || []).indexOf(order.code) !== -1 && Date.now() - Number(last.at || 0) < 1000 * 60 * 60 * 12;
     const itemRows = (order.items || []).map(function (item) {
-      return '<div class="summary-row"><span>' + item.qty + ' × ' + esc(item.name) + '</span><strong>' + money(Number(item.price) * Number(item.qty)) + '</strong></div>';
+      const variant = [item.size, item.color].filter(Boolean).join(' · ');
+      return '<div class="summary-row"><span>' + item.qty + ' × ' + esc(item.name) +
+        (variant ? ' <span class="order-variant">' + esc(variant) + '</span>' : '') +
+        '</span><strong>' + money(Number(item.price) * Number(item.qty)) + '</strong></div>';
     }).join('');
     const freeShipping = order.shippingMode ? order.shippingMode === 'free' : Number(order.subtotal) >= shippingFreeFrom();
     const paymentStatus = String(order.paymentStatus || 'offline').toLowerCase();
@@ -1318,10 +1495,15 @@
       '<span class="spacer"></span><button class="btn btn-turbo btn-sm" type="button" data-action="new-product" data-store="' + stores[0].id + '">+ Nuevo producto</button></div>' +
       '<div class="admin-list">' + products.map(function (product) {
         const thumb = product.imageUrl ? '<img src="' + esc(product.imageUrl) + '" alt="" />' : esc(product.emoji);
+        const extras = [];
+        if (product.images && product.images.length > 1) extras.push(product.images.length + ' fotos');
+        if (product.videoUrls && product.videoUrls.length) extras.push('video');
+        if (product.sizes && product.sizes.length) extras.push(product.sizes.length + (product.sizes.length === 1 ? ' talle' : ' talles'));
+        if (product.colors && product.colors.length) extras.push(product.colors.length + (product.colors.length === 1 ? ' color' : ' colores'));
         return '<div class="admin-row">' +
           '<a class="cart-thumb" href="#/producto/' + product.id + '" style="--glow:' + esc(product.storeAccent) + '">' + thumb + '</a>' +
           '<div class="admin-row-info"><b>' + esc(product.name) + (product.status === 'pausado' ? ' <span class="tiny muted">· pausado</span>' : '') + '</b>' +
-          '<small>' + esc(product.storeName) + ' · ' + money(product.price) + ' · ' + product.stock + ' en stock' + (product.images && product.images.length > 1 ? ' · ' + product.images.length + ' fotos' : '') + '</small></div>' +
+          '<small>' + esc(product.storeName) + ' · ' + money(product.price) + ' · ' + product.stock + ' en stock' + (extras.length ? ' · ' + extras.join(' · ') : '') + '</small></div>' +
           '<div class="admin-row-actions">' +
             '<button class="mini-icon" type="button" data-action="toggle-product" data-id="' + product.id + '" title="' + (product.status === 'activo' ? 'Pausar' : 'Activar') + '">' + icon(product.status === 'activo' ? 'eye' : 'pause', 15) + '</button>' +
             '<button class="mini-icon" type="button" data-action="edit-product" data-id="' + product.id + '" title="Editar">' + icon('edit', 15) + '</button>' +
@@ -1421,8 +1603,11 @@
 
       const actions = '<div class="row mb-24" style="justify-content:space-between">' +
         '<p class="muted" style="font-size:14px">' + (totals.activeProducts || 0) + ' productos activos en ' + (totals.stores || 0) + (totals.stores === 1 ? ' tienda' : ' tiendas') + '.</p>' +
-        '<div class="row"><button class="btn btn-ghost btn-sm" type="button" data-action="new-store">Nueva tienda</button>' +
-        '<button class="btn btn-turbo btn-sm" type="button" data-action="new-product" data-store="' + (storeFilter || (stores[0] ? stores[0].id : '')) + '"' + (stores.length ? '' : ' disabled') + '>Nuevo producto</button></div></div>';
+        '<div class="row">' +
+          (user.isOwner ? '<button class="btn btn-ghost btn-sm" type="button" data-action="import-floret" title="Trae los productos de Floret Shop sin duplicar los existentes">Importar Floret</button>' : '') +
+          '<button class="btn btn-ghost btn-sm" type="button" data-action="new-store">Nueva tienda</button>' +
+          '<button class="btn btn-turbo btn-sm" type="button" data-action="new-product" data-store="' + (storeFilter || (stores[0] ? stores[0].id : '')) + '"' + (stores.length ? '' : ' disabled') + '>Nuevo producto</button>' +
+        '</div></div>';
 
       const tabs = '<div class="dash-tabs">' +
         '<a class="' + (tab === 'tiendas' ? 'is-active' : '') + '" href="' + adminHref('tiendas') + '">Tiendas <span class="tiny muted">' + (totals.stores || 0) + '</span></a>' +
@@ -1459,6 +1644,14 @@
   /* ------------------------------- modales --------------------------------- */
 
   const PRODUCT_EMOJIS = ['📦', '🎧', '👟', '🪑', '🕯️', '🎸', '📚', '🪴', '🧸', '🃏', '🍫', '☕', '💻', '🛹', '🎨', '🧵', '📷', '🪐', '⌚', '🍊', '💡', '🔌', '🛋️', '🐈'];
+  const PRODUCT_CONDITIONS = ['Nuevo', 'Como nuevo', 'Usado', 'Para repuestos'];
+  const QUICK_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'Único', '36', '38', '40', '42', '44', '46'];
+  const QUICK_COLORS = ['Negro', 'Blanco', 'Gris', 'Beige', 'Marrón', 'Rojo', 'Rosa', 'Azul', 'Verde', 'Amarillo', 'Naranja', 'Violeta', 'Dorado', 'Plateado'];
+  const MAX_PRODUCT_IMAGES = 12;
+  const MAX_PRODUCT_VIDEOS = 2;
+  const MAX_PRODUCT_SIZES = 20;
+  const MAX_PRODUCT_COLORS = 12;
+  const MAX_PRODUCT_ATTRIBUTES = 12;
 
   function pickerHtml(items, hiddenName, current, type) {
     const value = current || items[0];
@@ -1544,50 +1737,516 @@
   function productFormHtml(store, product, meta, stores) {
     const categories = meta.categories || [];
     const currentStore = store || (stores && stores[0]) || null;
-    const gallery = product ? (product.images && product.images.length ? product.images : (product.imageUrl ? [product.imageUrl] : [])) : [];
+    const images = product ? (product.images && product.images.length ? product.images : (product.imageUrl ? [product.imageUrl] : [])) : [];
+    const videos = product ? (product.videoUrls || []) : [];
+    const sizes = product ? (product.sizes || []) : [];
+    const colors = product ? (product.colors || []) : [];
+    const attributes = product ? (product.attributes || []) : [];
+    const condition = product ? (product.condition || 'Nuevo') : 'Nuevo';
     const storeField = product || !stores || stores.length <= 1
       ? '<input type="hidden" name="storeId" value="' + (currentStore ? currentStore.id : '') + '" />'
       : '<label class="field full"><span>Tienda</span><select name="storeId" required>' + stores.map(function (item) {
           return '<option value="' + item.id + '"' + (currentStore && Number(currentStore.id) === Number(item.id) ? ' selected' : '') + '>' + esc(item.emoji + ' ' + item.name) + '</option>';
         }).join('') + '</select></label>';
-    return '<form id="productModalForm">' +
+    return '<form id="productModalForm" class="product-editor">' +
       storeField +
-      '<div class="form-grid">' +
-        '<label class="field full"><span>Nombre del producto</span><input class="input" name="name" required minlength="2" maxlength="100" value="' + esc(product ? product.name : '') + '" placeholder="Qué es y cómo se reconoce" /></label>' +
-        '<label class="field"><span>Precio</span><input class="input" name="price" type="number" min="1" step="0.01" required value="' + (product ? product.price : '') + '" placeholder="0" /></label>' +
-        '<label class="field"><span>Stock</span><input class="input" name="stock" type="number" min="0" max="9999" step="1" required value="' + (product ? product.stock : 1) + '" /></label>' +
-        '<label class="field"><span>Categoría</span><select name="category">' + categories.map(function (category) {
-          return '<option value="' + esc(category) + '"' + ((product ? product.category : 'Otros') === category ? ' selected' : '') + '>' + esc(category) + '</option>';
-        }).join('') + '</select></label>' +
-        '<label class="field"><span>Estado</span><select name="status"><option value="activo"' + (!product || product.status === 'activo' ? ' selected' : '') + '>Activo</option><option value="pausado"' + (product && product.status === 'pausado' ? ' selected' : '') + '>Pausado</option></select></label>' +
-        '<label class="field full"><span>Descripción</span><textarea class="textarea" name="description" maxlength="900" placeholder="Detalles, medidas, estado, lo que sea útil.">' + esc(product ? product.description : '') + '</textarea></label>' +
-        '<div class="field full"><span>Emoji (si no hay fotos)</span>' + pickerHtml(PRODUCT_EMOJIS, 'emoji', product ? product.emoji : '📦', 'emoji') + '</div>' +
-        (gallery.length ? '<div class="field full"><span>Fotos actuales</span><div class="admin-gallery">' + gallery.map(function (src) { return '<img src="' + esc(src) + '" alt="" />'; }).join('') + '</div></div>' : '') +
-        '<label class="file-drop"><input type="file" name="images" accept="image/jpeg,image/png,image/webp" multiple /><span>' + icon('upload', 16) + ' Subir hasta 3 fotos</span></label>' +
-        '<div class="image-preview" id="imagePreview"></div>' +
-        '<label class="field full"><span>O pegá un link de imagen</span><input class="input" name="imageUrl" type="url" value="" placeholder="https://… (reemplaza la galería)" /></label>' +
+      '<div class="editor-tabs" role="tablist" aria-label="Secciones del producto">' +
+        '<button class="editor-tab is-active" type="button" role="tab" aria-selected="true" data-editor-tab="basico">Básico</button>' +
+        '<button class="editor-tab" type="button" role="tab" aria-selected="false" data-editor-tab="media">Fotos y video <span class="editor-count" id="mediaTabCount">' + (images.length + videos.length) + '</span></button>' +
+        '<button class="editor-tab" type="button" role="tab" aria-selected="false" data-editor-tab="detalles">Talle y detalles <span class="editor-count" id="detailTabCount">' + (sizes.length + colors.length + attributes.length) + '</span></button>' +
       '</div>' +
-      '<p class="tiny muted">JPG, PNG o WebP. Hasta 3 imágenes por producto; si subís nuevas, reemplazan a las anteriores.</p>' +
+      '<section class="editor-panel" data-editor-panel="basico" role="tabpanel">' +
+        '<div class="form-grid">' +
+          '<label class="field full"><span>Nombre del producto</span><input class="input" name="name" required minlength="2" maxlength="120" value="' + esc(product ? product.name : '') + '" placeholder="Qué es y cómo se reconoce" /></label>' +
+          '<label class="field"><span>Precio</span><input class="input" name="price" type="number" min="1" step="0.01" required value="' + (product ? product.price : '') + '" placeholder="0" /></label>' +
+          '<label class="field"><span>Stock</span><input class="input" name="stock" type="number" min="0" max="9999" step="1" required value="' + (product ? product.stock : 1) + '" /></label>' +
+          '<label class="field"><span>Categoría</span><select name="category">' + categories.map(function (category) {
+            return '<option value="' + esc(category) + '"' + ((product ? product.category : 'Otros') === category ? ' selected' : '') + '>' + esc(category) + '</option>';
+          }).join('') + '</select></label>' +
+          '<label class="field"><span>Estado</span><select name="status"><option value="activo"' + (!product || product.status === 'activo' ? ' selected' : '') + '>Activo</option><option value="pausado"' + (product && product.status === 'pausado' ? ' selected' : '') + '>Pausado</option></select></label>' +
+          '<label class="field full"><span>Descripción</span><textarea class="textarea" name="description" maxlength="5000" rows="5" placeholder="Contá qué es, cómo se usa, qué incluye…">' + esc(product ? product.description : '') + '</textarea></label>' +
+          '<div class="field full"><span>Emoji (si no hay fotos)</span>' + pickerHtml(PRODUCT_EMOJIS, 'emoji', product ? product.emoji : '📦', 'emoji') + '</div>' +
+        '</div>' +
+      '</section>' +
+      '<section class="editor-panel" data-editor-panel="media" role="tabpanel" hidden>' +
+        '<div class="editor-media-head"><div><h3>Fotos</h3><p class="tiny muted">La primera es la portada. Usá las flechas para ordenar. Hasta 12.</p></div><span class="editor-count" id="imageCount"></span></div>' +
+        '<div class="media-grid" id="imageList"></div>' +
+        '<div class="media-actions">' +
+          '<label class="file-drop compact"><input type="file" name="images" accept="image/jpeg,image/png,image/webp" multiple /><span>' + icon('upload', 15) + ' Subir fotos</span></label>' +
+          '<div class="inline-add"><input class="input" id="imageUrlInput" type="url" placeholder="https://… link de una foto" /><button class="btn btn-ghost btn-sm" type="button" id="imageUrlAdd">Agregar link</button></div>' +
+        '</div>' +
+        '<div class="image-preview" id="imagePreview"></div>' +
+        '<input type="hidden" name="existingImages" id="existingImagesInput" value="' + esc(JSON.stringify(images)) + '" />' +
+        '<div class="editor-divider"></div>' +
+        '<div class="editor-media-head"><div><h3>Video</h3><p class="tiny muted">Un clip corto ayuda a mostrar detalles. MP4, WEBM o MOV. Hasta 2.</p></div><span class="editor-count" id="videoCount"></span></div>' +
+        '<div class="media-grid media-grid-video" id="videoList"></div>' +
+        '<div class="media-actions">' +
+          '<label class="file-drop compact"><input type="file" name="videos" accept="video/mp4,video/webm,video/quicktime" multiple /><span>' + icon('upload', 15) + ' Subir video</span></label>' +
+          '<div class="inline-add"><input class="input" id="videoUrlInput" type="url" placeholder="https://… link directo al video" /><button class="btn btn-ghost btn-sm" type="button" id="videoUrlAdd">Agregar link</button></div>' +
+        '</div>' +
+        '<div class="image-preview video-preview" id="videoPreview"></div>' +
+        '<input type="hidden" name="existingVideos" id="existingVideosInput" value="' + esc(JSON.stringify(videos)) + '" />' +
+      '</section>' +
+      '<section class="editor-panel" data-editor-panel="detalles" role="tabpanel" hidden>' +
+        '<div class="form-grid">' +
+          '<label class="field"><span>Condición</span><select name="condition">' + PRODUCT_CONDITIONS.map(function (item) {
+            return '<option value="' + esc(item) + '"' + (condition === item ? ' selected' : '') + '>' + esc(item) + '</option>';
+          }).join('') + '</select></label>' +
+          '<label class="field"><span>Marca</span><input class="input" name="brand" maxlength="80" value="' + esc(product ? product.brand : '') + '" placeholder="Opcional" /></label>' +
+          '<label class="field full"><span>Medidas</span><input class="input" name="measurements" maxlength="200" value="' + esc(product ? product.measurements : '') + '" placeholder="Ej: 30 × 20 × 10 cm" /></label>' +
+          '<div class="field full"><span>Talles</span><div class="chip-editor">' +
+            '<div class="chip-list" id="sizeList"></div>' +
+            '<div class="chip-add"><input class="input" id="sizeInput" maxlength="30" placeholder="Escribí un talle y tocá Agregar" /><button class="btn btn-ghost btn-sm" type="button" id="sizeAdd">Agregar</button></div>' +
+            '<div class="chip-suggest" id="sizeSuggest"></div>' +
+          '</div><input type="hidden" name="sizes" id="sizesInput" value="' + esc(JSON.stringify(sizes)) + '" /></div>' +
+          '<div class="field full"><span>Colores</span><div class="chip-editor">' +
+            '<div class="chip-list" id="colorList"></div>' +
+            '<div class="chip-add"><input class="input" id="colorInput" maxlength="30" placeholder="Escribí un color y tocá Agregar" /><button class="btn btn-ghost btn-sm" type="button" id="colorAdd">Agregar</button></div>' +
+            '<div class="chip-suggest" id="colorSuggest"></div>' +
+          '</div><input type="hidden" name="colors" id="colorsInput" value="' + esc(JSON.stringify(colors)) + '" /></div>' +
+          '<div class="field full"><span>Detalles adicionales</span><div class="attr-editor">' +
+            '<div class="attr-list" id="attrList"></div>' +
+            '<button class="btn btn-ghost btn-sm" type="button" id="attrAdd">+ Agregar detalle</button>' +
+          '</div><input type="hidden" name="attributes" id="attributesInput" value="' + esc(JSON.stringify(attributes)) + '" /></div>' +
+        '</div>' +
+      '</section>' +
       '<div class="modal-foot"><button class="btn btn-ghost" type="button" data-modal-close>Cancelar</button>' +
       '<button class="btn btn-turbo" type="submit">' + (product ? 'Guardar cambios' : 'Cargar producto') + '</button></div>' +
     '</form>';
   }
 
-  function bindImagePreview(form) {
-    const input = form.querySelector('input[name="images"]');
-    const wrap = form.querySelector('#imagePreview');
-    if (!input || !wrap) return;
-    input.addEventListener('change', function () {
-      wrap.innerHTML = '';
-      const files = Array.prototype.slice.call(input.files || [], 0, 3);
-      if (input.files && input.files.length > 3) UI.toast('Tomamos las primeras 3 fotos.', 'error');
-      files.forEach(function (file) {
-        const img = document.createElement('img');
-        img.src = URL.createObjectURL(file);
-        img.alt = file.name;
-        wrap.appendChild(img);
+  function bindProductEditor(form, product) {
+    let images = product ? (product.images && product.images.length ? product.images.slice(0, MAX_PRODUCT_IMAGES) : (product.imageUrl ? [product.imageUrl] : [])) : [];
+    let videos = product ? (product.videoUrls || []).slice(0, MAX_PRODUCT_VIDEOS) : [];
+    let sizes = product ? (product.sizes || []).slice(0, MAX_PRODUCT_SIZES) : [];
+    let colors = product ? (product.colors || []).slice(0, MAX_PRODUCT_COLORS) : [];
+    let attributes = product && Array.isArray(product.attributes)
+      ? product.attributes.map(function (item) { return { label: String(item.label || ''), value: String(item.value || '') }; })
+      : [];
+
+    const imagesInput = document.getElementById('existingImagesInput');
+    const videosInput = document.getElementById('existingVideosInput');
+    const sizesInput = document.getElementById('sizesInput');
+    const colorsInput = document.getElementById('colorsInput');
+    const attributesInput = document.getElementById('attributesInput');
+
+    function countAttributes() {
+      return attributes.filter(function (item) { return item.label.trim() && item.value.trim(); }).length;
+    }
+
+    function updateCounts() {
+      const imageCount = document.getElementById('imageCount');
+      const videoCount = document.getElementById('videoCount');
+      const mediaTabCount = document.getElementById('mediaTabCount');
+      const detailTabCount = document.getElementById('detailTabCount');
+      if (imageCount) imageCount.textContent = images.length + '/' + MAX_PRODUCT_IMAGES;
+      if (videoCount) videoCount.textContent = videos.length + '/' + MAX_PRODUCT_VIDEOS;
+      if (mediaTabCount) mediaTabCount.textContent = String(images.length + videos.length);
+      if (detailTabCount) detailTabCount.textContent = String(sizes.length + colors.length + countAttributes());
+    }
+
+    function renderImages() {
+      const wrap = document.getElementById('imageList');
+      if (!wrap) return;
+      wrap.innerHTML = images.length
+        ? images.map(function (src, index) {
+            return '<figure class="media-item' + (index === 0 ? ' is-cover' : '') + '">' +
+              '<img src="' + esc(src) + '" alt="" loading="lazy" />' +
+              (index === 0 ? '<figcaption class="media-badge">Portada</figcaption>' : '') +
+              '<div class="media-tools">' +
+                '<button type="button" data-image-move="-1" data-index="' + index + '" title="Mover antes"' + (index === 0 ? ' disabled' : '') + '>←</button>' +
+                '<button type="button" data-image-move="1" data-index="' + index + '" title="Mover después"' + (index === images.length - 1 ? ' disabled' : '') + '>→</button>' +
+                '<button type="button" class="danger" data-image-remove="' + index + '" title="Quitar foto">×</button>' +
+              '</div>' +
+            '</figure>';
+          }).join('')
+        : '<p class="media-empty">Todavía no hay fotos. Subí una o pegá un link.</p>';
+      updateCounts();
+    }
+
+    function syncImages() {
+      if (imagesInput) imagesInput.value = JSON.stringify(images);
+      renderImages();
+    }
+
+    function renderVideos() {
+      const wrap = document.getElementById('videoList');
+      if (!wrap) return;
+      wrap.innerHTML = videos.length
+        ? videos.map(function (src, index) {
+            return '<figure class="media-item media-item-video">' +
+              '<video src="' + esc(src) + '" controls preload="metadata" playsinline></video>' +
+              '<div class="media-tools"><button type="button" class="danger" data-video-remove="' + index + '" title="Quitar video">×</button></div>' +
+            '</figure>';
+          }).join('')
+        : '<p class="media-empty">Sin video. Es opcional, pero suma.</p>';
+      updateCounts();
+    }
+
+    function syncVideos() {
+      if (videosInput) videosInput.value = JSON.stringify(videos);
+      renderVideos();
+    }
+
+    function hasLabel(list, value) {
+      const wanted = String(value || '').trim().toLowerCase();
+      return list.some(function (item) { return String(item).trim().toLowerCase() === wanted; });
+    }
+
+    function addLabel(list, value, max) {
+      const label = String(value || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+      if (!label) return false;
+      if (hasLabel(list, label)) return false;
+      if (list.length >= max) { UI.toast('Llegaste al máximo de ' + max + '.', 'error'); return false; }
+      list.push(label);
+      return true;
+    }
+
+    function renderSizes() {
+      const list = document.getElementById('sizeList');
+      const suggest = document.getElementById('sizeSuggest');
+      if (list) {
+        list.innerHTML = sizes.length
+          ? sizes.map(function (size, index) {
+              return '<button class="chip chip-removable" type="button" data-size-remove="' + index + '" title="Quitar">' + esc(size) + ' <span>×</span></button>';
+            }).join('')
+          : '<span class="tiny muted">Sin talles: se vende sin elegir talle.</span>';
+      }
+      if (suggest) {
+        suggest.innerHTML = QUICK_SIZES.map(function (size) {
+          return '<button class="chip chip-suggest-btn' + (hasLabel(sizes, size) ? ' is-active' : '') + '" type="button" data-size-quick="' + esc(size) + '">' + esc(size) + '</button>';
+        }).join('');
+      }
+      if (sizesInput) sizesInput.value = JSON.stringify(sizes);
+      updateCounts();
+    }
+
+    function renderColors() {
+      const list = document.getElementById('colorList');
+      const suggest = document.getElementById('colorSuggest');
+      if (list) {
+        list.innerHTML = colors.length
+          ? colors.map(function (color, index) {
+              const swatch = colorSwatch(color);
+              return '<button class="chip chip-removable" type="button" data-color-remove="' + index + '" title="Quitar">' +
+                '<span class="color-dot" style="--swatch:' + esc(swatch || 'transparent') + '"></span>' + esc(color) + ' <span>×</span></button>';
+            }).join('')
+          : '<span class="tiny muted">Sin colores: se vende sin elegir color.</span>';
+      }
+      if (suggest) {
+        suggest.innerHTML = QUICK_COLORS.map(function (color) {
+          const swatch = colorSwatch(color);
+          return '<button class="chip chip-suggest-btn' + (hasLabel(colors, color) ? ' is-active' : '') + '" type="button" data-color-quick="' + esc(color) + '">' +
+            '<span class="color-dot" style="--swatch:' + esc(swatch || 'transparent') + '"></span>' + esc(color) + '</button>';
+        }).join('');
+      }
+      if (colorsInput) colorsInput.value = JSON.stringify(colors);
+      updateCounts();
+    }
+
+    function syncAttributesHidden() {
+      if (attributesInput) {
+        attributesInput.value = JSON.stringify(attributes.filter(function (item) {
+          return item.label.trim() && item.value.trim();
+        }));
+      }
+      updateCounts();
+    }
+
+    function renderAttributes() {
+      const list = document.getElementById('attrList');
+      if (!list) return;
+      list.innerHTML = attributes.length
+        ? attributes.map(function (attr, index) {
+            return '<div class="attr-row">' +
+              '<input class="input" data-attr-label="' + index + '" maxlength="60" placeholder="Detalle (Ej: Material)" value="' + esc(attr.label) + '" />' +
+              '<input class="input" data-attr-value="' + index + '" maxlength="120" placeholder="Valor (Ej: Algodón)" value="' + esc(attr.value) + '" />' +
+              '<button class="mini-icon danger" type="button" data-attr-remove="' + index + '" title="Quitar detalle">×</button>' +
+            '</div>';
+          }).join('')
+        : '<p class="tiny muted">Sumá material, origen, garantía o lo que ayude a decidir.</p>';
+      syncAttributesHidden();
+    }
+
+    const imageList = document.getElementById('imageList');
+    if (imageList) {
+      imageList.addEventListener('click', function (event) {
+        const move = event.target.closest('[data-image-move]');
+        if (move) {
+          const index = Number(move.getAttribute('data-index'));
+          const delta = Number(move.getAttribute('data-image-move'));
+          const next = index + delta;
+          if (next < 0 || next >= images.length) return;
+          const temp = images[index];
+          images[index] = images[next];
+          images[next] = temp;
+          syncImages();
+          return;
+        }
+        const remove = event.target.closest('[data-image-remove]');
+        if (remove) {
+          images.splice(Number(remove.getAttribute('data-image-remove')), 1);
+          syncImages();
+        }
       });
+    }
+
+    const videoList = document.getElementById('videoList');
+    if (videoList) {
+      videoList.addEventListener('click', function (event) {
+        const remove = event.target.closest('[data-video-remove]');
+        if (!remove) return;
+        videos.splice(Number(remove.getAttribute('data-video-remove')), 1);
+        syncVideos();
+      });
+    }
+
+    const sizeList = document.getElementById('sizeList');
+    if (sizeList) {
+      sizeList.addEventListener('click', function (event) {
+        const remove = event.target.closest('[data-size-remove]');
+        if (!remove) return;
+        sizes.splice(Number(remove.getAttribute('data-size-remove')), 1);
+        renderSizes();
+      });
+    }
+    const sizeSuggest = document.getElementById('sizeSuggest');
+    if (sizeSuggest) {
+      sizeSuggest.addEventListener('click', function (event) {
+        const button = event.target.closest('[data-size-quick]');
+        if (!button) return;
+        const value = button.getAttribute('data-size-quick');
+        if (hasLabel(sizes, value)) sizes = sizes.filter(function (item) { return item.toLowerCase() !== value.toLowerCase(); });
+        else addLabel(sizes, value, MAX_PRODUCT_SIZES);
+        renderSizes();
+      });
+    }
+    const sizeInput = document.getElementById('sizeInput');
+    const sizeAdd = document.getElementById('sizeAdd');
+    function addSize() {
+      if (!sizeInput) return;
+      if (addLabel(sizes, sizeInput.value, MAX_PRODUCT_SIZES)) {
+        sizeInput.value = '';
+        renderSizes();
+      } else {
+        UI.toast('Ese talle ya está o no es válido.', 'info');
+      }
+    }
+    if (sizeAdd) sizeAdd.addEventListener('click', addSize);
+    if (sizeInput) sizeInput.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') { event.preventDefault(); addSize(); }
     });
+
+    const colorList = document.getElementById('colorList');
+    if (colorList) {
+      colorList.addEventListener('click', function (event) {
+        const remove = event.target.closest('[data-color-remove]');
+        if (!remove) return;
+        colors.splice(Number(remove.getAttribute('data-color-remove')), 1);
+        renderColors();
+      });
+    }
+    const colorSuggest = document.getElementById('colorSuggest');
+    if (colorSuggest) {
+      colorSuggest.addEventListener('click', function (event) {
+        const button = event.target.closest('[data-color-quick]');
+        if (!button) return;
+        const value = button.getAttribute('data-color-quick');
+        if (hasLabel(colors, value)) colors = colors.filter(function (item) { return item.toLowerCase() !== value.toLowerCase(); });
+        else addLabel(colors, value, MAX_PRODUCT_COLORS);
+        renderColors();
+      });
+    }
+    const colorInput = document.getElementById('colorInput');
+    const colorAdd = document.getElementById('colorAdd');
+    function addColor() {
+      if (!colorInput) return;
+      if (addLabel(colors, colorInput.value, MAX_PRODUCT_COLORS)) {
+        colorInput.value = '';
+        renderColors();
+      } else {
+        UI.toast('Ese color ya está o no es válido.', 'info');
+      }
+    }
+    if (colorAdd) colorAdd.addEventListener('click', addColor);
+    if (colorInput) colorInput.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') { event.preventDefault(); addColor(); }
+    });
+
+    const attrList = document.getElementById('attrList');
+    if (attrList) {
+      attrList.addEventListener('input', function (event) {
+        const labelInput = event.target.closest('[data-attr-label]');
+        if (labelInput) {
+          attributes[Number(labelInput.getAttribute('data-attr-label'))].label = labelInput.value;
+          syncAttributesHidden();
+          return;
+        }
+        const valueInput = event.target.closest('[data-attr-value]');
+        if (valueInput) {
+          attributes[Number(valueInput.getAttribute('data-attr-value'))].value = valueInput.value;
+          syncAttributesHidden();
+        }
+      });
+      attrList.addEventListener('click', function (event) {
+        const remove = event.target.closest('[data-attr-remove]');
+        if (!remove) return;
+        attributes.splice(Number(remove.getAttribute('data-attr-remove')), 1);
+        renderAttributes();
+      });
+    }
+    const attrAdd = document.getElementById('attrAdd');
+    if (attrAdd) attrAdd.addEventListener('click', function () {
+      if (attributes.length >= MAX_PRODUCT_ATTRIBUTES) {
+        UI.toast('Máximo ' + MAX_PRODUCT_ATTRIBUTES + ' detalles.', 'error');
+        return;
+      }
+      attributes.push({ label: '', value: '' });
+      renderAttributes();
+      const fields = attrList ? attrList.querySelectorAll('[data-attr-label]') : [];
+      if (fields.length) fields[fields.length - 1].focus();
+    });
+
+    function trimFileInput(input, max) {
+      if (!input.files || input.files.length <= max) return;
+      if (typeof DataTransfer === 'undefined') { input.value = ''; return; }
+      const transfer = new DataTransfer();
+      Array.prototype.slice.call(input.files, 0, max).forEach(function (file) { transfer.items.add(file); });
+      input.files = transfer.files;
+    }
+
+    const imageFileInput = form.querySelector('input[name="images"]');
+    const imagePreview = document.getElementById('imagePreview');
+    if (imageFileInput) {
+      imageFileInput.addEventListener('change', function () {
+        if (!imageFileInput.files || !imageFileInput.files.length) {
+          if (imagePreview) imagePreview.innerHTML = '';
+          return;
+        }
+        const available = Math.max(0, MAX_PRODUCT_IMAGES - images.length);
+        if (!available) {
+          UI.toast('Ya hay ' + MAX_PRODUCT_IMAGES + ' fotos. Quitá una para subir otra.', 'error');
+          imageFileInput.value = '';
+          if (imagePreview) imagePreview.innerHTML = '';
+          return;
+        }
+        if (imageFileInput.files.length > available) {
+          UI.toast('Solo entran ' + available + ' foto' + (available === 1 ? '' : 's') + ' más; tomamos esas.', 'info');
+          trimFileInput(imageFileInput, available);
+        }
+        if (imagePreview) {
+          imagePreview.innerHTML = '';
+          Array.prototype.slice.call(imageFileInput.files || []).forEach(function (file) {
+            const img = document.createElement('img');
+            img.src = URL.createObjectURL(file);
+            img.alt = file.name;
+            imagePreview.appendChild(img);
+          });
+        }
+      });
+    }
+
+    const videoFileInput = form.querySelector('input[name="videos"]');
+    const videoPreview = document.getElementById('videoPreview');
+    if (videoFileInput) {
+      videoFileInput.addEventListener('change', function () {
+        if (!videoFileInput.files || !videoFileInput.files.length) {
+          if (videoPreview) videoPreview.innerHTML = '';
+          return;
+        }
+        const available = Math.max(0, MAX_PRODUCT_VIDEOS - videos.length);
+        if (!available) {
+          UI.toast('Ya hay ' + MAX_PRODUCT_VIDEOS + ' videos. Quitá uno para subir otro.', 'error');
+          videoFileInput.value = '';
+          if (videoPreview) videoPreview.innerHTML = '';
+          return;
+        }
+        if (videoFileInput.files.length > available) {
+          UI.toast('Solo entran ' + available + ' video' + (available === 1 ? '' : 's') + ' más; tomamos esos.', 'info');
+          trimFileInput(videoFileInput, available);
+        }
+        if (videoPreview) {
+          videoPreview.innerHTML = '';
+          Array.prototype.slice.call(videoFileInput.files || []).forEach(function (file) {
+            const video = document.createElement('video');
+            video.src = URL.createObjectURL(file);
+            video.controls = true;
+            video.muted = true;
+            video.preload = 'metadata';
+            videoPreview.appendChild(video);
+          });
+        }
+      });
+    }
+
+    function addMediaUrl(inputId, list, max, kindLabel) {
+      const input = document.getElementById(inputId);
+      if (!input) return false;
+      const raw = String(input.value || '').trim();
+      if (!raw) return false;
+      if (list.length >= max) { UI.toast('Máximo ' + max + ' ' + kindLabel + '.', 'error'); return false; }
+      let parsed;
+      try { parsed = new URL(raw); } catch (error) { UI.toast('Ese link no parece válido.', 'error'); return false; }
+      if (!/^https?:$/.test(parsed.protocol)) { UI.toast('El link tiene que empezar con http:// o https://.', 'error'); return false; }
+      if (kindLabel === 'videos' && /(youtube\.com|youtu\.be|vimeo\.com|instagram\.com)/i.test(parsed.href)) {
+        UI.toast('Ese link no se reproduce directo. Subí el video o usá un link .mp4/.webm.', 'error');
+        return false;
+      }
+      if (list.some(function (item) { return item === parsed.href; })) { UI.toast('Ese link ya está en la lista.', 'info'); return false; }
+      list.push(parsed.href);
+      input.value = '';
+      return true;
+    }
+
+    const imageUrlAdd = document.getElementById('imageUrlAdd');
+    if (imageUrlAdd) imageUrlAdd.addEventListener('click', function () {
+      if (addMediaUrl('imageUrlInput', images, MAX_PRODUCT_IMAGES, 'fotos')) syncImages();
+    });
+    const imageUrlInput = document.getElementById('imageUrlInput');
+    if (imageUrlInput) imageUrlInput.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (addMediaUrl('imageUrlInput', images, MAX_PRODUCT_IMAGES, 'fotos')) syncImages();
+      }
+    });
+
+    const videoUrlAdd = document.getElementById('videoUrlAdd');
+    if (videoUrlAdd) videoUrlAdd.addEventListener('click', function () {
+      if (addMediaUrl('videoUrlInput', videos, MAX_PRODUCT_VIDEOS, 'videos')) syncVideos();
+    });
+    const videoUrlInput = document.getElementById('videoUrlInput');
+    if (videoUrlInput) videoUrlInput.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (addMediaUrl('videoUrlInput', videos, MAX_PRODUCT_VIDEOS, 'videos')) syncVideos();
+      }
+    });
+
+    const tabs = Array.prototype.slice.call(form.querySelectorAll('[data-editor-tab]'));
+    const panels = Array.prototype.slice.call(form.querySelectorAll('[data-editor-panel]'));
+    function activateTab(name) {
+      tabs.forEach(function (tab) {
+        const active = tab.getAttribute('data-editor-tab') === name;
+        tab.classList.toggle('is-active', active);
+        tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      panels.forEach(function (panel) {
+        panel.hidden = panel.getAttribute('data-editor-panel') !== name;
+      });
+    }
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () { activateTab(tab.getAttribute('data-editor-tab')); });
+    });
+    form.addEventListener('invalid', function (event) {
+      const panel = event.target.closest('[data-editor-panel]');
+      if (panel) activateTab(panel.getAttribute('data-editor-panel'));
+    }, true);
+
+    syncImages();
+    syncVideos();
+    renderSizes();
+    renderColors();
+    renderAttributes();
   }
 
   async function openProductModal(store, product) {
@@ -1600,13 +2259,14 @@
     const meta = await getMeta();
     const dialog = UI.modal(productFormHtml(currentStore, product || null, meta, stores), {
       title: product ? 'Editar producto' : 'Cargar producto',
-      subtitle: product ? 'Actualizá precios, stock, fotos y estado.' : 'Se publica en la tienda apenas lo guardes.',
-      label: product ? 'Editar producto' : 'Nuevo producto'
+      subtitle: product ? 'Actualizá precios, stock, fotos, talle y detalles.' : 'Se publica en la tienda apenas lo guardes.',
+      label: product ? 'Editar producto' : 'Nuevo producto',
+      size: 'wide'
     });
     const form = document.getElementById('productModalForm');
     if (!form) return;
     bindPicker(form);
-    bindImagePreview(form);
+    bindProductEditor(form, product || null);
     form.addEventListener('submit', async function (event) {
       event.preventDefault();
       if (!form.reportValidity()) return;
@@ -1728,15 +2388,23 @@
 
     if (action === 'add') {
       const product = state.productIndex[id];
-      if (product) addToCart(product, 1);
+      if (product) {
+        if ((product.sizes && product.sizes.length) || (product.colors && product.colors.length)) {
+          UI.toast('Elegí talle y color en la ficha del producto.', 'info');
+          navigate('/producto/' + product.id);
+          return;
+        }
+        addToCart(product, 1);
+      }
       return;
     }
 
     if (action === 'cart-plus' || action === 'cart-minus' || action === 'cart-remove') {
-      const item = state.cart.find(function (entry) { return entry.id === id; });
+      const key = trigger.getAttribute('data-key') || '';
+      const item = state.cart.find(function (entry) { return entry.key === key; });
       if (!item) return;
-      if (action === 'cart-remove') removeFromCart(id);
-      else setCartQty(id, item.qty + (action === 'cart-plus' ? 1 : -1));
+      if (action === 'cart-remove') removeFromCart(key);
+      else setCartQty(key, item.qty + (action === 'cart-plus' ? 1 : -1));
       renderCartDrawer();
       if (queryFromHash().path.indexOf('/carrito') === 0) renderRoute();
       return;
@@ -1821,6 +2489,25 @@
           UI.toast('Tienda eliminada.', 'success');
           navigate('/admin?tab=tiendas');
         }).catch(function (error) { UI.toast(error.message, 'error'); });
+      });
+      return;
+    }
+
+    if (action === 'import-floret') {
+      const original = trigger.textContent;
+      trigger.disabled = true;
+      trigger.textContent = 'Importando…';
+      Api.importFloret().then(function (data) {
+        const result = (data && data.result) || {};
+        if (result.imported) UI.toast('Se importaron ' + result.imported + ' productos de Floret.', 'success');
+        else if (result.alreadyImported) UI.toast('El catálogo de Floret ya estaba importado.', 'info');
+        else if (result.ignored) UI.toast('Floret no tiene productos para importar.', 'info');
+        else UI.toast('No había productos nuevos para traer.', 'info');
+        renderRoute();
+      }).catch(function (error) {
+        trigger.disabled = false;
+        trigger.textContent = original;
+        UI.toast(error.message, 'error');
       });
       return;
     }

@@ -180,7 +180,8 @@
     adminOrders: function (params) { return request('/admin/orders' + qs(params)); },
     updateOrderStatus: function (id, status) { return request('/admin/orders/' + id + '/status', json('PATCH', { status: status })); },
     admins: function (search) { return request('/admin/admins' + qs({ search: search })); },
-    setAdmin: function (id, isAdmin) { return request('/admin/admins/' + id, json('PATCH', { isAdmin: isAdmin })); }
+    setAdmin: function (id, isAdmin) { return request('/admin/admins/' + id, json('PATCH', { isAdmin: isAdmin })); },
+    importFloret: function () { return request('/admin/import/floret', { method: 'POST', timeout: 120000 }); }
   };
 
   window.TPApi = api;

@@ -48,6 +48,145 @@
 
   let metaPromise = null;
 
+  /* ----------------------------- accesibilidad ----------------------------- */
+
+  const A11Y_KEY = 'turbopoder_a11y';
+  const A11Y_VALUES = {
+    text: ['normal', 'grande', 'muy-grande'],
+    contrast: ['normal', 'alto'],
+    spacing: ['normal', 'amplio'],
+    motion: ['normal', 'reducido']
+  };
+  let a11ySpeech = null;
+
+  function readA11y() {
+    const root = document.documentElement;
+    const settings = {};
+    Object.keys(A11Y_VALUES).forEach(function (key) {
+      const value = root.getAttribute('data-a11y-' + key);
+      settings[key] = A11Y_VALUES[key].indexOf(value) !== -1 ? value : 'normal';
+    });
+    return settings;
+  }
+
+  function applyA11y(settings, persist) {
+    const root = document.documentElement;
+    const next = {};
+    Object.keys(A11Y_VALUES).forEach(function (key) {
+      const value = settings && A11Y_VALUES[key].indexOf(settings[key]) !== -1 ? settings[key] : 'normal';
+      next[key] = value;
+      root.setAttribute('data-a11y-' + key, value);
+    });
+    if (persist !== false) {
+      try { localStorage.setItem(A11Y_KEY, JSON.stringify(next)); } catch (error) {}
+    }
+  }
+
+  function setA11y(key, value) {
+    if (!A11Y_VALUES[key] || A11Y_VALUES[key].indexOf(value) === -1) return;
+    const settings = readA11y();
+    settings[key] = value;
+    applyA11y(settings);
+  }
+
+  function stopA11ySpeech() {
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    a11ySpeech = null;
+    paintA11ySpeak(false);
+  }
+
+  function paintA11ySpeak(speaking) {
+    const button = document.querySelector('[data-action="a11y-speak"]');
+    if (!button) return;
+    button.classList.toggle('is-on', speaking);
+    button.setAttribute('aria-pressed', speaking ? 'true' : 'false');
+    const label = button.querySelector('span');
+    if (label) label.textContent = speaking ? 'Detener lectura' : 'Escuchar esta página';
+  }
+
+  function toggleA11ySpeech() {
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+      UI.toast('Este navegador no puede leer en voz alta.', 'error');
+      return;
+    }
+    if (window.speechSynthesis.speaking) {
+      stopA11ySpeech();
+      return;
+    }
+    const view = document.getElementById('view');
+    const text = String(view ? view.innerText : document.body.innerText).replace(/\s+/g, ' ').trim().slice(0, 12000);
+    if (!text) {
+      UI.toast('No hay texto para leer en esta página.', 'info');
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'es-UY';
+    utterance.rate = 0.95;
+    const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
+    const spanish = voices.filter(function (voice) { return /^es/i.test(voice.lang || ''); });
+    const preferred = spanish.find(function (voice) { return /-(UY|AR|MX|US|CL|CO|PE|VE|ES)\b/i.test(voice.lang || ''); }) || spanish[0];
+    if (preferred) utterance.voice = preferred;
+    utterance.onend = function () { a11ySpeech = null; paintA11ySpeak(false); };
+    utterance.onerror = function () { a11ySpeech = null; paintA11ySpeak(false); };
+    a11ySpeech = utterance;
+    window.speechSynthesis.speak(utterance);
+    paintA11ySpeak(true);
+  }
+
+  function a11yPanelHtml() {
+    const current = readA11y();
+
+    function option(setting, value, title, hint, sample) {
+      const active = current[setting] === value;
+      return '<button class="a11y-option" type="button" data-action="a11y-set" data-setting="' + setting + '" data-value="' + value + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+        (sample ? '<span class="aa" aria-hidden="true">' + sample + '</span>' : '') +
+        '<b>' + title + '</b>' +
+        (hint ? '<small>' + hint + '</small>' : '') +
+      '</button>';
+    }
+
+    return '<div class="a11y-panel">' +
+      '<p class="a11y-intro">Ajustá el rincón a tu vista. Se guarda en este dispositivo y se aplica en todo el sitio, incluido el panel de administración.</p>' +
+      '<button class="btn btn-ghost a11y-speak" type="button" data-action="a11y-speak" aria-pressed="false">' + icon('volume', 16) + '<span>Escuchar esta página</span></button>' +
+      '<p class="a11y-note">La lectura usa la voz del navegador. Si no se escucha, revisá el volumen del dispositivo.</p>' +
+      '<fieldset class="a11y-group"><legend>Tamaño del texto</legend><div class="a11y-options">' +
+        option('text', 'normal', 'Normal', 'Texto estándar', 'Aa') +
+        option('text', 'grande', 'Grande', 'Un poco más grande', 'Aa') +
+        option('text', 'muy-grande', 'Muy grande', 'Máxima legibilidad', 'Aa') +
+      '</div></fieldset>' +
+      '<fieldset class="a11y-group"><legend>Contraste</legend><div class="a11y-options is-two">' +
+        option('contrast', 'normal', 'Normal', 'Colores originales') +
+        option('contrast', 'alto', 'Alto contraste', 'Texto blanco y bordes marcados') +
+      '</div></fieldset>' +
+      '<fieldset class="a11y-group"><legend>Espaciado</legend><div class="a11y-options is-two">' +
+        option('spacing', 'normal', 'Normal', 'Texto compacto') +
+        option('spacing', 'amplio', 'Amplio', 'Más aire entre líneas') +
+      '</div></fieldset>' +
+      '<fieldset class="a11y-group"><legend>Movimiento</legend><div class="a11y-options is-two">' +
+        option('motion', 'normal', 'Normal', 'Animaciones activas') +
+        option('motion', 'reducido', 'Reducido', 'Sin movimiento') +
+      '</div></fieldset>' +
+      '<div class="a11y-actions">' +
+        '<button class="btn btn-dark" type="button" data-action="a11y-reset">Restablecer</button>' +
+        '<button class="btn btn-turbo" type="button" data-action="a11y-close">Listo</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function openA11y() {
+    stopA11ySpeech();
+    UI.modal(a11yPanelHtml(), {
+      title: 'Accesibilidad',
+      subtitle: 'Tamaño, contraste y movimiento para ver mejor.',
+      label: 'Opciones de accesibilidad'
+    });
+    setTimeout(function () {
+      const first = document.querySelector('.a11y-option');
+      if (first) first.focus();
+    }, 80);
+  }
+
   /* ------------------------------- carrito -------------------------------- */
 
   // Cada línea del carrito se identifica por producto + talle + color.
@@ -2373,10 +2512,41 @@
   }
 
   document.addEventListener('click', function (event) {
+    if (event.target.closest('[data-modal-close]')) stopA11ySpeech();
     const trigger = event.target.closest('[data-action]');
     if (!trigger) return;
     const action = trigger.getAttribute('data-action');
     const id = Number(trigger.getAttribute('data-id') || 0);
+
+    if (action === 'open-a11y') { openA11y(); return; }
+
+    if (action === 'a11y-set') {
+      const setting = trigger.getAttribute('data-setting');
+      const value = trigger.getAttribute('data-value');
+      setA11y(setting, value);
+      const group = trigger.closest('.a11y-options');
+      if (group) {
+        group.querySelectorAll('[data-action="a11y-set"]').forEach(function (button) {
+          button.setAttribute('aria-pressed', button === trigger ? 'true' : 'false');
+        });
+      }
+      return;
+    }
+
+    if (action === 'a11y-reset') {
+      applyA11y({ text: 'normal', contrast: 'normal', spacing: 'normal', motion: 'normal' });
+      const settings = readA11y();
+      document.querySelectorAll('[data-action="a11y-set"]').forEach(function (button) {
+        const setting = button.getAttribute('data-setting');
+        const value = button.getAttribute('data-value');
+        button.setAttribute('aria-pressed', settings[setting] === value ? 'true' : 'false');
+      });
+      UI.toast('Accesibilidad restablecida.', 'info');
+      return;
+    }
+
+    if (action === 'a11y-speak') { toggleA11ySpeech(); return; }
+    if (action === 'a11y-close') { stopA11ySpeech(); UI.closeModal(); return; }
 
     if (action === 'open-cart') {
       if (isCartOpen()) closeCart(true);
@@ -2596,10 +2766,12 @@
     });
 
     window.addEventListener('hashchange', function () {
+      stopA11ySpeech();
       closeCart(false);
       renderRoute();
     });
     document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') stopA11ySpeech();
       if (!isCartOpen()) return;
       if (event.key === 'Escape') {
         event.preventDefault();

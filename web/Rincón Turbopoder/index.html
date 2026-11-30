@@ -13,7 +13,21 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css?v=11" />
+  <link rel="stylesheet" href="css/styles.css?v=12" />
+  <script>
+    (function () {
+      try {
+        var saved = JSON.parse(localStorage.getItem('turbopoder_a11y') || '{}') || {};
+        var root = document.documentElement;
+        var systemContrast = window.matchMedia && window.matchMedia('(prefers-contrast: more)').matches;
+        var systemMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        root.setAttribute('data-a11y-text', saved.text || 'normal');
+        root.setAttribute('data-a11y-contrast', saved.contrast || (systemContrast ? 'alto' : 'normal'));
+        root.setAttribute('data-a11y-spacing', saved.spacing || 'normal');
+        root.setAttribute('data-a11y-motion', saved.motion || (systemMotion ? 'reducido' : 'normal'));
+      } catch (error) {}
+    })();
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#view">Saltar al contenido</a>
@@ -67,6 +81,11 @@
 
   <main id="view" class="view" tabindex="-1"></main>
 
+  <button class="a11y-fab" type="button" data-action="open-a11y" aria-haspopup="dialog" aria-label="Opciones de accesibilidad">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="4.5" r="1.8"/><path d="M4.5 8.5c2.4.8 5 1.2 7.5 1.2s5.1-.4 7.5-1.2"/><path d="M12 9.7v4.6"/><path d="m8.7 21 3.3-6.7L15.3 21"/></svg>
+    <span>Accesibilidad</span>
+  </button>
+
   <div class="cart-drawer" id="cartDrawer" aria-hidden="true" inert>
     <div class="cart-drawer-scrim" data-action="close-cart"></div>
     <aside class="cart-panel" id="cartPanel" role="dialog" aria-modal="true" aria-labelledby="cartPanelTitle" tabindex="-1">
@@ -92,8 +111,8 @@
   <div class="toast-stack" id="toastStack" role="status" aria-live="polite"></div>
   <div id="modalRoot"></div>
 
-  <script src="js/ui.js?v=11"></script>
+  <script src="js/ui.js?v=12"></script>
   <script src="js/api.js?v=11"></script>
-  <script src="js/app.js?v=16"></script>
+  <script src="js/app.js?v=17"></script>
 </body>
 </html>

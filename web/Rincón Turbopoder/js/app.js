@@ -734,7 +734,6 @@
               (store.description ? '<p class="tiny" style="opacity:.72">' + esc(store.description) + '</p>' : '') +
               '<div class="store-hero-meta">' +
                 '<span>' + icon('package', 14) + products.length + (products.length === 1 ? ' producto' : ' productos') + '</span>' +
-                '<span>' + icon('user', 14) + 'Curado por Ocean &amp; Wild</span>' +
                 (store.createdAt ? '<span>Abierto desde ' + UI.dateShort(store.createdAt) + '</span>' : '') +
               '</div>' +
             '</div>' +

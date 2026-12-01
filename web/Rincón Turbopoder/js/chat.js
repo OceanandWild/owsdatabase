@@ -1600,19 +1600,20 @@
     const hasSession = Boolean(state.visitor && visitorToken());
     const quick = ['¿Hacen envíos?', '¿Tienen stock?', 'Quiero ver fotos', 'Tengo una duda general'];
     const product = state.pendingProduct;
+    const asking = Boolean(product && !hasSession);
     return '<div class="chat-welcome">' +
       '<span class="chat-welcome-bolt">⚡</span>' +
-      '<h2>' + (hasSession ? 'Hola, ' + esc(state.visitor.name || 'vecino') + ' 👋' : 'Hablemos del rincón') + '</h2>' +
-      '<p>' + (hasSession ? 'Contanos qué necesitás. Podés mandar fotos, videos o consultar por un producto.' : 'Preguntanos por un producto, stock, envíos o lo que se te ocurra. Te responde el administrador, sin vueltas.') + '</p>' +
+      '<h2>' + (asking ? 'Preguntá por este producto' : hasSession ? 'Hola, ' + esc(state.visitor.name || 'vecino') + ' 👋' : 'Hablemos del rincón') + '</h2>' +
+      '<p>' + (asking ? 'Dejanos tu nombre y te respondemos por acá.' : hasSession ? 'Contanos qué necesitás. Podés mandar fotos, videos o consultar por un producto.' : 'Preguntanos por un producto, stock, envíos o lo que se te ocurra. Te responde el administrador, sin vueltas.') + '</p>' +
       (product ? productContextHtml(product, true) : '') +
-      '<div class="chat-quick">' + quick.map(function (text) {
+      (!product ? '<div class="chat-quick">' + quick.map(function (text) {
         return '<button type="button" data-chat-quick="' + esc(text) + '">' + esc(text) + '</button>';
-      }).join('') + '</div>' +
+      }).join('') + '</div>' : '') +
       (!hasSession ?
         '<form class="chat-name-form" id="chatNameForm">' +
           '<label>Tu nombre<input id="chatNameInput" name="name" maxlength="60" required placeholder="¿Cómo te llamás?" autocomplete="name" /></label>' +
           '<label>Email (opcional)<input id="chatEmailInput" name="email" type="email" maxlength="120" placeholder="Para responderte si no estás" autocomplete="email" /></label>' +
-          '<button class="btn btn-turbo btn-block" type="submit">Empezar el chat ' + icon('arrowRight', 15) + '</button>' +
+          '<button class="btn btn-turbo btn-block" type="submit">' + (asking ? 'Enviar consulta' : 'Empezar el chat') + ' ' + icon('arrowRight', 15) + '</button>' +
         '</form>' +
         '<p class="chat-note">No hace falta crear una cuenta. Usamos tu nombre solo para que el administrador sepa con quién habla.</p>'
         : '') +
@@ -1897,7 +1898,13 @@
       }
       if (target.hasAttribute('data-chat-product-picker')) { openProductPicker(); return; }
       if (target.hasAttribute('data-chat-product-pick')) { pickProduct(target.getAttribute('data-chat-product-pick')); return; }
-      if (target.hasAttribute('data-chat-clear-product')) { state.pendingProduct = null; renderMain(); return; }
+      if (target.hasAttribute('data-chat-clear-product')) {
+        const draft = String(state.draft || '');
+        if (draft.indexOf('Hola, me interesa ') === 0 && draft.indexOf('¿Me pasás más info?') !== -1) state.draft = '';
+        state.pendingProduct = null;
+        renderMain();
+        return;
+      }
       if (target.hasAttribute('data-chat-cancel-reply')) { state.replyTo = null; renderMain(); return; }
       if (target.hasAttribute('data-chat-reply')) { setReply(target.getAttribute('data-chat-reply')); return; }
       if (target.hasAttribute('data-chat-remove-file')) { removeFile(Number(target.getAttribute('data-chat-remove-file'))); return; }
@@ -2906,17 +2913,27 @@
     close: close,
     toggle: toggle,
     askAboutProduct: function (product) {
+      const account = Api.getUser ? Api.getUser() : null;
+      if (state.mode === 'admin' || (account && account.isAdmin)) {
+        toast('Estás en modo administrador. Para consultar como visitante, abrí una ventana privada o cerrá sesión.');
+        return;
+      }
       if (product) setPendingProduct(product);
+      const draft = String(state.draft || '');
+      const isAskDraft = !draft || (draft.indexOf('Hola, me interesa ') === 0 && draft.indexOf('¿Me pasás más info?') !== -1);
+      if (product && isAskDraft) {
+        state.draft = 'Hola, me interesa ' + (product.name || 'este producto') + '. ¿Me pasás más info?';
+      }
       open({ view: 'thread' });
       const textarea = document.getElementById('chatTextarea');
       if (textarea && product) {
-        if (!state.draft) {
-          state.draft = 'Hola, me interesa ' + (product.name || 'este producto') + '. ¿Me pasás más info?';
-          textarea.value = state.draft;
-          autoGrow(textarea);
-          updateSendButton();
-        }
+        textarea.value = state.draft;
+        autoGrow(textarea);
+        updateSendButton();
         setTimeout(function () { textarea.focus(); }, 120);
+      } else if (product) {
+        const nameInput = document.getElementById('chatNameInput');
+        if (nameInput) setTimeout(function () { nameInput.focus(); }, 120);
       }
     },
     refresh: function () { applyAccount(Api.getUser()); },

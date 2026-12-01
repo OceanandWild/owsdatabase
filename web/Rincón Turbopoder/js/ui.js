@@ -211,7 +211,7 @@
         '</a>' +
         '<div class="product-body">' +
           '<a class="product-store" href="#/tienda/' + escapeHtml(product.storeSlug) + '">' +
-            '<span aria-hidden="true">' + escapeHtml(product.storeEmoji || '🧰') + '</span>' +
+            (product.storeEmoji ? '<span aria-hidden="true">' + escapeHtml(product.storeEmoji) + '</span>' : '') +
             escapeHtml(product.storeName) +
           '</a>' +
           '<h3 class="product-title"><a href="#/producto/' + product.id + '">' + escapeHtml(product.name) + '</a></h3>' +
@@ -229,7 +229,7 @@
     return (
       '<a class="store-card" href="#/tienda/' + escapeHtml(store.slug) + '" style="--accent:' + escapeHtml(store.accent) + '">' +
         '<div class="store-top">' +
-          '<span class="store-emoji" aria-hidden="true">' + escapeHtml(store.emoji) + '</span>' +
+          (store.emoji ? '<span class="store-emoji" aria-hidden="true">' + escapeHtml(store.emoji) + '</span>' : '') +
           '<div><div class="store-name">' + escapeHtml(store.name) + '</div></div>' +
         '</div>' +
         '<p class="store-tagline">' + escapeHtml(truncate(store.tagline || store.description || '', 96)) + '</p>' +

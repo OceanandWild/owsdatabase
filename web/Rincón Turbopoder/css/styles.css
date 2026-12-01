@@ -1265,6 +1265,8 @@ button { font: inherit; color: inherit; }
 .emoji-picker { display: flex; flex-wrap: wrap; gap: 6px; }
 .emoji-picker button { width: 40px; height: 40px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.025); font-size: 1.25rem; cursor: pointer; }
 .emoji-picker button.is-active { border-color: var(--turbo); background: rgba(217, 255, 60, 0.12); }
+.emoji-picker button.picker-none { width: auto; padding: 0 12px; font-size: 0.75rem; letter-spacing: 0.02em; color: var(--muted); }
+.emoji-picker button.picker-none.is-active { color: var(--turbo); }
 
 .accent-picker { display: flex; flex-wrap: wrap; gap: 8px; }
 .accent-picker button { width: 32px; height: 32px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }

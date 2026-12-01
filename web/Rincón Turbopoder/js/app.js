@@ -879,7 +879,7 @@
         '<nav class="breadcrumb"><a href="#/">Inicio</a><span>/</span><a href="#/tiendas">Tiendas</a><span>/</span><span>' + esc(store.name) + '</span></nav>' +
         '<section class="store-hero" style="--accent:' + esc(store.accent) + '">' +
           '<div class="store-hero-inner">' +
-            '<span class="store-emoji" aria-hidden="true">' + esc(store.emoji) + '</span>' +
+            (store.emoji ? '<span class="store-emoji" aria-hidden="true">' + esc(store.emoji) + '</span>' : '') +
             '<div style="min-width:0">' +
               '<h1>' + esc(store.name) + '</h1>' +
               '<p>' + esc(store.tagline || '') + '</p>' +
@@ -994,7 +994,7 @@
           '</div>' +
           '<div class="product-info">' +
             '<a class="store-chip" href="#/tienda/' + esc(product.storeSlug) + '" style="--accent:' + esc(product.storeAccent) + '">' +
-              '<span class="store-emoji" aria-hidden="true">' + esc(product.storeEmoji) + '</span>' +
+              (product.storeEmoji ? '<span class="store-emoji" aria-hidden="true">' + esc(product.storeEmoji) + '</span>' : '') +
               '<span>' + esc(product.storeName) + '<br /><small class="muted">' + esc(product.storeTagline || 'Rincón independiente') + '</small></span>' +
             '</a>' +
             '<div class="product-title-row"><h1>' + esc(product.name) + '</h1>' +
@@ -1629,6 +1629,11 @@
     return '<div class="stat-card' + (accent ? ' accent' : '') + '"><span>' + label + '</span><strong>' + value + '</strong></div>';
   }
 
+  function storeInitial(name) {
+    const value = String(name || '').trim();
+    return value ? value.charAt(0).toUpperCase() : '·';
+  }
+
   function adminStoresHtml(stores) {
     if (!stores.length) {
       return emptyBlock('🏪', 'Todavía no hay tiendas', 'Creá el primer rincón y después cargale productos. El catálogo público se arma solo.', '', '') +
@@ -1636,7 +1641,7 @@
     }
     return stores.map(function (store) {
       return '<div class="admin-row">' +
-        '<a class="cart-thumb" href="#/tienda/' + esc(store.slug) + '" style="--glow:' + esc(store.accent) + '">' + esc(store.emoji) + '</a>' +
+        '<a class="cart-thumb" href="#/tienda/' + esc(store.slug) + '" style="--glow:' + esc(store.accent) + '">' + esc(store.emoji || storeInitial(store.name)) + '</a>' +
         '<div class="admin-row-info"><b>' + esc(store.name) + (store.activeProducts ? '' : ' <span class="tiny muted">· sin productos activos</span>') + '</b>' +
         '<small>' + (store.products || 0) + (store.products === 1 ? ' producto' : ' productos') + ' · ' + (store.orders || 0) + (store.orders === 1 ? ' pedido' : ' pedidos') + '</small>' +
         '<small class="muted">' + esc(UI.truncate(store.tagline || '', 90)) + '</small></div>' +
@@ -1790,7 +1795,7 @@
       const storeSwitch = stores.length && (tab === 'productos' || tab === 'pedidos') ? '<div class="store-switch">' +
         '<a class="chip' + (!storeFilter ? ' is-active' : '') + '" href="' + adminHref(tab, 0, statusFilter, query) + '">Todos los rincones</a>' +
         stores.map(function (store) {
-          return '<a class="chip' + (storeFilter === Number(store.id) ? ' is-active' : '') + '" href="' + adminHref(tab, store.id, statusFilter, query) + '">' + esc(store.emoji) + ' ' + esc(store.name) + '</a>';
+          return '<a class="chip' + (storeFilter === Number(store.id) ? ' is-active' : '') + '" href="' + adminHref(tab, store.id, statusFilter, query) + '">' + (store.emoji ? esc(store.emoji) + ' ' : '') + esc(store.name) + '</a>';
         }).join('') + '</div>' : '';
 
       let bodyHtml = '';
@@ -1853,16 +1858,19 @@
   const MAX_PRODUCT_COLORS = 12;
   const MAX_PRODUCT_ATTRIBUTES = 12;
 
-  function pickerHtml(items, hiddenName, current, type) {
-    const value = current || items[0];
+  function pickerHtml(items, hiddenName, current, type, emptyLabel) {
+    const value = current == null ? items[0] : String(current);
     if (type === 'accent') {
       return '<div class="accent-picker" data-picker="accent">' + items.map(function (item) {
         return '<button type="button" data-value="' + esc(item) + '" style="background:' + esc(item) + '"' + (item === value ? ' class="is-active"' : '') + ' aria-label="Color ' + esc(item) + '"></button>';
       }).join('') + '</div><input type="hidden" name="' + hiddenName + '" value="' + esc(value) + '" />';
     }
-    return '<div class="emoji-picker" data-picker="emoji">' + items.map(function (item) {
-      return '<button type="button" data-value="' + esc(item) + '"' + (item === value ? ' class="is-active"' : '') + '>' + esc(item) + '</button>';
-    }).join('') + '</div><input type="hidden" name="' + hiddenName + '" value="' + esc(value) + '" />';
+    const allowEmpty = typeof emptyLabel === 'string';
+    return '<div class="emoji-picker" data-picker="emoji">' +
+      (allowEmpty ? '<button type="button" class="picker-none' + (value ? '' : ' is-active') + '" data-value="" aria-label="Sin emoji">' + esc(emptyLabel) + '</button>' : '') +
+      items.map(function (item) {
+        return '<button type="button" data-value="' + esc(item) + '"' + (item === value ? ' class="is-active"' : '') + '>' + esc(item) + '</button>';
+      }).join('') + '</div><input type="hidden" name="' + hiddenName + '" value="' + esc(value) + '" />';
   }
 
   function bindPicker(root) {
@@ -1885,7 +1893,7 @@
         '<label class="field full"><span>Nombre</span><input class="input" name="name" required minlength="3" maxlength="60" value="' + esc(store ? store.name : '') + '" placeholder="Cómo se llama el rincón" /></label>' +
         '<label class="field full"><span>Frase corta</span><input class="input" name="tagline" required minlength="6" maxlength="140" value="' + esc(store ? store.tagline : '') + '" placeholder="Qué se encuentra en esta tienda" /></label>' +
         '<label class="field full"><span>Descripción</span><textarea class="textarea" name="description" maxlength="700" placeholder="De dónde sale lo que se vende, cómo se trabaja…">' + esc(store ? store.description : '') + '</textarea></label>' +
-        '<div class="field full"><span>Emoji</span>' + pickerHtml(emojis, 'emoji', store ? store.emoji : emojis[0], 'emoji') + '</div>' +
+        '<div class="field full"><span>Emoji (opcional)</span>' + pickerHtml(emojis, 'emoji', store ? store.emoji : '', 'emoji', 'Sin emoji') + '</div>' +
         '<div class="field full"><span>Color</span>' + pickerHtml(accents, 'accent', store ? store.accent : accents[0], 'accent') + '</div>' +
       '</div>' +
       '<div class="modal-foot"><button class="btn btn-ghost" type="button" data-modal-close>Cancelar</button>' +

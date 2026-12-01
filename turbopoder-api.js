@@ -900,7 +900,7 @@ export function registerTurboPoder(app, deps) {
             tagline VARCHAR(160) NOT NULL DEFAULT '',
             description TEXT NOT NULL DEFAULT '',
             category VARCHAR(40) NOT NULL DEFAULT 'Otros',
-            emoji VARCHAR(16) NOT NULL DEFAULT '🧰',
+            emoji VARCHAR(16) NOT NULL DEFAULT '',
             accent VARCHAR(9) NOT NULL DEFAULT '#d9ff3c',
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           )
@@ -1040,7 +1040,7 @@ export function registerTurboPoder(app, deps) {
       tagline: row.tagline || '',
       description: row.description || '',
       category: row.category || 'Otros',
-      emoji: row.emoji || '🧰',
+      emoji: row.emoji || '',
       accent: row.accent || '#d9ff3c',
       createdAt: row.created_at,
       productCount: Number(row.product_count || 0),
@@ -1058,7 +1058,7 @@ export function registerTurboPoder(app, deps) {
       storeId: Number(row.store_id),
       storeSlug: row.store_slug || '',
       storeName: row.store_name || '',
-      storeEmoji: row.store_emoji || '🧰',
+      storeEmoji: row.store_emoji || '',
       storeAccent: row.store_accent || '#d9ff3c',
       storeTagline: row.store_tagline || '',
       name: row.name,
@@ -1120,7 +1120,7 @@ export function registerTurboPoder(app, deps) {
       storeId: Number(row.store_id),
       storeName: row.store_name || '',
       storeSlug: row.store_slug || '',
-      storeEmoji: row.store_emoji || '🧰',
+      storeEmoji: row.store_emoji || '',
       storeAccent: row.store_accent || '#d9ff3c',
       buyerName: row.buyer_name,
       buyerEmail: row.buyer_email,
@@ -1289,7 +1289,7 @@ export function registerTurboPoder(app, deps) {
     const tagline = text(body.tagline, 140);
     const description = trimmed(body.description, 700);
     const category = await normalizeCategory(body.category, 'Otros');
-    const emoji = pickEmoji(body.emoji, '🧰');
+    const emoji = pickEmoji(body.emoji, '');
     const accent = ACCENTS.indexOf(String(body.accent || '').toLowerCase()) !== -1 ? String(body.accent).toLowerCase() : ACCENTS[0];
 
     if (name.length < 3) throw fail(400, 'El nombre de la tienda necesita al menos 3 letras.');
@@ -1327,7 +1327,7 @@ export function registerTurboPoder(app, deps) {
     const category = body.category === undefined
       ? current.category
       : await normalizeCategory(body.category, current.category);
-    const emoji = body.emoji === undefined ? current.emoji : pickEmoji(body.emoji, current.emoji);
+    const emoji = body.emoji === undefined ? current.emoji : pickEmoji(body.emoji, '');
     const accent = body.accent === undefined
       ? current.accent
       : (ACCENTS.indexOf(String(body.accent || '').toLowerCase()) !== -1 ? String(body.accent).toLowerCase() : current.accent);

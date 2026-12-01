@@ -315,6 +315,16 @@ export function registerTurboPoderChat(router, deps) {
     await sendPushToRows(rows.rows, payload);
   }
 
+  async function hasPushSubscription(roleName, visitorId) {
+    const result = roleName === 'admin'
+      ? await pool.query('SELECT 1 FROM turbopoder_chat_push_subscriptions WHERE role = $1 LIMIT 1', ['admin'])
+      : await pool.query(
+        'SELECT 1 FROM turbopoder_chat_push_subscriptions WHERE role = $1 AND visitor_id = $2::uuid LIMIT 1',
+        ['visitor', visitorId]
+      );
+    return result.rows.length > 0;
+  }
+
   function messagePushPayload(thread, message, senderRole) {
     const toAdmin = senderRole === 'visitor';
     const title = toAdmin ? (thread.visitor_name || 'Visitante') : 'Rincón Turbopoder';
@@ -1081,10 +1091,13 @@ export function registerTurboPoderChat(router, deps) {
     if (!canAccess(actor, thread)) throw fail(403, 'No podés llamar en esta conversación.');
     const body = req.body || {};
     const kind = body.kind === 'video' ? 'video' : 'audio';
-    if (actor.role === 'visitor' && !isAdminOnline()) {
+    // "En línea" significa que hay una pestaña con el stream SSE abierto. Un
+    // admin que cerró la pestaña pero tiene push activo también puede recibir
+    // y contestar la llamada, así que no la bloqueamos en ese caso.
+    if (actor.role === 'visitor' && !isAdminOnline() && !(await hasPushSubscription('admin'))) {
       throw fail(409, 'El administrador no está en línea ahora. Dejale un mensaje y te responde.');
     }
-    if (actor.role === 'admin' && !isVisitorOnline(thread.visitor_id)) {
+    if (actor.role === 'admin' && !isVisitorOnline(thread.visitor_id) && !(await hasPushSubscription('visitor', thread.visitor_id))) {
       throw fail(409, 'El cliente no está en línea ahora. Podés dejarle un mensaje.');
     }
     if (await activeCallForThread(thread.id)) {

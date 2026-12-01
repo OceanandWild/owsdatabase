@@ -2527,15 +2527,6 @@
       toast('Las llamadas necesitan HTTPS (o localhost). En el celular por red local no van a funcionar.', 'error');
       return;
     }
-    const thread = activeThread();
-    if (state.mode === 'admin' && thread && !thread.online) {
-      toast('El cliente no está en línea ahora. Podés dejarle un mensaje.', 'info');
-      return;
-    }
-    if (state.mode === 'visitor' && !state.adminOnline) {
-      toast('El administrador no está en línea ahora. Dejale un mensaje y te responde.', 'info');
-      return;
-    }
     state.sending = true;
     ensureThread().then(function (target) {
       state.sending = false;

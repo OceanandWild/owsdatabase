@@ -1718,11 +1718,12 @@
     const statusFilter = ['pendiente', 'confirmado', 'enviado', 'entregado', 'cancelado'].indexOf(params.get('status')) !== -1 ? params.get('status') : '';
     const query = String(params.get('q') || '').trim();
     setView('<div class="container">' + pageHead('Administración', 'Armá las tiendas, cargá productos y seguí los pedidos.') +
-      '<div class="admin-session"><span>@' + esc(user.username) + '</span>' +
+      '<div class="admin-session"><span class="admin-session-user">@' + esc(user.username) + '</span>' +
         '<span class="admin-badge' + (user.isOwner ? ' owner' : '') + '">' + (user.isOwner ? 'Cuenta principal' : 'Admin') + '</span>' +
-        '<span class="spacer"></span>' +
-        '<button class="btn btn-turbo btn-sm" type="button" data-chat-open="inbox">' + icon('chat', 15) + ' Mensajes <span class="admin-chat-unread" id="adminChatUnread" hidden></span></button>' +
-        '<button class="btn btn-ghost btn-sm" type="button" data-action="logout">Cerrar sesión</button></div>' +
+        '<div class="admin-session-actions">' +
+          '<button class="btn btn-turbo btn-sm" type="button" data-chat-open="inbox">' + icon('chat', 15) + ' Mensajes <span class="admin-chat-unread" id="adminChatUnread" hidden></span></button>' +
+          '<button class="btn btn-ghost btn-sm" type="button" data-action="logout">Cerrar sesión</button>' +
+       '</div></div>' +
       '<div class="dash-top" id="adminStats">' + UI.skeletonGrid(5) + '</div>' +
       '<div id="adminBody">' + UI.skeletonGrid(4) + '</div></div>');
 

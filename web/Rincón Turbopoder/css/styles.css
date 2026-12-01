@@ -1104,8 +1104,10 @@ button { font: inherit; color: inherit; }
 .mini-icon:hover { color: var(--text); border-color: var(--line-strong); background: rgba(255, 255, 255, 0.05); }
 .mini-icon.danger:hover { color: var(--danger); border-color: rgba(255, 92, 92, 0.4); }
 
-.admin-session { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 18px; padding: 9px 12px 9px 16px; border-radius: 999px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.022); font-size: 0.8125rem; font-weight: 600; }
-.admin-session .btn { margin-left: auto; }
+.admin-session { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; width: 100%; margin-top: 18px; padding: 9px 12px 9px 16px; border-radius: 999px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.022); font-size: 0.8125rem; font-weight: 600; }
+.admin-session-user { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-session-actions { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+.admin-session-actions .btn { margin-left: 0; }
 
 .admin-badge { display: inline-flex; align-items: center; justify-content: center; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-size: 0.625rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; white-space: nowrap; }
 .admin-badge.owner { color: #0a0a0f; background: var(--turbo); border-color: var(--turbo); }
@@ -1360,6 +1362,10 @@ button { font: inherit; color: inherit; }
   .cart-item-actions { grid-column: 2; flex-direction: row; align-items: center; justify-content: space-between; }
   .admin-row { grid-template-columns: 46px minmax(0, 1fr); }
   .admin-row-actions { grid-column: 2; justify-content: flex-start; }
+  .admin-session { padding: 10px 12px; border-radius: 22px; }
+  .admin-session-user { flex: 1 1 140px; }
+  .admin-session-actions { width: 100%; margin-left: 0; }
+  .admin-session-actions .btn { flex: 1 1 0; min-width: 0; }
   .dash-top { grid-template-columns: repeat(2, 1fr); }
   .modal { padding: 20px; }
   .ticker-track { font-size: 0.625rem; gap: 18px; animation-duration: 28s; }
@@ -1380,6 +1386,12 @@ button { font: inherit; color: inherit; }
   .icon-btn { width: 38px; height: 38px; }
   .dash-top { grid-template-columns: 1fr; }
   .cart-item-actions { flex-wrap: wrap; }
+}
+
+@media (max-width: 360px) {
+  .head-inner { gap: 8px; }
+  .head-actions { gap: 4px; }
+  .icon-btn { width: 36px; height: 36px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1647,10 +1647,296 @@
         '<small class="muted">' + esc(UI.truncate(store.tagline || '', 90)) + '</small></div>' +
         '<div class="admin-row-actions">' +
           '<button class="mini-icon" type="button" data-action="new-product" data-store="' + store.id + '" title="Cargar producto">' + icon('plus', 15) + '</button>' +
+          '<button class="btn btn-ghost btn-sm admin-row-import" type="button" data-action="import-products" data-store="' + store.id + '" title="Traer productos de otras tiendas">' + icon('download', 14) + ' Importar</button>' +
           '<button class="mini-icon" type="button" data-action="edit-store" data-id="' + store.id + '" title="Editar tienda">' + icon('edit', 15) + '</button>' +
           '<button class="mini-icon danger" type="button" data-action="delete-store" data-id="' + store.id + '" title="Eliminar tienda">' + icon('trash', 15) + '</button>' +
         '</div></div>';
     }).join('');
+  }
+
+  function importNorm(value) {
+    return String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  }
+
+  function importStoreOptions(stores, selectedId) {
+    return stores.map(function (store) {
+      return '<option value="' + store.id + '"' + (Number(store.id) === Number(selectedId) ? ' selected' : '') + '>' +
+        esc((store.emoji ? store.emoji + ' ' : '') + store.name) + '</option>';
+    }).join('');
+  }
+
+  function importRowHtml(product) {
+    const images = Array.isArray(product.images) ? product.images : [];
+    const thumb = '<span class="tp-import-emoji">' + esc(product.emoji || '📦') + '</span>' +
+      (images.length ? '<img src="' + esc(images[0]) + '" alt="" loading="lazy" />' : '');
+    const paused = product.status && product.status !== 'activo';
+    const stock = Number(product.stock) || 0;
+    return '<label class="tp-import-row">' +
+      '<span class="tp-import-check"><input type="checkbox" data-import-id="' + product.id + '" /></span>' +
+      '<span class="tp-import-thumb">' + thumb + '</span>' +
+      '<span class="tp-import-main"><b>' + esc(product.name) + '</b>' +
+        '<small>' + esc(product.storeName || 'Otra tienda') + ' · ' + esc(product.category || 'Otros') + '</small></span>' +
+      '<span class="tp-import-side"><b>' + money(product.price) + '</b>' +
+        '<small>' + stock + ' en stock' + (paused ? ' · Pausado' : '') + '</small></span>' +
+      '</label>';
+  }
+
+  function openImportProducts(storeId) {
+    const stores = state.adminStores || [];
+    const start = findStore(storeId);
+    if (!start) {
+      UI.toast('No encontramos esa tienda. Recargá el panel.', 'error');
+      return;
+    }
+    let destinationId = Number(start.id);
+    let originId = 0;
+    let query = '';
+    let all = [];
+    let loading = true;
+    const picked = new Set();
+
+    const dialog = UI.modal(
+      '<div class="tp-import">' +
+        '<div class="tp-import-filters">' +
+          '<label class="field"><span>Tienda que recibe</span><select id="tpImportStore">' + importStoreOptions(stores, destinationId) + '</select></label>' +
+          '<label class="field"><span>Buscar</span><input class="input" id="tpImportSearch" type="search" placeholder="Nombre, categoría o tienda" autocomplete="off" /></label>' +
+          '<label class="field"><span>Origen</span><select id="tpImportOrigin"><option value="0">Todas las tiendas</option></select></label>' +
+        '</div>' +
+        '<div class="tp-import-bar">' +
+          '<span class="tp-import-count" id="tpImportCount">0 productos elegidos</span>' +
+          '<label class="tp-import-all"><input type="checkbox" id="tpImportAll" /> Elegir todos</label>' +
+        '</div>' +
+        '<div class="tp-import-list" id="tpImportList"></div>' +
+        '<p class="tp-import-note">Se copian fotos, precio, stock y detalles. Los productos pausados se copian pausados.</p>' +
+        '<div class="modal-foot">' +
+          '<span class="tp-import-summary" id="tpImportSummary"></span>' +
+          '<button class="btn btn-dark" type="button" data-modal-close>Cancelar</button>' +
+          '<button class="btn btn-turbo" type="button" id="tpImportGo" disabled>Importar</button>' +
+        '</div>' +
+      '</div>',
+      {
+        title: 'Importar productos',
+        subtitle: 'Traé a ' + start.name + ' lo que ya está cargado en otra tienda.',
+        label: 'Importar productos',
+        size: 'wide'
+      }
+    );
+
+    const root = dialog.element;
+    const modalCard = root.querySelector('.modal');
+    if (modalCard) modalCard.classList.add('modal-import');
+    const destSelect = root.querySelector('#tpImportStore');
+    const searchInput = root.querySelector('#tpImportSearch');
+    const originSelect = root.querySelector('#tpImportOrigin');
+    const allCheck = root.querySelector('#tpImportAll');
+    const count = root.querySelector('#tpImportCount');
+    const list = root.querySelector('#tpImportList');
+    const summary = root.querySelector('#tpImportSummary');
+    const go = root.querySelector('#tpImportGo');
+
+    function destination() {
+      return findStore(destinationId) || start;
+    }
+
+    function candidates() {
+      const needle = importNorm(query);
+      return all.filter(function (product) {
+        if (Number(product.storeId) === destinationId) return false;
+        if (originId && Number(product.storeId) !== originId) return false;
+        if (!needle) return true;
+        return importNorm([product.name, product.storeName, product.category, product.description, product.brand].join(' ')).indexOf(needle) !== -1;
+      }).sort(function (a, b) {
+        return String(a.name || '').localeCompare(String(b.name || ''), 'es');
+      });
+    }
+
+    function paintRows(rows) {
+      list.querySelectorAll('[data-import-id]').forEach(function (checkbox) {
+        const isPicked = picked.has(Number(checkbox.getAttribute('data-import-id')));
+        checkbox.checked = isPicked;
+        const row = checkbox.closest('.tp-import-row');
+        if (row) row.classList.toggle('is-picked', isPicked);
+      });
+      const selectedVisible = rows.filter(function (product) { return picked.has(Number(product.id)); }).length;
+      allCheck.disabled = loading || !rows.length;
+      allCheck.checked = !loading && rows.length > 0 && selectedVisible === rows.length;
+      allCheck.indeterminate = !loading && selectedVisible > 0 && selectedVisible < rows.length;
+    }
+
+    function sync(rows) {
+      if (loading) {
+        count.textContent = 'Cargando productos…';
+        go.disabled = true;
+        go.textContent = 'Importar';
+        summary.textContent = 'Esperá un momento.';
+        allCheck.disabled = true;
+        allCheck.checked = false;
+        allCheck.indeterminate = false;
+        return;
+      }
+      const visible = rows || candidates();
+      const total = picked.size;
+      const dest = destination();
+      count.textContent = total + (total === 1 ? ' producto elegido' : ' productos elegidos');
+      go.disabled = !total;
+      go.textContent = total ? 'Importar ' + total : 'Importar';
+      summary.textContent = total
+        ? 'Se ' + (total === 1 ? 'crea 1 producto' : 'crean ' + total + ' productos') + ' en ' + dest.name + '.'
+        : 'Elegí al menos un producto.';
+      paintRows(visible);
+    }
+
+    function renderOrigins() {
+      const available = stores.filter(function (store) {
+        return Number(store.id) !== destinationId && all.some(function (product) { return Number(product.storeId) === Number(store.id); });
+      });
+      if (originId && !available.some(function (store) { return Number(store.id) === originId; })) originId = 0;
+      originSelect.innerHTML = '<option value="0">Todas las tiendas</option>' + available.map(function (store) {
+        return '<option value="' + store.id + '"' + (Number(store.id) === originId ? ' selected' : '') + '>' +
+          esc((store.emoji ? store.emoji + ' ' : '') + store.name) + '</option>';
+      }).join('');
+      originSelect.value = String(originId);
+    }
+
+    function renderList() {
+      if (loading) {
+        list.innerHTML = '<div class="tp-import-loading">Cargando productos…</div>';
+        sync([]);
+        return;
+      }
+      const rows = candidates();
+      list.innerHTML = rows.length
+        ? rows.map(importRowHtml).join('')
+        : '<div class="tp-import-empty">' + (all.length ? 'No hay productos que coincidan con esa búsqueda.' : 'Todavía no hay productos en otras tiendas.') + '</div>';
+      list.querySelectorAll('img').forEach(function (img) {
+        img.addEventListener('error', function () { img.remove(); }, { once: true });
+      });
+      sync(rows);
+    }
+
+    destSelect.addEventListener('change', function () {
+      destinationId = Number(destSelect.value) || start.id;
+      picked.clear();
+      originId = 0;
+      const dest = destination();
+      const subtitle = root.querySelector('.modal-head p');
+      if (subtitle) subtitle.textContent = 'Traé a ' + dest.name + ' lo que ya está cargado en otra tienda.';
+      renderOrigins();
+      renderList();
+    });
+
+    searchInput.addEventListener('input', function () {
+      query = searchInput.value;
+      renderList();
+    });
+
+    originSelect.addEventListener('change', function () {
+      originId = Number(originSelect.value) || 0;
+      renderList();
+    });
+
+    allCheck.addEventListener('change', function () {
+      const rows = candidates();
+      rows.forEach(function (product) {
+        if (allCheck.checked) picked.add(Number(product.id));
+        else picked.delete(Number(product.id));
+      });
+      sync(rows);
+    });
+
+    list.addEventListener('change', function (event) {
+      const checkbox = event.target.closest('[data-import-id]');
+      if (!checkbox) return;
+      const productId = Number(checkbox.getAttribute('data-import-id'));
+      if (checkbox.checked) picked.add(productId);
+      else picked.delete(productId);
+      const row = checkbox.closest('.tp-import-row');
+      if (row) row.classList.toggle('is-picked', checkbox.checked);
+      sync();
+    });
+
+    go.addEventListener('click', function () {
+      if (loading || !picked.size) return;
+      const items = Array.from(picked).map(function (id) {
+        return all.find(function (product) { return Number(product.id) === Number(id); });
+      }).filter(Boolean);
+      if (!items.length) return;
+      const dest = destination();
+      const total = items.length;
+      let imported = 0;
+      let failed = 0;
+      let stopMessage = '';
+      destSelect.disabled = true;
+      searchInput.disabled = true;
+      originSelect.disabled = true;
+      allCheck.disabled = true;
+      go.disabled = true;
+      list.querySelectorAll('input').forEach(function (input) { input.disabled = true; });
+
+      (async function () {
+        for (let index = 0; index < items.length; index++) {
+          const product = items[index];
+          go.textContent = 'Importando ' + (index + 1) + ' de ' + total + '…';
+          const data = new FormData();
+          data.append('storeId', destinationId);
+          data.append('name', product.name || '');
+          data.append('description', product.description || '');
+          data.append('price', product.price);
+          data.append('stock', product.stock == null ? 1 : product.stock);
+          data.append('category', product.category || 'Otros');
+          data.append('emoji', product.emoji || '📦');
+          data.append('status', product.status === 'pausado' ? 'pausado' : 'activo');
+          if (Array.isArray(product.images) && product.images.length) data.append('imageUrls', JSON.stringify(product.images.slice(0, 12)));
+          else if (product.imageUrl) data.append('imageUrl', product.imageUrl);
+          if (Array.isArray(product.videoUrls) && product.videoUrls.length) data.append('videoUrls', JSON.stringify(product.videoUrls.slice(0, 2)));
+          if (Array.isArray(product.sizes) && product.sizes.length) data.append('sizes', JSON.stringify(product.sizes));
+          if (Array.isArray(product.colors) && product.colors.length) data.append('colors', JSON.stringify(product.colors));
+          if (Array.isArray(product.attributes) && product.attributes.length) data.append('attributes', JSON.stringify(product.attributes));
+          if (product.condition) data.append('condition', product.condition);
+          if (product.brand) data.append('brand', product.brand);
+          if (product.measurements) data.append('measurements', product.measurements);
+          try {
+            await Api.createProduct(data);
+            imported++;
+          } catch (error) {
+            if (error.status === 401 || error.status === 403) {
+              stopMessage = 'Tu sesión venció. Volvé a entrar.';
+              break;
+            }
+            if (error.status === 429) {
+              stopMessage = error.message;
+              break;
+            }
+            failed++;
+          }
+        }
+        dialog.close();
+        invalidateMeta();
+        renderRoute();
+        if (stopMessage) {
+          UI.toast(stopMessage + (imported ? ' Se importaron ' + imported + '.' : ''), 'error');
+        } else if (failed) {
+          const kept = imported ? imported + (imported === 1 ? ' producto se importó. ' : ' productos se importaron. ') : '';
+          UI.toast(kept + failed + (failed === 1 ? ' no se pudo importar.' : ' no se pudieron importar.'), 'error');
+        } else if (imported) {
+          UI.toast(imported === 1 ? 'Producto importado en ' + dest.name + '.' : imported + ' productos importados en ' + dest.name + '.', 'success');
+        }
+      })();
+    });
+
+    renderList();
+
+    Api.adminProducts().then(function (data) {
+      all = ((data && data.products) || []).filter(Boolean);
+      loading = false;
+      renderOrigins();
+      renderList();
+    }).catch(function (error) {
+      loading = false;
+      list.innerHTML = '<div class="tp-import-empty">No pudimos cargar los productos.<br><small>' + esc(error.message) + '</small></div>';
+      sync([]);
+      UI.toast(error.message, 'error');
+    });
   }
 
   function adminProductsHtml(products, stores) {
@@ -2717,6 +3003,11 @@
       const store = findStore(id);
       if (store) openStoreModal(store);
       else UI.toast('No encontramos esa tienda. Recargá el panel.', 'error');
+      return;
+    }
+
+    if (action === 'import-products') {
+      openImportProducts(Number(trigger.getAttribute('data-store') || 0));
       return;
     }
 

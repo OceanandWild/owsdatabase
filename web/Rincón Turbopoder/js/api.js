@@ -176,6 +176,9 @@
     retryPayment: function (payload) { return request('/payments/retry', json('POST', payload)); },
 
     adminSummary: function () { return request('/admin/summary'); },
+    adminCategories: function () { return request('/admin/categories'); },
+    createCategory: function (payload) { return request('/admin/categories', json('POST', payload)); },
+    deleteCategory: function (id) { return request('/admin/categories/' + id, { method: 'DELETE' }); },
     adminProducts: function (storeId) { return request('/admin/products' + qs({ storeId: storeId })); },
     adminOrders: function (params) { return request('/admin/orders' + qs(params)); },
     updateOrderStatus: function (id, status) { return request('/admin/orders/' + id + '/status', json('PATCH', { status: status })); },

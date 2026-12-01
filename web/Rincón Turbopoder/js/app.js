@@ -41,6 +41,7 @@
     meta: null,
     cart: loadCart(),
     productIndex: {},
+    adminCategories: [],
     renderSeq: 0,
     lastOrders: readLastOrders(),
     checkoutDraft: {}
@@ -529,6 +530,11 @@
   }
     /* ------------------------------ utilidades ------------------------------ */
 
+  function invalidateMeta() {
+    state.meta = null;
+    metaPromise = null;
+  }
+
   async function getMeta() {
     if (state.meta) return state.meta;
     if (!metaPromise) {
@@ -659,7 +665,7 @@
 
       '<section class="section container">' +
         sectionHead('Cada cosa tiene su rincón', 'Elegí por dónde entrar. Siempre hay algo que no esperabas.', '#/catalogo', 'Ver todo') +
-        categoryTiles(meta.categories || []) +
+        categoryTiles(meta.catalogCategories || meta.categories || []) +
       '</section>' +
 
       (!featured.length && !stores.length && !fresh.length ? '<section class="section container">' +
@@ -745,7 +751,7 @@
     setView(
       '<div class="container">' +
         pageHead(title, category || query ? 'Los productos que coinciden con tu búsqueda.' : 'Lo que está en la vidriera ahora mismo, de todos los rincones.') +
-        catalogBar(meta.categories || [], category, query, sort) +
+        catalogBar(meta.catalogCategories || meta.categories || [], category, query, sort) +
         '<div id="catalogResults">' + UI.skeletonGrid(8) + '</div>' +
       '</div>'
     );
@@ -875,7 +881,6 @@
           '<div class="store-hero-inner">' +
             '<span class="store-emoji" aria-hidden="true">' + esc(store.emoji) + '</span>' +
             '<div style="min-width:0">' +
-              '<div class="store-cat">' + esc(store.category) + '</div>' +
               '<h1>' + esc(store.name) + '</h1>' +
               '<p>' + esc(store.tagline || '') + '</p>' +
               (store.description ? '<p class="tiny" style="opacity:.72">' + esc(store.description) + '</p>' : '') +
@@ -1633,7 +1638,7 @@
       return '<div class="admin-row">' +
         '<a class="cart-thumb" href="#/tienda/' + esc(store.slug) + '" style="--glow:' + esc(store.accent) + '">' + esc(store.emoji) + '</a>' +
         '<div class="admin-row-info"><b>' + esc(store.name) + (store.activeProducts ? '' : ' <span class="tiny muted">· sin productos activos</span>') + '</b>' +
-        '<small>' + esc(store.category) + ' · ' + (store.products || 0) + (store.products === 1 ? ' producto' : ' productos') + ' · ' + (store.orders || 0) + (store.orders === 1 ? ' pedido' : ' pedidos') + '</small>' +
+        '<small>' + (store.products || 0) + (store.products === 1 ? ' producto' : ' productos') + ' · ' + (store.orders || 0) + (store.orders === 1 ? ' pedido' : ' pedidos') + '</small>' +
         '<small class="muted">' + esc(UI.truncate(store.tagline || '', 90)) + '</small></div>' +
         '<div class="admin-row-actions">' +
           '<button class="mini-icon" type="button" data-action="new-product" data-store="' + store.id + '" title="Cargar producto">' + icon('plus', 15) + '</button>' +
@@ -1670,6 +1675,33 @@
             '<button class="mini-icon danger" type="button" data-action="delete-product" data-id="' + product.id + '" title="Eliminar">' + icon('trash', 15) + '</button>' +
           '</div></div>';
       }).join('') + '</div>';
+  }
+
+  function adminCategoriesHtml(categories) {
+    const list = categories || [];
+    const head = '<div class="row mb-16" style="justify-content:space-between">' +
+      '<p class="muted" style="font-size:14px">' + list.length + (list.length === 1 ? ' categoría' : ' categorías') + ' disponibles para clasificar productos.</p>' +
+      '<button class="btn btn-turbo btn-sm" type="button" data-action="new-category">+ Nueva categoría</button></div>';
+    if (!list.length) {
+      return head + emptyBlock('🏷️', 'Todavía no hay categorías', 'Creá la primera para poder clasificar los productos del catálogo.', '', '');
+    }
+    return head + '<div class="admin-list">' + list.map(function (category) {
+      const total = Number(category.products || 0);
+      const active = Number(category.activeProducts || 0);
+      const isFallback = String(category.name).toLowerCase() === 'otros';
+      const canDelete = !isFallback && total === 0;
+      let detail = total ? total + (total === 1 ? ' producto' : ' productos') : 'Sin productos';
+      if (active !== total) detail += ' · ' + active + (active === 1 ? ' activo' : ' activos');
+      if (isFallback) detail += ' · Categoría de respaldo';
+      return '<div class="admin-row">' +
+        '<span class="cart-thumb" style="--glow:#d9ff3c">🏷️</span>' +
+        '<div class="admin-row-info"><b>' + esc(category.name) + '</b><small>' + detail + '</small></div>' +
+        '<div class="admin-row-actions">' +
+          '<button class="mini-icon danger" type="button" data-action="delete-category" data-id="' + category.id + '" title="' +
+            (canDelete ? 'Eliminar categoría' : (isFallback ? 'Otros no se puede borrar' : 'Movés sus productos antes de borrarla')) +
+          '"' + (canDelete ? '' : ' disabled') + '>' + icon('trash', 15) + '</button>' +
+        '</div></div>';
+    }).join('') + '</div>';
   }
 
   function adminOrdersHtml(orders, status, storeFilter) {
@@ -1712,7 +1744,7 @@
       return;
     }
 
-    let tab = ['tiendas', 'productos', 'pedidos', 'admins'].indexOf(params.get('tab')) !== -1 ? params.get('tab') : 'tiendas';
+    let tab = ['tiendas', 'productos', 'categorias', 'pedidos', 'admins'].indexOf(params.get('tab')) !== -1 ? params.get('tab') : 'tiendas';
     if (tab === 'admins' && !user.isOwner) tab = 'tiendas';
     const storeFilter = Number(params.get('store') || 0);
     const statusFilter = ['pendiente', 'confirmado', 'enviado', 'entregado', 'cancelado'].indexOf(params.get('status')) !== -1 ? params.get('status') : '';
@@ -1732,7 +1764,8 @@
         Api.adminSummary(),
         Api.adminProducts(storeFilter || undefined),
         Api.adminOrders({ status: statusFilter || undefined, storeId: storeFilter || undefined }),
-        user.isOwner ? Api.admins(query) : Promise.resolve({ admins: [] })
+        user.isOwner ? Api.admins(query) : Promise.resolve({ admins: [] }),
+        Api.adminCategories()
       ]);
       const summary = results[0] || {};
       const stores = summary.stores || [];
@@ -1740,10 +1773,12 @@
       const products = (results[1] && results[1].products) || [];
       const orders = (results[2] && results[2].orders) || [];
       const admins = (results[3] && results[3].admins) || [];
+      const categories = (results[4] && results[4].categories) || [];
 
       state.adminStores = stores;
       state.adminProducts = products;
       state.adminOrders = orders;
+      state.adminCategories = categories;
 
       const stats = document.getElementById('adminStats');
       if (stats) stats.innerHTML = statCard('Tiendas', totals.stores || 0) +
@@ -1761,6 +1796,7 @@
       let bodyHtml = '';
       if (tab === 'tiendas') bodyHtml = adminStoresHtml(stores);
       else if (tab === 'productos') bodyHtml = adminProductsHtml(products, stores);
+      else if (tab === 'categorias') bodyHtml = adminCategoriesHtml(categories);
       else if (tab === 'pedidos') bodyHtml = adminOrdersHtml(orders, statusFilter, storeFilter);
       else bodyHtml = adminAdminsHtml(admins, query);
 
@@ -1775,6 +1811,7 @@
       const tabs = '<div class="dash-tabs">' +
         '<a class="' + (tab === 'tiendas' ? 'is-active' : '') + '" href="' + adminHref('tiendas') + '">Tiendas <span class="tiny muted">' + (totals.stores || 0) + '</span></a>' +
         '<a class="' + (tab === 'productos' ? 'is-active' : '') + '" href="' + adminHref('productos') + '">Productos <span class="tiny muted">' + (totals.products || 0) + '</span></a>' +
+        '<a class="' + (tab === 'categorias' ? 'is-active' : '') + '" href="' + adminHref('categorias') + '">Categorías <span class="tiny muted">' + categories.length + '</span></a>' +
         '<a class="' + (tab === 'pedidos' ? 'is-active' : '') + '" href="' + adminHref('pedidos') + '">Pedidos <span class="tiny muted">' + (totals.pending || 0) + '</span></a>' +
         (user.isOwner ? '<a class="' + (tab === 'admins' ? 'is-active' : '') + '" href="' + adminHref('admins') + '">Admins</a>' : '') +
         '</div>';
@@ -1841,15 +1878,11 @@
   }
 
   function storeFormHtml(store, meta) {
-    const categories = meta.categories || [];
     const accents = meta.accents || ACCENTS;
     const emojis = STORE_EMOJIS;
     return '<form id="storeModalForm">' +
       '<div class="form-grid">' +
-        '<label class="field"><span>Nombre</span><input class="input" name="name" required minlength="3" maxlength="60" value="' + esc(store ? store.name : '') + '" placeholder="Cómo se llama el rincón" /></label>' +
-        '<label class="field"><span>Categoría</span><select name="category">' + categories.map(function (category) {
-          return '<option value="' + esc(category) + '"' + ((store ? store.category : 'Otros') === category ? ' selected' : '') + '>' + esc(category) + '</option>';
-        }).join('') + '</select></label>' +
+        '<label class="field full"><span>Nombre</span><input class="input" name="name" required minlength="3" maxlength="60" value="' + esc(store ? store.name : '') + '" placeholder="Cómo se llama el rincón" /></label>' +
         '<label class="field full"><span>Frase corta</span><input class="input" name="tagline" required minlength="6" maxlength="140" value="' + esc(store ? store.tagline : '') + '" placeholder="Qué se encuentra en esta tienda" /></label>' +
         '<label class="field full"><span>Descripción</span><textarea class="textarea" name="description" maxlength="700" placeholder="De dónde sale lo que se vende, cómo se trabaja…">' + esc(store ? store.description : '') + '</textarea></label>' +
         '<div class="field full"><span>Emoji</span>' + pickerHtml(emojis, 'emoji', store ? store.emoji : emojis[0], 'emoji') + '</div>' +
@@ -1880,11 +1913,13 @@
         const payload = UI.formDataToObject(form);
         if (store) {
           await Api.updateStore(store.id, payload);
+          invalidateMeta();
           dialog.close();
           UI.toast('Tienda actualizada.', 'success');
           renderRoute();
         } else {
           const data = await Api.createStore(payload);
+          invalidateMeta();
           dialog.close();
           UI.toast('Tienda creada. Ahora cargale productos.', 'success');
           navigate('/admin?tab=tiendas' + (data.store ? '&store=' + data.store.id : ''));
@@ -1897,8 +1932,45 @@
     });
   }
 
+  function openCategoryModal() {
+    const dialog = UI.modal(
+      '<form id="categoryModalForm">' +
+        '<div class="form-grid">' +
+          '<label class="field full"><span>Nombre</span><input class="input" name="name" required minlength="2" maxlength="40" placeholder="Ej: Papelería, Vintage, Plantas…" /></label>' +
+        '</div>' +
+        '<div class="modal-foot"><button class="btn btn-ghost" type="button" data-modal-close>Cancelar</button>' +
+        '<button class="btn btn-turbo" type="submit">Crear categoría</button></div>' +
+      '</form>',
+      {
+        title: 'Nueva categoría',
+        subtitle: 'Sumá una categoría para ordenar los productos del rincón.',
+        label: 'Nueva categoría'
+      }
+    );
+    const form = document.getElementById('categoryModalForm');
+    if (!form) return;
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+      const button = form.querySelector('button[type="submit"]');
+      button.disabled = true;
+      button.textContent = 'Creando…';
+      try {
+        await Api.createCategory(UI.formDataToObject(form));
+        invalidateMeta();
+        dialog.close();
+        UI.toast('Categoría creada.', 'success');
+        renderRoute();
+      } catch (error) {
+        UI.toast(error.message, 'error');
+        button.disabled = false;
+        button.textContent = 'Crear categoría';
+      }
+    });
+  }
+
   function productFormHtml(store, product, meta, stores) {
-    const categories = meta.categories || [];
+    const categories = (meta.categories && meta.categories.length) ? meta.categories : ['Otros'];
     const currentStore = store || (stores && stores[0]) || null;
     const images = product ? (product.images && product.images.length ? product.images : (product.imageUrl ? [product.imageUrl] : [])) : [];
     const videos = product ? (product.videoUrls || []) : [];
@@ -1923,7 +1995,7 @@
           '<label class="field full"><span>Nombre del producto</span><input class="input" name="name" required minlength="2" maxlength="120" value="' + esc(product ? product.name : '') + '" placeholder="Qué es y cómo se reconoce" /></label>' +
           '<label class="field"><span>Precio</span><input class="input" name="price" type="number" min="1" step="0.01" required value="' + (product ? product.price : '') + '" placeholder="0" /></label>' +
           '<label class="field"><span>Stock</span><input class="input" name="stock" type="number" min="0" max="9999" step="1" required value="' + (product ? product.stock : 1) + '" /></label>' +
-          '<label class="field"><span>Categoría</span><select name="category">' + categories.map(function (category) {
+          '<label class="field"><span>Categoría del producto</span><select name="category">' + categories.map(function (category) {
             return '<option value="' + esc(category) + '"' + ((product ? product.category : 'Otros') === category ? ' selected' : '') + '>' + esc(category) + '</option>';
           }).join('') + '</select></label>' +
           '<label class="field"><span>Estado</span><select name="status"><option value="activo"' + (!product || product.status === 'activo' ? ' selected' : '') + '>Activo</option><option value="pausado"' + (product && product.status === 'pausado' ? ' selected' : '') + '>Pausado</option></select></label>' +
@@ -2440,6 +2512,7 @@
         const data = new FormData(form);
         if (product) await Api.updateProduct(product.id, data);
         else await Api.createProduct(data);
+        invalidateMeta();
         dialog.close();
         UI.toast(product ? 'Producto actualizado.' : 'Producto publicado.', 'success');
         renderRoute();
@@ -2611,6 +2684,26 @@
       return;
     }
     if (action === 'new-store') { openStoreModal(); return; }
+    if (action === 'new-category') { openCategoryModal(); return; }
+
+    if (action === 'delete-category') {
+      const category = (state.adminCategories || []).find(function (item) { return Number(item.id) === id; });
+      if (!category) return;
+      UI.confirm({
+        title: 'Eliminar categoría',
+        text: 'Se va a borrar "' + category.name + '" de las categorías. No se puede deshacer.',
+        confirmLabel: 'Eliminar',
+        danger: true
+      }).then(function (ok) {
+        if (!ok) return;
+        Api.deleteCategory(id).then(function () {
+          invalidateMeta();
+          UI.toast('Categoría eliminada.', 'success');
+          renderRoute();
+        }).catch(function (error) { UI.toast(error.message, 'error'); });
+      });
+      return;
+    }
 
     if (action === 'edit-store') {
       const store = findStore(id);
@@ -2642,6 +2735,7 @@
       data.append('status', nextStatus);
       trigger.disabled = true;
       Api.updateProduct(id, data).then(function () {
+        invalidateMeta();
         UI.toast(nextStatus === 'activo' ? 'Producto activo de nuevo.' : 'Producto pausado.', 'success');
         renderRoute();
       }).catch(function (error) {
@@ -2662,6 +2756,7 @@
       }).then(function (ok) {
         if (!ok) return;
         Api.deleteProduct(id).then(function () {
+          invalidateMeta();
           UI.toast('Producto eliminado.', 'success');
           renderRoute();
         }).catch(function (error) { UI.toast(error.message, 'error'); });
@@ -2680,6 +2775,7 @@
       }).then(function (ok) {
         if (!ok) return;
         Api.deleteStore(id).then(function () {
+          invalidateMeta();
           UI.toast('Tienda eliminada.', 'success');
           navigate('/admin?tab=tiendas');
         }).catch(function (error) { UI.toast(error.message, 'error'); });
@@ -2697,6 +2793,7 @@
         else if (result.alreadyImported) UI.toast('El catálogo de Floret ya estaba importado.', 'info');
         else if (result.ignored) UI.toast('Floret no tiene productos para importar.', 'info');
         else UI.toast('No había productos nuevos para traer.', 'info');
+        invalidateMeta();
         renderRoute();
       }).catch(function (error) {
         trigger.disabled = false;
@@ -2734,6 +2831,7 @@
     const status = select.value;
     select.disabled = true;
     Api.updateOrderStatus(id, status).then(function () {
+      invalidateMeta();
       UI.toast('Pedido marcado como ' + status + '.', 'success');
       renderRoute();
     }).catch(function (error) {

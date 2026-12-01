@@ -977,6 +977,32 @@ export function registerTurboPoder(app, deps) {
             value TEXT NOT NULL
           )
         `);
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS turbopoder_categories (
+            id SERIAL PRIMARY KEY,
+            name VARCHAR(40) NOT NULL UNIQUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `);
+        await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_tp_categories_lower_name ON turbopoder_categories (LOWER(name))');
+        const categoriesSeeded = await pool.query("SELECT value FROM turbopoder_meta WHERE key = 'categories_seeded' LIMIT 1");
+        if (!categoriesSeeded.rows.length) {
+          await pool.query(
+            'INSERT INTO turbopoder_categories (name) SELECT c.name FROM unnest($1::text[]) AS c(name) ON CONFLICT DO NOTHING',
+            [CATEGORIES]
+          );
+          await pool.query("INSERT INTO turbopoder_meta (key, value) VALUES ('categories_seeded', '1') ON CONFLICT (key) DO NOTHING");
+        }
+        // Las categorías en uso no se pueden borrar desde el panel. Este
+        // insert las recupera si alguna quedó fuera de la tabla por una
+        // importación o una edición manual.
+        await pool.query(`
+          INSERT INTO turbopoder_categories (name)
+          SELECT DISTINCT category FROM turbopoder_products
+          WHERE category IS NOT NULL AND category <> ''
+          ON CONFLICT DO NOTHING
+        `);
+        await pool.query("INSERT INTO turbopoder_categories (name) VALUES ('Otros') ON CONFLICT DO NOTHING");
         await pool.query("ALTER TABLE turbopoder_orders ADD COLUMN IF NOT EXISTS shipping_mode VARCHAR(20) NOT NULL DEFAULT 'collect'");
         await pool.query("ALTER TABLE turbopoder_orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(20) NOT NULL DEFAULT 'offline'");
         await pool.query('ALTER TABLE turbopoder_orders ADD COLUMN IF NOT EXISTS payment_method VARCHAR(40) NOT NULL DEFAULT \'coordinar\'');
@@ -1058,6 +1084,35 @@ export function registerTurboPoder(app, deps) {
     };
   }
 
+  async function normalizeCategory(value, fallback) {
+    const name = text(value, 40);
+    const base = fallback || 'Otros';
+    if (!name) return base;
+    const found = await pool.query(
+      'SELECT name FROM turbopoder_categories WHERE LOWER(name) = LOWER($1) LIMIT 1',
+      [name]
+    );
+    return found.rows.length ? found.rows[0].name : base;
+  }
+
+  async function categoryRows() {
+    const result = await pool.query(`
+      SELECT c.id, c.name,
+        (SELECT COUNT(*) FROM turbopoder_products p WHERE p.category = c.name)::int AS products,
+        (SELECT COUNT(*) FROM turbopoder_products p WHERE p.category = c.name AND p.status = 'activo')::int AS active_products
+      FROM turbopoder_categories c
+      ORDER BY c.name ASC
+    `);
+    return result.rows.map(function (row) {
+      return {
+        id: Number(row.id),
+        name: row.name,
+        products: Number(row.products || 0),
+        activeProducts: Number(row.active_products || 0)
+      };
+    });
+  }
+
   function mapOrder(row) {
     return {
       id: Number(row.id),
@@ -1121,11 +1176,18 @@ export function registerTurboPoder(app, deps) {
       SELECT
         (SELECT COUNT(*) FROM turbopoder_stores s WHERE EXISTS (SELECT 1 FROM turbopoder_products p WHERE p.store_id = s.id AND p.status = 'activo'))::int AS stores,
         (SELECT COUNT(*) FROM turbopoder_products WHERE status = 'activo')::int AS products,
-        (SELECT COUNT(*) FROM turbopoder_orders)::int AS orders,
-        (SELECT COUNT(DISTINCT category) FROM turbopoder_products WHERE status = 'activo')::int AS categories
+        (SELECT COUNT(*) FROM turbopoder_orders)::int AS orders
     `);
+    const categoryList = await categoryRows();
+    const catalogCategories = categoryList.filter(function (category) {
+      return category.activeProducts > 0;
+    }).map(function (category) { return category.name; });
+    const statsRow = Object.assign({ stores: 0, products: 0, orders: 0 }, stats.rows[0] || {}, {
+      categories: catalogCategories.length
+    });
     res.json({
-      categories: CATEGORIES,
+      categories: categoryList.map(function (category) { return category.name; }),
+      catalogCategories: catalogCategories,
       accents: ACCENTS,
       shipping: {
         freeFrom: FREE_SHIPPING_FROM,
@@ -1147,7 +1209,7 @@ export function registerTurboPoder(app, deps) {
         colorsPerProduct: MAX_COLORS_PER_PRODUCT,
         attributesPerProduct: MAX_ATTRIBUTES_PER_PRODUCT
       },
-      stats: stats.rows[0] || { stores: 0, products: 0, orders: 0, categories: 0 }
+      stats: statsRow
     });
   }));
 
@@ -1226,7 +1288,7 @@ export function registerTurboPoder(app, deps) {
     const name = text(body.name, 60);
     const tagline = text(body.tagline, 140);
     const description = trimmed(body.description, 700);
-    const category = CATEGORIES.indexOf(text(body.category, 40)) !== -1 ? text(body.category, 40) : 'Otros';
+    const category = await normalizeCategory(body.category, 'Otros');
     const emoji = pickEmoji(body.emoji, '🧰');
     const accent = ACCENTS.indexOf(String(body.accent || '').toLowerCase()) !== -1 ? String(body.accent).toLowerCase() : ACCENTS[0];
 
@@ -1264,7 +1326,7 @@ export function registerTurboPoder(app, deps) {
     const description = body.description === undefined ? current.description : trimmed(body.description, 700);
     const category = body.category === undefined
       ? current.category
-      : (CATEGORIES.indexOf(text(body.category, 40)) !== -1 ? text(body.category, 40) : current.category);
+      : await normalizeCategory(body.category, current.category);
     const emoji = body.emoji === undefined ? current.emoji : pickEmoji(body.emoji, current.emoji);
     const accent = body.accent === undefined
       ? current.accent
@@ -1391,7 +1453,7 @@ export function registerTurboPoder(app, deps) {
     const description = trimmed(body.description, MAX_DESCRIPTION_LENGTH);
     const price = toPrice(body.price);
     const stock = clampInt(body.stock, 0, 9999, 1);
-    const category = CATEGORIES.indexOf(text(body.category, 40)) !== -1 ? text(body.category, 40) : 'Otros';
+    const category = await normalizeCategory(body.category, 'Otros');
     const emoji = pickEmoji(body.emoji, '📦');
     const status = body.status === 'pausado' ? 'pausado' : 'activo';
 
@@ -1467,7 +1529,7 @@ export function registerTurboPoder(app, deps) {
     const stock = body.stock === undefined ? current.stock : clampInt(body.stock, 0, 9999, current.stock);
     const category = body.category === undefined
       ? current.category
-      : (CATEGORIES.indexOf(text(body.category, 40)) !== -1 ? text(body.category, 40) : current.category);
+      : await normalizeCategory(body.category, current.category);
     const emoji = body.emoji === undefined ? current.emoji : pickEmoji(body.emoji, current.emoji);
     const status = body.status === undefined
       ? current.status
@@ -1869,6 +1931,59 @@ export function registerTurboPoder(app, deps) {
         revenue: sqlMoney(t.revenue)
       }
     });
+  }));
+
+  router.get('/admin/categories', requireAdmin, wrap(async function (_req, res) {
+    await ensureTables();
+    res.json({ categories: await categoryRows() });
+  }));
+
+  router.post('/admin/categories', requireAdmin, wrap(async function (req, res) {
+    await ensureTables();
+    const name = text((req.body || {}).name, 40);
+    if (name.length < 2) throw fail(400, 'El nombre de la categoría necesita al menos 2 letras.');
+    const exists = await pool.query(
+      'SELECT 1 FROM turbopoder_categories WHERE LOWER(name) = LOWER($1) LIMIT 1',
+      [name]
+    );
+    if (exists.rows.length) throw fail(409, 'Esa categoría ya existe.');
+    let inserted;
+    try {
+      inserted = await pool.query(
+        'INSERT INTO turbopoder_categories (name) VALUES ($1) RETURNING id, name',
+        [name]
+      );
+    } catch (error) {
+      if (error && error.code === '23505') throw fail(409, 'Esa categoría ya existe.');
+      throw error;
+    }
+    const row = inserted.rows[0];
+    res.status(201).json({
+      success: true,
+      category: { id: Number(row.id), name: row.name, products: 0, activeProducts: 0 }
+    });
+  }));
+
+  router.delete('/admin/categories/:id', requireAdmin, wrap(async function (req, res) {
+    await ensureTables();
+    const categoryId = toInt(req.params.id, 0);
+    if (!categoryId) throw fail(400, 'Categoría inválida.');
+    const found = await pool.query('SELECT id, name FROM turbopoder_categories WHERE id = $1 LIMIT 1', [categoryId]);
+    if (!found.rows.length) throw fail(404, 'Esa categoría no existe.');
+    const category = found.rows[0];
+    if (String(category.name).toLowerCase() === 'otros') {
+      throw fail(400, 'La categoría Otros se usa como respaldo y no se puede borrar.');
+    }
+    const used = await pool.query(
+      'SELECT COUNT(*)::int AS total FROM turbopoder_products WHERE category = $1',
+      [category.name]
+    );
+    const total = Number((used.rows[0] || {}).total || 0);
+    if (total > 0) {
+      throw fail(409, 'Esa categoría todavía tiene ' + total + (total === 1 ? ' producto' : ' productos') + '. Movelos a otra categoría antes de borrarla.');
+    }
+    await pool.query('DELETE FROM turbopoder_categories WHERE id = $1', [categoryId]);
+    res.json({ success: true });
   }));
 
   router.get('/admin/products', requireAdmin, wrap(async function (req, res) {

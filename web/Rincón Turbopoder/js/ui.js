@@ -230,8 +230,7 @@
       '<a class="store-card" href="#/tienda/' + escapeHtml(store.slug) + '" style="--accent:' + escapeHtml(store.accent) + '">' +
         '<div class="store-top">' +
           '<span class="store-emoji" aria-hidden="true">' + escapeHtml(store.emoji) + '</span>' +
-          '<div><div class="store-cat">' + escapeHtml(store.category) + '</div>' +
-          '<div class="store-name">' + escapeHtml(store.name) + '</div></div>' +
+          '<div><div class="store-name">' + escapeHtml(store.name) + '</div></div>' +
         '</div>' +
         '<p class="store-tagline">' + escapeHtml(truncate(store.tagline || store.description || '', 96)) + '</p>' +
         '<div class="store-foot">' +

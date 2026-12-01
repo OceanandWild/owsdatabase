@@ -69,6 +69,8 @@
     lightbox: null,
     call: null,
     incomingCall: null,
+    callSync: false,
+    closedCalls: {},
     iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
     callTimer: null,
     ringTimer: null,
@@ -661,6 +663,7 @@
       }
       updateConnectionUi();
       updateBadges();
+      syncActiveCall();
       return;
     }
     if (type === 'message') { onIncomingMessage(data); return; }
@@ -977,6 +980,7 @@
     }
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden && state.open && state.activeThreadId) markRead();
+      if (!document.hidden && !state.call && !state.incomingCall) syncActiveCall();
     });
     document.addEventListener('keydown', function (event) {
       if (event.key === 'Escape') {
@@ -1300,6 +1304,7 @@
     state.open = true;
     state.error = '';
     render();
+    syncActiveCall();
     setTimeout(function () {
       const panel = document.getElementById('chatPanel');
       if (panel) {
@@ -2472,6 +2477,49 @@
     return 'Rincón Turbopoder';
   }
 
+  function syncActiveCall() {
+    if (state.call || state.incomingCall || state.callSync || !authToken()) return Promise.resolve();
+    const token = authToken();
+    state.callSync = true;
+    return apiFetch('/calls/active', { timeout: 8000 }).then(function (data) {
+      state.callSync = false;
+      if (!authToken() || token !== authToken() || state.call || state.incomingCall) return;
+      const calls = data && Array.isArray(data.calls) ? data.calls : [];
+      const call = calls[0];
+      if (!call || call.status !== 'ringing' || state.closedCalls[String(call.id)]) return;
+      const age = Date.now() - new Date(call.createdAt || 0).getTime();
+      if (!isFinite(age) || age < 0 || age >= 40000) return;
+      if (call.callerRole === role()) {
+        // El que llamó recargó o abrió el aviso en otra pestaña: retomamos
+        // el tono de llamada y esperamos la aceptación por SSE.
+        state.call = Object.assign({}, call, {
+          role: 'caller',
+          status: 'ringing',
+          peerName: call.peerName || callPeerName(),
+          localStream: null,
+          remoteStream: null,
+          pc: null,
+          pendingIce: [],
+          startedAt: null
+        });
+        renderCall();
+        startRingback();
+        state.call.timeout = setTimeout(function () {
+          if (state.call && state.call.id === call.id && state.call.status === 'ringing') endCall('missed');
+        }, Math.max(1000, 35000 - age));
+      } else {
+        // El aviso se abrió después de que llegó el evento SSE (o la página
+        // estaba cerrada): reconstruimos la llamada entrante para poder
+        // contestarla.
+        state.incomingCall = call;
+        renderCall();
+        startRingtone();
+      }
+    }).catch(function () {
+      state.callSync = false;
+    });
+  }
+
   function startCall(kind) {
     if (state.call || state.incomingCall) { toast('Ya hay una llamada en curso.', 'info'); return; }
     if (!state.activeThreadId && state.mode === 'admin') { toast('Elegí una conversación primero.', 'info'); return; }
@@ -2522,6 +2570,9 @@
     const action = data.action;
 
     if (action === 'incoming') {
+      if (state.closedCalls[String(call.id)]) return;
+      if (state.incomingCall && String(state.incomingCall.id) === String(call.id)) return;
+      if (state.call && String(state.call.id) === String(call.id)) return;
       if (state.call || state.incomingCall) {
         apiJson('POST', '/calls/' + encodeURIComponent(call.id) + '/decline', { reason: 'busy' }).catch(function () {});
         return;
@@ -2562,6 +2613,7 @@
         toast('La llamada fue rechazada.', 'info');
       }
       if (state.incomingCall && state.incomingCall.id === call.id) {
+        markCallClosed(call.id);
         state.incomingCall = null;
         stopRingtone();
         renderCall();
@@ -2632,6 +2684,7 @@
   function declineCall() {
     const call = state.incomingCall;
     if (!call) return;
+    markCallClosed(call.id);
     apiJson('POST', '/calls/' + encodeURIComponent(call.id) + '/decline', { reason: 'declined' }).catch(function () {});
     state.incomingCall = null;
     stopRingtone();
@@ -2649,7 +2702,18 @@
     cleanupCall();
   }
 
+  function markCallClosed(id) {
+    if (!id) return;
+    const now = Date.now();
+    state.closedCalls[String(id)] = now;
+    Object.keys(state.closedCalls).forEach(function (key) {
+      if (now - state.closedCalls[key] > 60000) delete state.closedCalls[key];
+    });
+  }
+
   function cleanupCall() {
+    if (state.call) markCallClosed(state.call.id);
+    if (state.incomingCall) markCallClosed(state.incomingCall.id);
     if (state.call) {
       if (state.call.timeout) clearTimeout(state.call.timeout);
       if (state.call.offerTimeout) clearTimeout(state.call.offerTimeout);

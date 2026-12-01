@@ -989,6 +989,26 @@ export function registerTurboPoderChat(router, deps) {
     return result.rows[0] || null;
   }
 
+  async function activeCallsFor(actor) {
+    const params = [];
+    let scope = 'TRUE';
+    if (actor.role === 'visitor') {
+      params.push(actor.vid);
+      scope = 't.visitor_id = $1::uuid';
+    }
+    const result = await pool.query(
+      `SELECT c.*, t.visitor_name
+         FROM turbopoder_chat_calls c
+         JOIN turbopoder_chat_threads t ON t.id = c.thread_id
+        WHERE c.status IN ('ringing', 'active') AND ` + scope + `
+        ORDER BY c.id DESC`,
+      params
+    );
+    return result.rows.map(function (row) {
+      return mapCall(row, actor.role, { visitor_name: row.visitor_name });
+    });
+  }
+
   function mapCall(row, viewerRole, thread) {
     return mapCallRow(row, viewerRole, thread);
   }
@@ -1046,6 +1066,12 @@ export function registerTurboPoderChat(router, deps) {
       client.release();
     }
   }
+
+  router.get(CHAT_PREFIX + '/calls/active', wrap(async function (req, res) {
+    await ensureChatTables();
+    const actor = await requireChatActor(req);
+    res.json({ calls: await activeCallsFor(actor) });
+  }));
 
   router.post(CHAT_PREFIX + '/threads/:id/calls', wrap(async function (req, res) {
     await ensureChatTables();

@@ -17,6 +17,17 @@ import { createServer } from 'http';
 import { spawn } from 'child_process';
 import { WebSocketServer } from 'ws';
 import { registerTurboPoder } from './turbopoder-api.js';
+import {
+  describeReleaseSchedule,
+  isReleaseAvailable,
+  isReleaseScheduled,
+  parseReleaseAvailability,
+  pickLatestAvailableRelease,
+  pickNewestRelease,
+  pickNextScheduledRelease,
+  redactScheduledReleaseFields,
+  releaseAvailableAtMs
+} from './ows-release-scheduling.js';
 
 // ===== BREVO (ex-Sendinblue) EMAIL — Floret Shop phone verification =====
 // Uses HTTPS REST API — works on Render free tier (no SMTP port restrictions)
@@ -17277,7 +17288,13 @@ function mapOwsLaunchProjectRow(row, latestRelease, opts = {}) {
     has_release: !!(latestRelease && latestRelease.id),
     hasRelease: !!(latestRelease && latestRelease.id),
     latest_release: latestRelease || null,
-    latestRelease: latestRelease || null
+    latestRelease: latestRelease || null,
+    // Build anunciada para más adelante: se muestra en el Hub con su fecha,
+    // pero la descarga recién se habilita cuando llega available_at.
+    upcoming_release: opts.upcomingRelease || null,
+    upcomingRelease: opts.upcomingRelease || null,
+    has_upcoming_release: !!(opts.upcomingRelease && opts.upcomingRelease.id),
+    hasUpcomingRelease: !!(opts.upcomingRelease && opts.upcomingRelease.id)
   };
 }
 
@@ -17863,9 +17880,35 @@ app.get('/ows-launch-projects', async (req, res) => {
         ${includeHidden ? '' : 'WHERE is_active = TRUE AND COALESCE(admin_only, FALSE) = FALSE'}
         ORDER BY is_active DESC, priority DESC, name ASC`
     );
-    let relMap = {};
-    try { relMap = await getLatestReleasesMapByProjectIds(rows.map((r) => Number(r.id))); } catch (_) { relMap = {}; }
-    return res.json({ success: true, projects: rows.map((r) => mapOwsLaunchProjectRow(r, relMap[Number(r.id)] || null, { includeChecklist: includeHidden })) });
+    let relData = { latest: {}, upcoming: {} };
+    try {
+      relData = await getLatestReleasesMapByProjectIds(
+        rows.map((r) => Number(r.id)), undefined, { withUpcoming: true }
+      );
+    } catch (_) { relData = { latest: {}, upcoming: {} }; }
+    return res.json({
+      success: true,
+      projects: rows.map((r) => {
+        const latestRel = relData.latest[Number(r.id)] || null;
+        const rawUpcoming = relData.upcoming[Number(r.id)] || null;
+        // En público la build programada se anuncia sin sus links. El panel
+        // (include_hidden) los conserva para poder gestionarla.
+        const upcomingRel = rawUpcoming
+          ? (includeHidden ? rawUpcoming : redactScheduledReleaseFields(rawUpcoming))
+          : null;
+        const mapped = mapOwsLaunchProjectRow(r, latestRel, {
+          includeChecklist: includeHidden,
+          upcomingRelease: upcomingRel
+        });
+        // Sin build anterior, el installer del proyecto es el de la build
+        // programada: se oculta igual que las URLs de la release.
+        if (!includeHidden && rawUpcoming && !latestRel) {
+          mapped.installer_url = '';
+          mapped.installerUrl = '';
+        }
+        return mapped;
+      })
+    });
   } catch (err) {
     console.error('Error en GET /ows-launch-projects:', err);
     return res.status(500).json({ error: 'Error interno' });
@@ -17891,6 +17934,11 @@ app.get('/ows-launch-projects/:slug/version', async (req, res) => {
     // Este endpoint alimenta al Hub de escritorio: solo versiones de Windows
     // (o 'all'). Una release Android jamás puede ser "la última" acá.
     try { latestRelease = await getLatestReleaseBySlug(slug, 'windows'); } catch (_) { latestRelease = null; }
+    let upcomingRelease = null;
+    try { upcomingRelease = await getUpcomingReleaseBySlug(slug, 'windows'); } catch (_) { upcomingRelease = null; }
+    // Si la única build anunciada todavía no llegó, no se resuelve ningún
+    // artefacto de descarga: el archivo de itch podría ser esa misma build.
+    const scheduledOnly = !latestRelease && !!(upcomingRelease && upcomingRelease.id);
     const cachedItch = (rows[0].metadata || {}).itch || {};
     // Si la release oficial ya es más nueva que la versión cacheada de itch,
     // el cache quedó viejo (p. ej. scrapeó un build anterior): forzar sync.
@@ -17905,16 +17953,18 @@ app.get('/ows-launch-projects/:slug/version', async (req, res) => {
     // Qué archivo se baja de verdad (ZIP con el juego completo, no el .exe suelto).
     // Con varias builds en itch.io se prefiere la de la versión oficial.
     let download = null;
-    try { download = await getDownloadArtifact(mapped, (latestRelease && latestRelease.version) || ''); } catch (_) { download = null; }
+    if (!scheduledOnly) {
+      try { download = await getDownloadArtifact(mapped, (latestRelease && latestRelease.version) || ''); } catch (_) { download = null; }
+    }
     return res.json({
       success: true,
       slug: mapped.slug,
       name: mapped.name,
       itch_url: mapped.itch_url,
-      version: (latestRelease && latestRelease.version) || mapped.itch_version || null,
-      updated_at: (latestRelease && latestRelease.released_at) || mapped.itch_updated_at,
-      file: (latestRelease && latestRelease.file_label) || mapped.itch_file || null,
-      size: (latestRelease && latestRelease.size_label) || mapped.itch_size || null,
+      version: (latestRelease && latestRelease.version) || (!scheduledOnly && mapped.itch_version) || null,
+      updated_at: (latestRelease && latestRelease.released_at) || (!scheduledOnly && mapped.itch_updated_at) || null,
+      file: (latestRelease && latestRelease.file_label) || (!scheduledOnly && mapped.itch_file) || null,
+      size: (latestRelease && latestRelease.size_label) || (!scheduledOnly && mapped.itch_size) || null,
       // ── Artefacto real de descarga (ZIP) ──
       download: download || null,
       download_type: (download && download.type) || null,
@@ -17922,9 +17972,12 @@ app.get('/ows-launch-projects/:slug/version', async (req, res) => {
       download_size: (download && download.size) || null,
       download_size_bytes: (download && download.size_bytes) || 0,
       exe_file: (download && download.exe) || null,
-      installer_url: (latestRelease && latestRelease.installer_url) || mapped.installer_url || null,
+      installer_url: (latestRelease && latestRelease.installer_url) || (!scheduledOnly && mapped.installer_url) || null,
       has_release: !!(latestRelease && latestRelease.id),
       latest_release: latestRelease,
+      // Build anunciada: visible con su fecha, sin links antes de tiempo.
+      upcoming_release: upcomingRelease ? redactScheduledReleaseFields(upcomingRelease) : null,
+      available_at: (upcomingRelease && upcomingRelease.available_at) || null,
       download_url: `/ows-launch-projects/${encodeURIComponent(mapped.slug)}/download`,
       download_debug_url: `/ows-launch-projects/${encodeURIComponent(mapped.slug)}/download?debug=1`,
       itch_api_key_present: Boolean(String(process.env.ITCH_API_KEY || process.env.ITCHIO_API_KEY || '').trim()),
@@ -17969,9 +18022,11 @@ async function launchProjectDownloadHandler(req, res) {
     // La versión oficial también guía el picking en itch.io (preferVersion):
     // con v0.1.0 y v1.0.0 conviviendo, se sirve el archivo de la oficial.
     let officialVersion = '';
+    let hasAvailableRelease = false;
     try {
       const rel = await getLatestReleaseBySlug(slug, 'windows');
-      trace.push({ step: 'release', has_release: !!(rel && rel.id), version: (rel && rel.version) || null });
+      hasAvailableRelease = !!(rel && rel.id);
+      trace.push({ step: 'release', has_release: hasAvailableRelease, version: (rel && rel.version) || null });
       if (rel && rel.version) officialVersion = String(rel.version);
       if (rel && rel.installer_url) {
         trace.push({ step: 'release-installer', action: 'redirect-302' });
@@ -17979,6 +18034,25 @@ async function launchProjectDownloadHandler(req, res) {
         return res.redirect(302, rel.installer_url);
       }
     } catch (_) { /* sigue el flujo itch heredado */ }
+    // Si la próxima build ya está anunciada pero todavía no llegó su hora, no
+    // se cae a itch: el archivo de itch podría ser justamente esa build.
+    let scheduledRelease = null;
+    try { scheduledRelease = await getUpcomingReleaseBySlug(slug, 'windows'); } catch (_) {}
+    trace.push({ step: 'schedule', scheduled: !!(scheduledRelease && scheduledRelease.id) });
+    if (!hasAvailableRelease && scheduledRelease && scheduledRelease.id) {
+      trace.push({ step: 'scheduled-locked', available_at: scheduledRelease.available_at || null });
+      if (debug) {
+        return finishTrace('scheduled', {
+          version: scheduledRelease.version || null,
+          available_at: scheduledRelease.available_at || null
+        });
+      }
+      return res.status(409).json({
+        error: 'La build todavía no está disponible',
+        version: scheduledRelease.version || null,
+        available_at: scheduledRelease.available_at || null
+      });
+    }
     if (mapped.installer_url) {
       trace.push({ step: 'installer_url', action: 'redirect-302', to: mapped.installer_url });
       if (debug) return finishTrace('installer_url');
@@ -18057,8 +18131,10 @@ app.get('/ows-launch-projects/:slug/apk-download', async (req, res) => {
     // correcto cuando conviven varias builds en itch.io.
     let officialVersion = '';
     let officialApkUrl = '';
+    let hasAvailableAndroid = false;
     try {
       const relA = await getLatestReleaseBySlug(slug, 'android');
+      hasAvailableAndroid = !!(relA && relA.id);
       const relW = (!relA || !relA.id) ? await getLatestReleaseBySlug(slug, 'windows') : null;
       const rel = (relA && relA.id) ? relA : relW;
       if (rel && rel.version) officialVersion = String(rel.version);
@@ -18070,6 +18146,25 @@ app.get('/ows-launch-projects/:slug/apk-download', async (req, res) => {
       }
       trace.push({ step: 'release', version: officialVersion || null, apk_url: officialApkUrl || null });
     } catch (_) { /* sigue sin versión oficial */ }
+    // Igual que el instalador de Windows: un APK programado no debe salir
+    // por itch antes de su fecha.
+    let scheduledApk = null;
+    try { scheduledApk = await getUpcomingReleaseBySlug(slug, 'android'); } catch (_) {}
+    trace.push({ step: 'schedule', scheduled: !!(scheduledApk && scheduledApk.id) });
+    if (!hasAvailableAndroid && scheduledApk && scheduledApk.id) {
+      trace.push({ step: 'scheduled-locked', available_at: scheduledApk.available_at || null });
+      if (debug) {
+        return finishTrace('scheduled', {
+          version: scheduledApk.version || null,
+          available_at: scheduledApk.available_at || null
+        });
+      }
+      return res.status(409).json({
+        error: 'El APK todavía no está disponible',
+        version: scheduledApk.version || null,
+        available_at: scheduledApk.available_at || null
+      });
+    }
     if (officialApkUrl) {
       trace.push({ step: 'release-apk', action: 'redirect-302' });
       if (debug) return finishTrace('release-apk', { version: officialVersion || null, apk_url: officialApkUrl });
@@ -18172,9 +18267,24 @@ app.get('/ows-hub/summary', async (req, res) => {
           ORDER BY starts_at DESC LIMIT 10`
       )
     ]);
-    let relMap = {};
-    try { relMap = await getLatestReleasesMapByProjectIds(projRes.rows.map((r) => Number(r.id))); } catch (_) { relMap = {}; }
-    const projects = projRes.rows.map((r) => mapOwsLaunchProjectRow(r, relMap[Number(r.id)] || null));
+    let relData = { latest: {}, upcoming: {} };
+    try {
+      relData = await getLatestReleasesMapByProjectIds(
+        projRes.rows.map((r) => Number(r.id)), undefined, { withUpcoming: true }
+      );
+    } catch (_) { relData = { latest: {}, upcoming: {} }; }
+    const projects = projRes.rows.map((r) => {
+      const rawUpcoming = relData.upcoming[Number(r.id)] || null;
+      const latestRel = relData.latest[Number(r.id)] || null;
+      const mapped = mapOwsLaunchProjectRow(r, latestRel, {
+        upcomingRelease: rawUpcoming ? redactScheduledReleaseFields(rawUpcoming) : null
+      });
+      if (rawUpcoming && !latestRel) {
+        mapped.installer_url = '';
+        mapped.installerUrl = '';
+      }
+      return mapped;
+    });
     const featured = projects[0] || null;
     // Marcas de agua por nombre: las noticias del resumen también las llevan.
     const summaryWatermarks = await getProjectWatermarksByName();
@@ -18268,6 +18378,7 @@ app.get('/ows-hub/project-changelogs', async (req, res) => {
           `SELECT id, project_id, version, file_label, size_label, installer_url, itch_url, channel, platform, notes, is_active, released_at, created_at
              FROM ows_project_releases
             WHERE project_id = ANY($1::bigint[]) AND is_active = TRUE
+              AND (available_at IS NULL OR available_at <= NOW())
             ORDER BY released_at DESC NULLS LAST, id DESC`,
           [ids]
         ),
@@ -18733,6 +18844,12 @@ async function ensureOwsProjectReleasesTable() {
     ALTER TABLE ows_project_releases
     ADD COLUMN IF NOT EXISTS platform VARCHAR(20) NOT NULL DEFAULT 'windows'
   `);
+  // Disponibilidad programada: la fila puede existir y verse en el Hub antes
+  // de habilitar la descarga. NULL = disponible desde ya (filas históricas).
+  await pool.query(`
+    ALTER TABLE ows_project_releases
+    ADD COLUMN IF NOT EXISTS available_at TIMESTAMPTZ
+  `);
   await pool.query('CREATE INDEX IF NOT EXISTS idx_ows_releases_project ON ows_project_releases(project_id)');
   await pool.query('CREATE INDEX IF NOT EXISTS idx_ows_releases_active ON ows_project_releases(is_active)');
   // Seed: Wilder Gambit v0.1.0 (build pública de itch.io). Solo si el
@@ -18754,6 +18871,7 @@ async function ensureOwsProjectReleasesTable() {
 
 function mapOwsProjectReleaseRow(row) {
   const r = row || {};
+  const schedule = describeReleaseSchedule(r);
   return {
     id: Number(r.id || 0),
     project_id: Number(r.project_id || 0),
@@ -18771,11 +18889,26 @@ function mapOwsProjectReleaseRow(row) {
     channel: normalizeReleaseChannel(r.channel),
     notes: String(r.notes || '').trim(),
     is_active: r.is_active !== false,
+    // ── Disponibilidad programada ──
+    // available_at NULL = visible y descargable desde ya.
+    available_at: r.available_at || null,
+    availableAt: r.available_at || null,
+    is_available: schedule.isAvailable,
+    isAvailable: schedule.isAvailable,
+    scheduled: schedule.scheduled,
+    schedule_status: schedule.status,
+    download_locked: schedule.scheduled,
     released_at: r.released_at || null,
     releasedAt: r.released_at || null,
     created_at: r.created_at || null,
     updated_at: r.updated_at || null
   };
+}
+
+// Vista pública de una release: una build programada se anuncia (versión,
+// fecha, notas) pero nunca entrega sus URLs de descarga antes de tiempo.
+function mapOwsProjectReleasePublicRow(row) {
+  return redactScheduledReleaseFields(mapOwsProjectReleaseRow(row));
 }
 
 // ── Plataforma de una release ──
@@ -18803,46 +18936,89 @@ function owsReleaseMatchesPlatform(releasePlatform, platform) {
 
 // Última release ACTIVA por proyecto (1 sola query para N proyectos).
 // `platform` acota el filtro: sin parámetro o con '' no filtra.
-async function getLatestReleasesMapByProjectIds(ids, platform) {
-  const list = (Array.isArray(ids) ? ids : []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
-  if (!list.length) return {};
+// Releases activas de uno o varios proyectos, agrupadas para elegir la
+// última descargable y la próxima programada sin depender del orden SQL.
+async function fetchActiveReleasesForProjects(ids, platform, slug) {
+  const idsList = (Array.isArray(ids) ? ids : []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+  const s = slug ? normalizeProjectSlug(slug) : '';
+  if (!idsList.length && !s) return [];
   const plat = (platform === undefined || platform === null) ? '' : normalizeOwsUpdatePlatform(platform);
   await ensureOwsProjectReleasesTable();
+  const params = [];
+  const where = [];
+  where.push('r.is_active = TRUE');
+  if (idsList.length) {
+    params.push(idsList);
+    where.push('r.project_id = ANY($' + params.length + '::bigint[])');
+  }
+  if (s) {
+    params.push(s);
+    where.push('LOWER(p.slug) = LOWER($' + params.length + ')');
+  }
+  if (plat) {
+    params.push(plat);
+    where.push("(r.platform = 'all' OR r.platform = $" + params.length + ")");
+  }
   const { rows } = await pool.query(
     `SELECT r.*, p.slug AS project_slug
        FROM ows_project_releases r
        JOIN ows_launch_projects p ON p.id = r.project_id
-      WHERE r.is_active = TRUE AND r.project_id = ANY($1::bigint[])
-        AND ($2 = '' OR r.platform = 'all' OR r.platform = $2)
-      ORDER BY r.project_id, r.released_at DESC NULLS LAST, r.id DESC`,
-    [list, plat]
+      WHERE ${where.join(' AND ')}
+      ORDER BY r.id DESC`,
+    params
   );
-  // DISTINCT ON no se usa para no depender de orden exacto; nos quedamos
-  // con la primera (más reciente) por proyecto.
-  const map = {};
+  return rows;
+}
+
+// opts.includeScheduled: el panel también considera la build programada
+// como "última" para sus fichas internas.
+// opts.withUpcoming: además del mapa de disponibles, devuelve el de próximas.
+async function getLatestReleasesMapByProjectIds(ids, platform, opts = {}) {
+  const list = (Array.isArray(ids) ? ids : []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+  if (!list.length) return opts.withUpcoming ? { latest: {}, upcoming: {} } : {};
+  const rows = await fetchActiveReleasesForProjects(list, platform);
+  const now = Date.now();
+  const grouped = {};
   rows.forEach((row) => {
     const pid = Number(row.project_id);
-    if (!map[pid]) map[pid] = mapOwsProjectReleaseRow(row);
+    if (!grouped[pid]) grouped[pid] = [];
+    grouped[pid].push(row);
   });
-  return map;
+  const latest = {};
+  const upcoming = {};
+  Object.keys(grouped).forEach((pid) => {
+    const group = grouped[pid];
+    const latestRow = opts.includeScheduled
+      ? pickNewestRelease(group)
+      : pickLatestAvailableRelease(group, now);
+    if (latestRow) latest[pid] = mapOwsProjectReleaseRow(latestRow);
+    const upcomingRow = pickNextScheduledRelease(group, now);
+    if (upcomingRow) upcoming[pid] = mapOwsProjectReleaseRow(upcomingRow);
+  });
+  return opts.withUpcoming ? { latest, upcoming } : latest;
 }
 
 async function getLatestReleaseBySlug(slug, platform) {
   const s = normalizeProjectSlug(slug);
   if (!s) return null;
-  const plat = (platform === undefined || platform === null) ? '' : normalizeOwsUpdatePlatform(platform);
-  await ensureOwsProjectReleasesTable();
-  const { rows } = await pool.query(
-    `SELECT r.*, p.slug AS project_slug
-       FROM ows_project_releases r
-       JOIN ows_launch_projects p ON p.id = r.project_id
-      WHERE r.is_active = TRUE AND LOWER(p.slug) = LOWER($1)
-        AND ($2 = '' OR r.platform = 'all' OR r.platform = $2)
-      ORDER BY r.released_at DESC NULLS LAST, r.id DESC
-      LIMIT 1`,
-    [s, plat]
-  );
-  return rows.length ? mapOwsProjectReleaseRow(rows[0]) : null;
+  const rows = await fetchActiveReleasesForProjects([], platform, s);
+  const latest = pickLatestAvailableRelease(rows, Date.now());
+  return latest ? mapOwsProjectReleaseRow(latest) : null;
+}
+
+async function getUpcomingReleaseBySlug(slug, platform) {
+  const s = normalizeProjectSlug(slug);
+  if (!s) return null;
+  const rows = await fetchActiveReleasesForProjects([], platform, s);
+  const upcoming = pickNextScheduledRelease(rows, Date.now());
+  return upcoming ? mapOwsProjectReleaseRow(upcoming) : null;
+}
+
+function releaseScheduleLabel(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('es-UY', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 async function resolveLaunchProjectIdBySlug(slug) {
@@ -19292,7 +19468,13 @@ app.get('/ows-project-releases', async (req, res) => {
         LIMIT 100`,
       [slug, wantInactive, platformFilter]
     );
-    return res.json({ success: true, slug: slug || null, releases: rows.map(mapOwsProjectReleaseRow) });
+    // El panel pide include_inactive con token admin y necesita las URLs para
+    // gestionar la build. En público, una build programada se anuncia sin
+    // exponer sus links de descarga antes de tiempo.
+    const mapRow = isOwsStoreAdminRequest(req)
+      ? mapOwsProjectReleaseRow
+      : mapOwsProjectReleasePublicRow;
+    return res.json({ success: true, slug: slug || null, releases: rows.map(mapRow) });
   } catch (err) {
     console.error('Error en GET /ows-project-releases:', err);
     return res.status(500).json({ error: 'Error interno' });
@@ -19300,7 +19482,8 @@ app.get('/ows-project-releases', async (req, res) => {
 });
 
 // Crear release (admin). Body: { project_id | slug, version*, file_label,
-// size_label, installer_url, itch_url, channel, notes, is_active, released_at }
+// size_label, installer_url, itch_url, channel, notes, is_active, released_at,
+// available_at }
 app.post('/ows-project-releases', async (req, res) => {
   if (!requireOwsStoreAdmin(req, res)) return;
   try {
@@ -19316,11 +19499,14 @@ app.post('/ows-project-releases', async (req, res) => {
     if (!version) return res.status(400).json({ error: 'version es obligatoria (ej: 0.1.0)' });
     const relDate = normalizeReleaseDate(req.body?.released_at ?? req.body?.releasedAt ?? '', false);
     if (relDate.error) return res.status(400).json({ error: relDate.error });
+    // available_at ausente = descarga inmediata (comportamiento histórico).
+    const availability = parseReleaseAvailability(req.body?.available_at ?? req.body?.availableAt);
+    if (availability.error) return res.status(400).json({ error: availability.error });
     const adminName = String(req.headers['x-ows-admin-name'] || 'OceanandWild').trim() || 'OceanandWild';
     const { rows } = await pool.query(
       `INSERT INTO ows_project_releases
-         (project_id, version, file_label, size_label, installer_url, itch_url, channel, platform, notes, is_active, released_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         (project_id, version, file_label, size_label, installer_url, itch_url, channel, platform, notes, is_active, released_at, available_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
        RETURNING *`,
       [
         projectId,
@@ -19333,7 +19519,8 @@ app.post('/ows-project-releases', async (req, res) => {
         normalizeOwsReleasePlatform(req.body?.platform),
         String(req.body?.notes ?? '').trim().slice(0, 1000),
         req.body?.is_active === undefined ? true : normalizeNewsBoolean(req.body.is_active, true),
-        relDate.value
+        relDate.value,
+        availability.empty ? null : availability.value
       ]
     );
     const { rows: withSlug } = await pool.query(
@@ -19386,6 +19573,13 @@ app.patch('/ows-project-releases/:id', async (req, res) => {
       const norm = normalizeReleaseDate(req.body.released_at ?? req.body.releasedAt ?? '', true);
       if (norm.error) return res.status(400).json({ error: norm.error });
       if (!norm.empty) updates.released_at = norm.value;
+    }
+    // Programar (o adelantar) la disponibilidad de la build. null / '' la
+    // deja disponible desde ya; una fecha futura la publica sola al llegar.
+    if (req.body?.available_at !== undefined || req.body?.availableAt !== undefined) {
+      const availability = parseReleaseAvailability(req.body.available_at ?? req.body.availableAt);
+      if (availability.error) return res.status(400).json({ error: availability.error });
+      updates.available_at = availability.empty ? null : availability.value;
     }
     const keys = Object.keys(updates);
     if (!keys.length) return res.status(400).json({ error: 'No hay campos válidos para actualizar' });
@@ -19788,17 +19982,26 @@ async function buildOwsUpdateProjectRows(installedMap, platform) {
     .filter((p) => !Array.isArray(p.platforms) || !p.platforms.length
       || p.platforms.includes(plat)
       || p.platforms.includes('web'));
-  let relMap = {};
-  // Última release COMPATIBLE con la plataforma pedida (o 'all').
-  try { relMap = await getLatestReleasesMapByProjectIds(projects.map((p) => p.id), plat); } catch (_) { relMap = {}; }
+  let relData = { latest: {}, upcoming: {} };
+  // Última release COMPATIBLE con la plataforma pedida (o 'all') y la próxima
+  // programada para poder anunciarla sin habilitar la descarga.
+  try {
+    relData = await getLatestReleasesMapByProjectIds(projects.map((p) => p.id), plat, { withUpcoming: true });
+  } catch (_) { relData = { latest: {}, upcoming: {} }; }
+  const relMap = relData.latest;
+  const upcomingMap = relData.upcoming;
 
   return projects.map((p) => {
     const rel = relMap[p.id] || null;
+    const upcoming = upcomingMap[p.id] || null;
+    // Una build programada sin release anterior: no se ofrece nada todavía,
+    // ni siquiera el build de itch (podría ser esa misma versión).
+    const scheduledOnly = !!(upcoming && !(rel && rel.id));
     const installedVersion = String((installedMap && installedMap[p.slug]) || '').trim();
     // itch.io guarda el build de ESCRITORIO: en Android no cuenta como build.
     const isWindows = plat === 'windows';
-    const latestVersion = String((rel && rel.version) || (isWindows ? p.itch_version : '') || '').trim();
-    const hasBuild = !!(rel && rel.id) || (isWindows && (!!p.itch_version || !!p.installer_url));
+    const latestVersion = String((rel && rel.version) || (!scheduledOnly && isWindows ? p.itch_version : '') || '').trim();
+    const hasBuild = !!(rel && rel.id) || (!scheduledOnly && isWindows && (!!p.itch_version || !!p.installer_url));
     const installed = !!installedVersion;
     const available = installed && hasBuild && isNewerVersion(latestVersion, installedVersion);
     return {
@@ -19823,10 +20026,15 @@ async function buildOwsUpdateProjectRows(installedMap, platform) {
       notes: String((rel && rel.notes) || '').trim(),
       channel: (rel && rel.channel) || 'stable',
       prerelease: !!rel && rel.channel !== 'stable',
-      file_label: String((rel && rel.file_label) || (isWindows ? p.itch_file : '') || '').trim(),
-      size_label: String((rel && rel.size_label) || (isWindows ? p.itch_size : '') || '').trim(),
-      released_at: (rel && rel.released_at) || (isWindows ? p.itch_updated_at : null) || null,
+      file_label: String((rel && rel.file_label) || (!scheduledOnly && isWindows ? p.itch_file : '') || '').trim(),
+      size_label: String((rel && rel.size_label) || (!scheduledOnly && isWindows ? p.itch_size : '') || '').trim(),
+      released_at: (rel && rel.released_at) || (!scheduledOnly && isWindows ? p.itch_updated_at : null) || null,
       release_id: (rel && rel.id) || null,
+      // Anuncio de la próxima build (sin URLs antes de tiempo).
+      upcoming_release: upcoming ? redactScheduledReleaseFields(upcoming) : null,
+      next_available_at: (upcoming && upcoming.available_at) || null,
+      next_version: (upcoming && upcoming.version) || null,
+      scheduled_only: scheduledOnly,
       download_url: `/ows-updates/projects/${encodeURIComponent(p.slug)}/download`,
       page_url: p.itch_url || p.link_url || ''
     };
@@ -19984,21 +20192,32 @@ app.get('/ows-updates/projects/:slug/releases', async (req, res) => {
       return res.status(404).json({ error: 'Proyecto no encontrado' });
     }
     const releases = visible.map((r) => ({
-      ...mapOwsProjectReleaseRow(r),
+      ...(isAdmin ? mapOwsProjectReleaseRow(r) : mapOwsProjectReleasePublicRow(r)),
       project_name: String(r.project_name || ''),
       icon_url: String(r.icon_url || '')
     }));
+    // "latest" es la última descargable AHORA. Una build programada se
+    // anuncia aparte y nunca cuenta como actualización disponible.
+    const latest = pickLatestAvailableRelease(visible, Date.now());
+    const upcoming = pickNextScheduledRelease(visible, Date.now());
+    const latestMapped = latest
+      ? releases.find((r) => Number(r.id) === Number(latest.id)) || mapOwsProjectReleaseRow(latest)
+      : null;
+    const upcomingMapped = upcoming
+      ? releases.find((r) => Number(r.id) === Number(upcoming.id)) || mapOwsProjectReleasePublicRow(upcoming)
+      : null;
     const installedVersion = String(req.query.installed || '').trim();
     return res.json({
       success: true,
       slug,
       platform,
       releases,
-      latest: releases.length ? releases[0] : null,
+      latest: latestMapped,
+      upcoming: upcomingMapped,
       installed_version: installedVersion || null,
       // ¿La lista mostrada trae algo más nuevo que lo instalado?
-      update_available: !!(installedVersion && releases.length
-        && isNewerVersion(releases[0].version, installedVersion))
+      update_available: !!(installedVersion && latestMapped
+        && isNewerVersion(latestMapped.version, installedVersion))
     });
   } catch (err) {
     console.error('Error en GET /ows-updates/projects/:slug/releases:', err);

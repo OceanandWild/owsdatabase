@@ -11593,7 +11593,31 @@ function releaseRowBadge(r) {
   parts.push(r.is_active
     ? '<span class="status-pill status-on">Activa</span>'
     : '<span class="status-pill status-off">Inactiva</span>');
+  if (r.scheduled) parts.push('<span class="status-pill status-sched">🕒 Programada</span>');
   return parts.join(' ');
+}
+
+// Valor para <input type="datetime-local"> en hora local del admin.
+function relLocalInputValue(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+    + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+function relScheduleLabel(r) {
+  const raw = r && (r.available_at || r.availableAt);
+  if (!raw) return 'Disponible ahora';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return 'Disponible ahora';
+  const when = d.toLocaleString('es-UY', {
+    day: 'numeric', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit'
+  });
+  const scheduled = (r && r.scheduled === true) || d.getTime() > Date.now();
+  return scheduled ? 'Se habilita el ' + when : 'Disponible desde ' + when;
 }
 
 async function openReleasesModal(id) {
@@ -11606,8 +11630,13 @@ async function openReleasesModal(id) {
 
   const onlyAdmin = (p.admin_only === true || p.adminOnly === true);
   const latest = p.latest_release || p.latestRelease || null;
-  const currentVer = (latest && latest.version) || p.itch_version || p.itchVersion || '';
+  const upcoming = p.upcoming_release || p.upcomingRelease || null;
+  const currentVer = (latest && latest.version)
+    || (!upcoming && (p.itch_version || p.itchVersion))
+    || (upcoming && upcoming.version)
+    || '';
   const currentWhen = latest && latest.released_at ? String(latest.released_at).slice(0, 10) : '';
+  const currentLabel = (!latest && upcoming) ? 'Próxima versión programada' : 'Última versión resuelta';
   const itchUrl = p.itch_url || p.itchUrl || p.link_url || p.linkUrl || '';
 
   body.innerHTML = `
@@ -11615,11 +11644,14 @@ async function openReleasesModal(id) {
     <p class="form-hint">${escapeHtml(p.slug)} ${onlyAdmin ? '· 🔒 solo-admin' : '· 📁 público'} · Las versiones se cargan internamente desde el build publicado.</p>
 
     <div class="rel-current">
-      <span class="rel-current-label">Última versión resuelta</span>
+      <span class="rel-current-label">${currentLabel}</span>
       <strong>${currentVer ? 'v' + escapeHtml(currentVer) : 'Sin versión detectada'}</strong>
-      <small>${currentVer
-        ? (currentWhen ? 'Release registrada el ' + escapeHtml(currentWhen) + '.' : 'Release registrada automáticamente.')
-        : 'El Hub no ofrece descarga hasta que haya un build publicado y sincronizado.'}</small>
+      <small>${!latest && upcoming
+        ? escapeHtml(relScheduleLabel(upcoming).replace(/\.$/, '')) + '.'
+        : currentVer
+          ? (currentWhen ? 'Release registrada el ' + escapeHtml(currentWhen) + '.' : 'Release registrada automáticamente.')
+          : 'El Hub no ofrece descarga hasta que haya un build publicado y sincronizado.'}</small>
+      ${upcoming && latest ? `<small class="rel-current-sched">🕒 Próxima build: v${escapeHtml(upcoming.version || '?')} · ${escapeHtml(relScheduleLabel(upcoming))}</small>` : ''}
     </div>
 
     <section class="rel-guide">
@@ -11640,7 +11672,7 @@ async function openReleasesModal(id) {
 
     <h4 class="form-title" style="margin-top:16px">Historial registrado</h4>
     <div id="rel-list" class="admin-list"><p class="loading-note">Cargando versiones…</p></div>
-    <p class="form-hint" style="margin-top:10px">El historial es de solo lectura. Para corregir una versión, publicá un build nuevo y sincronizalo.</p>`;
+    <p class="form-hint" style="margin-top:10px">Cada build se registra al sincronizar el lanzamiento. Podés programar la fecha y hora en que se habilita su descarga.</p>`;
 
   document.getElementById('rel-modal').classList.remove('hidden');
   document.body.style.overflow = 'hidden';
@@ -11679,12 +11711,25 @@ async function loadReleasesList() {
       const download = r.installer_url
         ? `<a class="btn btn-ghost btn-mini" href="${escapeHtml(r.installer_url)}" target="_blank" rel="noopener" title="Descarga directa">⬇</a>`
         : '';
+      const inputId = 'rel-sched-' + Number(r.id);
+      const schedValue = relLocalInputValue(r.available_at || r.availableAt);
+      const schedAt = Date.parse((r.available_at || r.availableAt || ''));
+      const scheduled = r.scheduled === true || (Number.isFinite(schedAt) && schedAt > Date.now());
       return `
-      <div class="admin-item">
+      <div class="admin-item rel-admin-item">
         <div class="admin-item-info">
           <span class="admin-item-title">${releaseRowBadge(r)}</span>
           <span class="admin-item-sub">📁 ${escapeHtml(file)} · 🗓️ ${escapeHtml(when)}</span>
           ${r.notes ? `<span class="admin-item-desc">📝 ${escapeHtml(r.notes)}</span>` : ''}
+          <div class="rel-sched-control">
+            <span class="rel-sched-state${scheduled ? ' is-sched' : ''}">🕒 ${escapeHtml(relScheduleLabel(r))}</span>
+            <div class="rel-sched-edit">
+              <input type="datetime-local" id="${inputId}" value="${escapeHtml(schedValue)}" aria-label="Fecha y hora de disponibilidad" />
+              <button type="button" class="btn btn-ghost btn-mini" data-adm-ev="click" data-adm="saveReleaseSchedule" data-adm-a0="r:${Number(r.id)}">${scheduled ? 'Cambiar fecha' : 'Programar'}</button>
+              ${scheduled ? `<button type="button" class="btn btn-primary btn-mini" data-adm-ev="click" data-adm="publishReleaseNow" data-adm-a0="r:${Number(r.id)}">Publicar ahora</button>
+                <button type="button" class="btn btn-ghost btn-mini" data-adm-ev="click" data-adm="clearReleaseSchedule" data-adm-a0="r:${Number(r.id)}">Quitar fecha</button>` : ''}
+            </div>
+          </div>
         </div>
         <div class="admin-item-actions">${download}</div>
       </div>`;
@@ -11692,6 +11737,54 @@ async function loadReleasesList() {
   } catch (err) {
     box.innerHTML = `<p class="loading-note">⚠️ ${escapeHtml(err.message)}</p>`;
   }
+}
+
+
+// Programación de la disponibilidad de una build. available_at futuro =
+// anuncio visible con descarga bloqueada; ahora/pasado = descargable.
+async function patchReleaseSchedule(id, availableAt, successMessage) {
+  const relId = Number(id);
+  if (!Number.isFinite(relId) || relId <= 0) return showToast('⚠️ Release inválida');
+  try {
+    const res = await fetch(API_BASE + '/ows-project-releases/' + relId, {
+      method: 'PATCH',
+      headers: adminHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ available_at: availableAt })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('Error ' + res.status));
+    showToast(successMessage || 'Disponibilidad guardada ✔');
+    const openProjectId = (relProjectRef && !document.getElementById('rel-modal')?.classList.contains('hidden'))
+      ? Number(relProjectRef.id)
+      : 0;
+    await loadReleasesList();
+    if (typeof loadAdminProjects === 'function') await loadAdminProjects();
+    if (typeof loadAdminManage === 'function') await loadAdminManage();
+    if (typeof paintProjectDetail === 'function') paintProjectDetail();
+    // La ficha de arriba ("última versión resuelta" / "próxima programada")
+    // se arma al abrir el modal: se rearma para que no quede desactualizada.
+    if (openProjectId) openReleasesModal(openProjectId);
+  } catch (err) {
+    showToast('⚠️ ' + err.message);
+  }
+}
+
+async function saveReleaseSchedule(id) {
+  const input = document.getElementById('rel-sched-' + Number(id));
+  const raw = input ? String(input.value || '').trim() : '';
+  if (!raw) { showToast('⚠️ Elegí fecha y hora'); if (input) input.focus(); return; }
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) { showToast('⚠️ Fecha inválida'); return; }
+  const when = date.toLocaleString('es-UY', { dateStyle: 'medium', timeStyle: 'short' });
+  await patchReleaseSchedule(id, date.toISOString(), 'Build programada para el ' + when + ' ✔');
+}
+
+async function publishReleaseNow(id) {
+  await patchReleaseSchedule(id, new Date().toISOString(), 'Build publicada ahora ✔');
+}
+
+async function clearReleaseSchedule(id) {
+  await patchReleaseSchedule(id, null, 'Programación quitada ✔');
 }
 
 // Sincroniza el build publicado (itch.io) y deja que el backend registre

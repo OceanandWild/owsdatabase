@@ -3409,9 +3409,21 @@ function releaseBodyMarkup(p) {
     : '<div class="release-icon"></div>';
   const itchUrl = p.itch_url || p.itchUrl || p.link_url || p.linkUrl || '';
   const itchVersion = p.itch_version || p.itchVersion || '';
-  const versionBadge = itchVersion
-    ? `<span class="release-version">v${escapeHtml(itchVersion)}</span>`
-    : (itchUrl ? `<span class="release-version release-version-itch">itch.io</span>` : '');
+  const latest = releaseLatestOf(p);
+  const upcoming = releaseUpcomingForClient(p);
+  // La versión visible prioriza la build descargable; si todavía no hay
+  // ninguna, muestra la programada para que el anuncio no quede sin número.
+  const badgeVersion = (latest && latest.version) || (!latest && upcoming && upcoming.version) || itchVersion;
+  const badgeClass = !latest && upcoming ? 'release-version release-version-sched' : 'release-version';
+  const versionBadge = badgeVersion
+    ? `<span class="${badgeClass}">v${escapeHtml(badgeVersion)}</span>`
+    : (itchUrl ? '<span class="release-version release-version-itch">itch.io</span>' : '');
+  // El número de la programada se nombra solo si el badge muestra otra
+  // versión (una build ya descargable). Si la única build es la programada,
+  // el badge ya la dice y repetirla acá sobra.
+  const schedVersionPrefix = (latest && upcoming && String(upcoming.version || '').trim() && String(upcoming.version).trim() !== String(latest.version || '').trim())
+    ? `v${escapeHtml(upcoming.version)} · `
+    : '';
   return `
     <div class="release-body">
       <div class="release-title-row">
@@ -3421,6 +3433,7 @@ function releaseBodyMarkup(p) {
       </div>
       ${p.genre ? `<p class="release-genre">${escapeHtml(p.genre)}</p>` : ''}
       ${p.description ? `<p class="release-desc">${escapeHtml(p.description)}</p>` : ''}
+      ${upcoming ? `<p class="release-sched" title="Build programada">🕒 ${schedVersionPrefix}${escapeHtml(releaseScheduleText(upcoming))}</p>` : ''}
       <div class="release-foot">
         <span>${escapeHtml((p.platforms || []).map((x) => String(x).charAt(0).toUpperCase() + String(x).slice(1)).join(' · ') || 'Plataforma por confirmar')}</span>
         <span>Ver detalles →</span>
@@ -3459,6 +3472,16 @@ let releasesAutoRetryUsed = false;
 
 function releaseStatusMeta(status) {
   return RELEASE_STATUS_META[String(status || '').trim().toLowerCase()] || RELEASE_STATUS_META.development;
+}
+
+// Un proyecto figura como lanzado aunque su build todavía no se habilite: si
+// no hay ninguna versión descargable y la próxima está programada, el estado
+// visible es "Próximamente" (decir "¡Disponible ya!" contradice el candado).
+function releaseStatusMetaForProject(p) {
+  if (p && !releaseLatestOf(p) && releaseUpcomingForClient(p)) {
+    return RELEASE_STATUS_META.soon;
+  }
+  return releaseStatusMeta(p && p.status);
 }
 
 // Fetch con timeout: si el servidor no contesta, se corta y se cae al
@@ -3590,16 +3613,20 @@ function renderReleases(projects) {
   const eventMap = releaseEvMap(items);
   grid.innerHTML = items.map((p) => {
     try {
-    const meta = releaseStatusMeta(p.status);
+    const meta = releaseStatusMetaForProject(p);
     const icon = p.icon_url || '';
     const evInfo = eventMap.get(String(p.slug || ''));
     const evBadge = evInfo ? releaseEvDockBadgeHtml(evInfo.ev) : '';
     const hasEvent = evInfo ? ' has-event' : '';
     const itchVersion = p.itch_version || p.itchVersion || '';
     const itchUrl = p.itch_url || p.itchUrl || p.link_url || p.linkUrl || '';
-    const versionBadge = itchVersion
-      ? `<span class="dock-ver">v${escapeHtml(itchVersion)}</span>`
-      : (itchUrl ? `<span class="dock-ver dock-ver-itch">itch.io</span>` : '');
+    const latestRel = releaseLatestOf(p);
+    const upcomingRel = releaseUpcomingForClient(p);
+    const dockVersion = (latestRel && latestRel.version) || (!latestRel && upcomingRel && upcomingRel.version) || itchVersion;
+    const dockVerClass = !latestRel && upcomingRel ? 'dock-ver dock-ver-sched' : 'dock-ver';
+    const versionBadge = dockVersion
+      ? `<span class="${dockVerClass}">v${escapeHtml(dockVersion)}</span>`
+      : (itchUrl ? '<span class="dock-ver dock-ver-itch">itch.io</span>' : '');
     const platforms = Array.isArray(p.platforms) && p.platforms.length
       ? p.platforms.map((x) => String(x).charAt(0).toUpperCase() + String(x).slice(1)).join(' · ')
       : 'PC · Windows';
@@ -3624,6 +3651,7 @@ function renderReleases(projects) {
             </div>
             ${p.genre ? `<p class="dock-info-genre">${escapeHtml(p.genre)}</p>` : ''}
             ${p.description ? `<p class="dock-info-desc">${escapeHtml(p.description)}</p>` : ''}
+            ${upcomingRel ? `<p class="dock-info-sched">🕒 ${escapeHtml(releaseScheduleText(upcomingRel))}</p>` : ''}
             <div class="dock-info-foot">
               <span class="dock-status ${meta.cls}">${escapeHtml(meta.label)}</span>
               <span class="dock-plats">${escapeHtml(platforms)}</span>
@@ -3714,7 +3742,7 @@ function pickFeaturedRelease(items) {
 }
 
 function releaseStatusChip(p) {
-  const meta = releaseStatusMeta(p.status);
+  const meta = releaseStatusMetaForProject(p);
   return `<span class="release-soon ${meta.cls}">${escapeHtml(meta.label)}</span>`;
 }
 
@@ -4215,6 +4243,7 @@ function featuredReleaseHtml(p) {
           <span class="rel-chip rel-chip-star">★ Destacado</span>
           ${releaseStatusChip(p)}
           ${version ? `<span class="rel-chip rel-chip-ver">v${escapeHtml(version)}</span>` : ''}
+          ${releaseScheduleChipHtml(p)}
           ${releaseDateChip(p)}
         </div>
       </div>
@@ -4633,7 +4662,7 @@ function openReleaseModal(project, originEl) {
 
   const p = releasesCache.find((x) => String(x.slug) === String(project.slug)) || project;
   const slug = String(p.slug || '').trim();
-  const meta = releaseStatusMeta(p.status);
+  const meta = releaseStatusMetaForProject(p);
   const banner = p.banner_url || p.bannerUrl || '';
   const icon = p.icon_url || p.iconUrl || '';
   const token = slug + '_' + Date.now().toString(36);
@@ -4653,6 +4682,7 @@ function openReleaseModal(project, originEl) {
           <div class="rd-chips">
             <span class="release-soon ${meta.cls}">${meta.label}</span>
             ${releaseVersionChipHtml(p) || ''}
+            ${releaseScheduleChipHtml(p)}
           </div>
           <h3 class="rd-title">${escapeHtml(p.name)}</h3>
           ${p.genre ? `<p class="rd-tagline">${escapeHtml(p.genre)}</p>` : ''}
@@ -4780,9 +4810,57 @@ function releaseLatestOf(p) {
   return p.latest_release || p.latestRelease || null;
 }
 
+function releaseUpcomingOf(p) {
+  return p.upcoming_release || p.upcomingRelease || null;
+}
+
+// La próxima build que le importa a ESTE cliente: una programada de Android
+// no debe anunciarse como propia en el Hub de Windows (y viceversa).
+function releaseUpcomingForClient(p) {
+  const upcoming = releaseUpcomingOf(p);
+  if (!upcoming) return null;
+  const rp = String(upcoming.platform || 'windows').toLowerCase();
+  const here = owsUpdatesPlatform();
+  if (rp !== 'all' && rp !== here) return null;
+  return upcoming;
+}
+
+// Una build programada no se descarga hasta su `available_at`. El cálculo se
+// hace en el cliente para que la ficha se destrabe sola al llegar la hora,
+// sin depender de que el servidor vuelva a pintar el proyecto.
+function releaseIsScheduled(release, now) {
+  if (!release) return false;
+  const raw = release.available_at || release.availableAt || '';
+  const at = raw ? Date.parse(raw) : NaN;
+  if (!Number.isFinite(at)) return false;
+  return at > (Number.isFinite(now) ? now : Date.now());
+}
+
+// Fecha + hora exactas de habilitación. A diferencia de formatReleaseDate,
+// respeta la hora real (no la fuerza a medianoche local).
+function formatReleaseDateTime(value) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('es-UY', {
+    day: 'numeric', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit'
+  });
+}
+
+function releaseScheduleText(release) {
+  const when = formatReleaseDateTime(release && (release.available_at || release.availableAt));
+  return when ? 'Se habilita el ' + when : 'Próximamente';
+}
+
 function releaseEffectiveVersion(p) {
   const rel = releaseLatestOf(p);
   if (rel && rel.version) return String(rel.version).trim();
+  // Sin build descargable, la ficha anuncia la próxima programada antes que
+  // la versión vieja de itch (esa build todavía no se puede bajar).
+  const upcoming = releaseUpcomingForClient(p);
+  if (upcoming && upcoming.version) return String(upcoming.version).trim();
   return String(p.itch_version || p.itchVersion || '').trim();
 }
 
@@ -4808,17 +4886,34 @@ function releaseNewerVersion(a, b) {
 function releaseHasBuild(p) {
   const rel = releaseLatestOf(p);
   if (rel && rel.id) return true;
+  // Si la única build anunciada está programada, itch.io todavía no cuenta:
+  // podría ser exactamente esa versión y el servidor bloquea la descarga.
+  if (releaseUpcomingForClient(p)) return false;
   if (String(p.itch_version || p.itchVersion || '').trim()) return true;
   if (String(p.installer_url || p.installerUrl || '').trim()) return true;
   return false;
 }
 
 function releaseVersionChipHtml(p) {
-  const ver = releaseEffectiveVersion(p);
-  if (ver) return `<span class="rd-ver-chip">v${escapeHtml(ver)}</span>`;
+  const latest = releaseLatestOf(p);
+  const upcoming = releaseUpcomingForClient(p);
+  const ver = (latest && latest.version) || (!latest && upcoming && upcoming.version) || releaseEffectiveVersion(p);
+  if (ver) {
+    const sched = !latest && upcoming ? ' rd-ver-sched' : '';
+    const label = !latest && upcoming ? ' · programada' : '';
+    return `<span class="rd-ver-chip${sched}">v${escapeHtml(ver)}${label}</span>`;
+  }
   const itch = p.itch_url || p.itchUrl || p.link_url || p.linkUrl || '';
   if (itch) return `<span class="rd-ver-chip rd-ver-itch">itch.io</span>`;
   return '';
+}
+
+function releaseScheduleChipHtml(p) {
+  const upcoming = releaseUpcomingForClient(p);
+  if (!upcoming) return '';
+  const when = formatReleaseDateTime(upcoming.available_at || upcoming.availableAt);
+  if (!when) return '';
+  return `<span class="rd-ver-chip rd-ver-sched" title="Próxima build">🕒 ${escapeHtml(when)}</span>`;
 }
 
 // ── Artefacto de descarga: lo que se baja es el ZIP, no el .exe ──
@@ -4915,20 +5010,48 @@ function releaseVersionsHtml(p, releases) {
     const rp = String((r && (r.platform || '')) || 'windows').toLowerCase();
     return rp === 'all' || rp === here;
   };
-  const latest = ((list && (list.find(platMatch) || list[0])) || null) || releaseLatestOf(p);
-  const other = (list || []).find((r) => r && r !== latest && !platMatch(r) && r.id) || null;
-  const hasBuild = releaseHasBuild(p) || !!(latest && latest.id);
+  const now = Date.now();
+  const releaseTime = (r) => {
+    const d = new Date(r && (r.released_at || r.releasedAt) || 0);
+    return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+  };
+  const anyList = (list || []).filter((r) => r && r.id);
+  const platformList = anyList
+    .filter((r) => platMatch(r))
+    .sort((a, b) => releaseTime(b) - releaseTime(a) || Number(b.id || 0) - Number(a.id || 0));
+  // Builds descargables ahora (se excluyen las programadas aunque tengan
+  // released_at más nuevo) y próximas builds, ordenadas por su hora exacta.
+  const availableReleases = platformList.filter((r) => !releaseIsScheduled(r, now));
+  const scheduledReleases = platformList
+    .filter((r) => releaseIsScheduled(r, now))
+    .sort((a, b) => {
+      const ta = Date.parse(a.available_at || a.availableAt || '') || 0;
+      const tb = Date.parse(b.available_at || b.availableAt || '') || 0;
+      return ta - tb || Number(a.id || 0) - Number(b.id || 0);
+    });
+  const cachedLatest = releaseLatestOf(p);
+  const cachedUpcoming = releaseUpcomingForClient(p);
+  const latest = availableReleases[0]
+    || (cachedLatest && platMatch(cachedLatest) && !releaseIsScheduled(cachedLatest, now) ? cachedLatest : null);
+  const upcoming = scheduledReleases[0]
+    || (cachedUpcoming && platMatch(cachedUpcoming) && releaseIsScheduled(cachedUpcoming, now) ? cachedUpcoming : null);
+  const other = anyList.find((r) => r && (!latest || Number(r.id) !== Number(latest.id))
+    && !platMatch(r) && !releaseIsScheduled(r, now) && r.id) || null;
+  // Si la única build anunciada está programada, itch.io no se usa como
+  // respaldo: podría ser esa misma versión y el servidor bloquea la descarga.
+  const legacyHasBuild = !latest && !upcoming && releaseHasBuild(p);
+  const hasBuild = !!latest || legacyHasBuild;
 
   let html = '';
 
-  if (list === null && !releaseHasBuild(p)) {
+  if (list === null && !hasBuild && !upcoming) {
     // Primera pintura sin build en caché: skeleton breve (luego llega el fetch)
     html += `<div class="rd-loading"><span class="btn-spinner"></span> Consultando versiones…</div>`;
   }
 
-  const art = releaseArtifact(p, latest);
+  const art = releaseArtifact(p, latest || upcoming);
 
-  if (hasBuild && latest && latest.id) {
+  if (latest && latest.id) {
     const relDate = latest.released_at ? formatReleaseDate(latest.released_at) : '';
     html += `
       <div class="rm-rel-card">
@@ -4941,15 +5064,7 @@ function releaseVersionsHtml(p, releases) {
         ${latest.notes ? `<p class="rm-rel-notes">${escapeHtml(latest.notes)}</p>` : ''}
         ${other ? `<p class="rm-rel-other">${here === 'android' ? '🪟' : '🤖'} También disponible en ${here === 'android' ? 'Windows' : 'Android'} · <b>v${escapeHtml(other.version || '?')}</b></p>` : ''}
       </div>`;
-    if (list && list.length > 1) {
-      html += `<div class="rm-rel-history">` + list.slice(1, 5).map((r) => {
-        const rp = String(r.platform || 'windows').toLowerCase();
-        const tag = rp === 'android' ? ' 🤖' : (rp === 'all' ? '' : '');
-        return `
-        <div class="rm-rel-old"><span>v${escapeHtml(r.version || '?')}${tag}</span><span>${escapeHtml(r.channel || '')}</span><span>${r.released_at ? escapeHtml(formatReleaseDate(r.released_at) || '') : ''}</span></div>`;
-      }).join('') + `</div>`;
-    }
-  } else if (hasBuild) {
+  } else if (legacyHasBuild) {
     // Build heredada de itch.io (sin fila en la tabla de releases)
     html += `
       <div class="rm-rel-card">
@@ -4959,6 +5074,48 @@ function releaseVersionsHtml(p, releases) {
         </div>
         ${releaseArtifactLineHtml(art)}
       </div>`;
+  } else if (other) {
+    // Hay build publicada, pero para la otra plataforma. Se informa sin
+    // ofrecer una descarga que este dispositivo no puede usar.
+    const otherPlatform = String(other.platform || 'windows').toLowerCase() === 'android' ? 'Android' : 'Windows';
+    html += `
+      <div class="rm-rel-card rm-rel-other-card">
+        <div class="rm-rel-top">
+          <span class="rm-rel-ver">v${escapeHtml(other.version || '?')}</span>
+          <span class="rm-rel-channel">${escapeHtml(otherPlatform)}</span>
+        </div>
+        ${releaseArtifactLineHtml(releaseArtifact(p, other))}
+        <p class="rm-rel-other">Build para ${escapeHtml(otherPlatform)}.</p>
+      </div>`;
+  }
+
+  if (upcoming) {
+    // La build programada se anuncia con su versión y la hora exacta en que
+    // se habilita la descarga. No lleva botón: el servidor la bloquea.
+    html += `
+      <div class="rm-rel-card rm-rel-sched-card">
+        <div class="rm-rel-top">
+          <span class="rm-rel-ver">v${escapeHtml(upcoming.version || '?')}</span>
+          <span class="rm-rel-channel rm-rel-sched-tag">🕒 Programada</span>
+        </div>
+        <p class="rm-rel-file rm-rel-sched-when">🔒 ${escapeHtml(releaseScheduleText(upcoming))}</p>
+        ${upcoming.notes ? `<p class="rm-rel-notes">${escapeHtml(upcoming.notes)}</p>` : ''}
+      </div>`;
+  }
+
+  const history = anyList
+    .filter((r) => (!latest || Number(r.id) !== Number(latest.id))
+      && (!upcoming || Number(r.id) !== Number(upcoming.id))
+      && (!other || Number(r.id) !== Number(other.id))
+      && !releaseIsScheduled(r, now))
+    .slice(0, 4);
+  if (history.length) {
+    html += `<div class="rm-rel-history">` + history.map((r) => {
+      const rp = String(r.platform || 'windows').toLowerCase();
+      const tag = rp === 'android' ? ' 🤖' : '';
+      return `
+        <div class="rm-rel-old"><span>v${escapeHtml(r.version || '?')}${tag}</span><span>${escapeHtml(r.channel || '')}</span><span>${r.released_at ? escapeHtml(formatReleaseDate(r.released_at) || '') : ''}</span></div>`;
+    }).join('') + `</div>`;
   }
 
   const progressMarkup = `
@@ -5003,7 +5160,7 @@ function releaseVersionsHtml(p, releases) {
       html += progressMarkup;
     }
     html += `</div>`;
-  } else if (list !== null) {
+  } else if (list !== null && !upcoming && !other) {
     // Confirmado por el servidor: no hay builds → aviso por estado
     html += releaseNoBuildNoticeHtml(p);
   }
@@ -5027,12 +5184,22 @@ async function loadReleaseModalVersions(slug, token) {
     if (body.dataset.rmToken !== token || body.dataset.rmSlug !== slug) return;
     if (modal.classList.contains('hidden')) return;
     const idx = releasesCache.findIndex((x) => String(x.slug) === String(slug));
-    // La "última" en caché es la de esta plataforma (o la primera si no hay):
-    // sin esto una release Android más nueva quedaba como versión visible en PC.
+    // La "última" en caché es la DESCARGABLE de esta plataforma; la próxima
+    // programada queda aparte para anunciarla sin habilitar el botón.
     const herePlat = owsUpdatesPlatform();
-    const latest = releases.length
-      ? (releases.find((r) => String(r.platform || 'windows').toLowerCase() === herePlat || String(r.platform || '').toLowerCase() === 'all') || releases[0])
-      : null;
+    const platMatch = (r) => {
+      const rp = String((r && r.platform) || 'windows').toLowerCase();
+      return rp === 'all' || rp === herePlat;
+    };
+    const now = Date.now();
+    const availables = releases
+      .filter((r) => r && r.id && platMatch(r) && !releaseIsScheduled(r, now))
+      .sort((a, b) => new Date(b.released_at || 0) - new Date(a.released_at || 0));
+    const scheduled = releases
+      .filter((r) => r && r.id && platMatch(r) && releaseIsScheduled(r, now))
+      .sort((a, b) => (Date.parse(a.available_at || 0) || 0) - (Date.parse(b.available_at || 0) || 0));
+    const latest = availables[0] || null;
+    const upcoming = scheduled[0] || null;
     if (idx >= 0) {
       releasesCache[idx] = {
         ...releasesCache[idx],
@@ -5040,6 +5207,10 @@ async function loadReleaseModalVersions(slug, token) {
         hasRelease: !!latest,
         latest_release: latest,
         latestRelease: latest,
+        upcoming_release: upcoming,
+        upcomingRelease: upcoming,
+        has_upcoming_release: !!upcoming,
+        hasUpcomingRelease: !!upcoming,
         // La release oficial manda como versión visible si itch no trae nada,
         // pero si el caché quedó en una versión vieja gana la más nueva.
         itch_version: releaseNewerVersion(releasesCache[idx].itch_version || releasesCache[idx].itchVersion, latest ? latest.version : ''),
@@ -8890,10 +9061,22 @@ function ensureUpdatesManager() {
 }
 
 // ── Render ─────────────────────────────────────────────────────
+// Una build programada se anuncia en el gestor, pero no habilita ninguna
+// acción de descarga hasta que el backend la marca como disponible.
+function updatesUpcomingOf(p) {
+  const rel = p && (p.upcoming_release || p.upcomingRelease);
+  return rel && typeof rel === 'object' ? rel : null;
+}
+
+function updatesScheduleWhen(rel) {
+  return formatReleaseDateTime(rel && (rel.available_at || rel.availableAt));
+}
+
 function updatesStatusLabel(p) {
   if (p.update_available) return { text: 'Actualización disponible', cls: 'upd-st-update' };
   if (p.installed) return { text: 'Al día', cls: 'upd-st-ok' };
   if (p.has_build) return { text: 'No instalado', cls: 'upd-st-install' };
+  if (updatesUpcomingOf(p)) return { text: 'Build programada', cls: 'upd-st-sched' };
   return { text: 'Sin build', cls: 'upd-st-none' };
 }
 
@@ -8921,11 +9104,17 @@ function updatesItemHtml(p) {
     : `<span class="upd-item-emoji" aria-hidden="true">🎮</span>`;
 
   // Línea de contexto: estado + pistas livianas (sin datos internos).
+  const upcoming = updatesUpcomingOf(p);
+  const upcomingWhen = updatesScheduleWhen(upcoming);
   const sub = [st.text];
   if (p.has_build && p.size_label) sub.push(p.size_label);
   if (p.released_at) {
     const d = formatReleaseDate(p.released_at);
     if (d) sub.push(d);
+  }
+  if (upcoming) {
+    const ver = upcoming.version ? `v${upcoming.version}` : 'build';
+    sub.push(`🕒 ${ver}${upcomingWhen ? ' · ' + upcomingWhen : ''}`);
   }
 
   // Flujo instalada → disponible (o guion cuando no hay build que ofrecer).
@@ -8935,6 +9124,8 @@ function updatesItemHtml(p) {
     if (p.latest_version) {
       versHtml += `<span class="upd-vers-arrow" aria-hidden="true">→</span><span class="upd-vers-new">v${escapeHtml(p.latest_version)}</span>`;
     }
+  } else if (upcoming && upcoming.version) {
+    versHtml = `<span class="upd-vers-old">—</span><span class="upd-vers-arrow" aria-hidden="true">→</span><span class="upd-vers-sched">v${escapeHtml(upcoming.version)}</span>`;
   } else {
     versHtml = '<span class="upd-vers-none">—</span>';
   }
@@ -9245,12 +9436,18 @@ function updatesProjectDetailHtml(slug) {
     ? `<img src="${escapeHtml(p.icon_url)}" alt="" loading="lazy" />`
     : '<span aria-hidden="true">🎮</span>';
   const preChip = p.prerelease ? `<span class="upd-chip-pre">${escapeHtml(p.channel || 'beta')}</span>` : '';
+  const upcoming = updatesUpcomingOf(p);
+  const upcomingWhen = updatesScheduleWhen(upcoming);
 
   const vers = [];
   vers.push(`<span class="upd-ver-cell"><small>Instalada</small><b class="upd-ver-chip upd-ver-old">${p.installed_version ? 'v' + escapeHtml(p.installed_version) : '—'}</b></span>`);
   if (p.latest_version) {
     vers.push('<span class="upd-ver-arrow" aria-hidden="true">→</span>');
     vers.push(`<span class="upd-ver-cell"><small>${p.update_available ? 'Nueva' : 'Última'}</small><b class="upd-ver-chip upd-ver-new">v${escapeHtml(p.latest_version)}</b></span>`);
+  }
+  if (upcoming && upcoming.version && String(upcoming.version) !== String(p.latest_version || '')) {
+    if (p.latest_version) vers.push('<span class="upd-ver-arrow" aria-hidden="true">→</span>');
+    vers.push(`<span class="upd-ver-cell"><small>Programada</small><b class="upd-ver-chip upd-ver-sched">v${escapeHtml(upcoming.version)}</b></span>`);
   }
 
   const bits = [];
@@ -9260,9 +9457,16 @@ function updatesProjectDetailHtml(slug) {
     const d = formatReleaseDate(p.released_at);
     if (d) bits.push(`<span class="upd-detail-bit">🗓️ ${escapeHtml(d)}</span>`);
   }
+  if (upcoming) {
+    bits.push(`<span class="upd-detail-bit upd-detail-bit-sched">🕒 ${upcomingWhen ? escapeHtml(upcomingWhen) : 'Próximamente'}</span>`);
+  }
 
   const notesHtml = !p.has_build
-    ? '<p class="upd-detail-na">Todavía no hay una versión descargable de este juego.</p>'
+    ? (upcoming
+      ? (upcoming.notes
+        ? `<p>${escapeHtml(upcoming.notes)}</p>`
+        : '<p class="upd-detail-na">La próxima build todavía no tiene notas publicadas.</p>')
+      : '<p class="upd-detail-na">Todavía no hay una versión descargable de este juego.</p>')
     : (p.notes
       ? `<p>${escapeHtml(p.notes)}</p>`
       : `<p class="upd-detail-na">${p.installed && !p.update_available ? 'Estás en la última versión publicada.' : 'La última versión no trae notas publicadas.'}</p>`);
@@ -9290,8 +9494,11 @@ function updatesProjectDetailHtml(slug) {
   }
 
   let hint;
-  if (!p.has_build) hint = 'Cuando el proyecto publique una build va a aparecer acá para instalarla.';
-  else if (inDesktop || inAndroid) hint = 'La descarga y el progreso los maneja el Gestor de Descargas.';
+  if (!p.has_build) {
+    hint = upcoming
+      ? 'La descarga se habilita automáticamente cuando llegue la fecha programada.'
+      : 'Cuando el proyecto publique una build va a aparecer acá para instalarla.';
+  } else if (inDesktop || inAndroid) hint = 'La descarga y el progreso los maneja el Gestor de Descargas.';
   else hint = 'Desde el navegador podés consultar el detalle; para instalar usá OWS Hub.';
 
   return `
@@ -9307,7 +9514,7 @@ function updatesProjectDetailHtml(slug) {
       <div class="upd-detail-vers">${vers.join('')}</div>
       ${bits.length ? `<div class="upd-detail-meta">${bits.join('')}</div>` : ''}
       <div class="upd-detail-notes">
-        <span class="upd-detail-label">Novedades de la última versión</span>
+        <span class="upd-detail-label">${!p.has_build && upcoming ? 'Próxima versión' : 'Novedades de la última versión'}</span>
         ${notesHtml}
       </div>
       <footer class="upd-detail-foot">

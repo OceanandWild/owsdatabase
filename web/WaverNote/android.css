@@ -1982,8 +1982,8 @@
     font-size: 17px;
   }
 
-  .notif__item {
-    padding: 9px 11px;
+  .notif__main {
+    padding: 9px 38px 9px 11px;
   }
 
   .notif__art {

@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#02060f" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="wavernote-version" content="1.3.2" />
+    <meta name="wavernote-version" content="1.4.0" />
     <meta
       name="description"
       content="WaverNote: tu biblioteca musical personal. Subí tus propios archivos y escuchalos desde tu cuenta Surface."
@@ -35,6 +35,7 @@
     <link rel="stylesheet" href="app.css" />
     <link rel="stylesheet" href="recommend.css" />
     <link rel="stylesheet" href="trends.css" />
+<link rel="stylesheet" href="recap.css" />
     <link rel="stylesheet" href="catalog.css" />
     <link rel="stylesheet" href="android.css" />
     <link rel="stylesheet" href="revamp.css" />
@@ -404,7 +405,11 @@
 
           <p class="nav__label">Descubrir</p>
 
-          <button class="nav__item" data-action="nav-trends" data-nav="trends">
+          <button class="nav__item" data-action="nav-recap" data-nav="recap">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-clock"></use></svg>
+            <span>Recap</span>
+          </button>
+<button class="nav__item" data-action="nav-trends" data-nav="trends">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-fire"></use></svg>
             <span>Tendencias</span>
           </button>
@@ -448,7 +453,7 @@
         <button class="side-version" type="button" data-action="open-updates" data-wavernote-update title="Buscar actualizaciones">
           <span class="side-version__dot" aria-hidden="true"></span>
           <span class="side-version__meta">
-            <strong data-wavernote-version>v1.3.2</strong>
+            <strong data-wavernote-version>v1.4.0</strong>
             <small>Actualizaciones</small>
           </span>
         </button>
@@ -541,11 +546,11 @@
                 class="notif__panel"
                 id="notifPanel"
                 hidden
-                aria-label="Notificaciones de la carpeta vigilada"
+                aria-label="Notificaciones"
               >
                 <header class="notif__head">
                   <div>
-                    <p class="notif__eyebrow">Carpeta vigilada</p>
+                    <p class="notif__eyebrow">Novedades</p>
                     <h2>Notificaciones</h2>
                     <p class="notif__summary" id="notifSummary"></p>
                   </div>
@@ -932,6 +937,10 @@
     <script src="recommend.js"></script>
     <script src="catalog.js"></script>
     <script src="trends.js"></script>
+    <script src="recap-core.js"></script>
+    <script src="recap.js"></script>
+    <script src="notifications-core.js"></script>
+    <script src="notifications.js"></script>
     <script src="views.js"></script>
     <script src="import.js"></script>
     <script src="player.js"></script>

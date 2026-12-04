@@ -3199,13 +3199,21 @@ body.modal-open {
 .notif__item {
   position: relative;
   display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: stretch;
   width: 100%;
-  padding: 10px 13px;
   border-bottom: 1px solid var(--line);
   text-align: left;
   transition: background 0.15s;
+}
+
+.notif__main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 40px 10px 13px;
+  text-align: left;
 }
 
 .notif__item:last-child {
@@ -3236,6 +3244,59 @@ body.modal-open {
 .notif__art .cover {
   height: 100%;
   border-radius: 11px;
+}
+
+.notif__art--recap {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, rgba(var(--accent-rgb), 0.3), rgba(var(--accent-2-rgb), 0.12));
+  color: var(--accent-strong);
+}
+
+.notif__art--recap .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.notif__art--year {
+  background: linear-gradient(145deg, rgba(255, 207, 130, 0.44), rgba(255, 150, 80, 0.14));
+  color: var(--amber);
+}
+
+.notif__delete {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--faint);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+
+.notif__item:hover .notif__delete,
+.notif__delete:focus-visible {
+  opacity: 1;
+}
+
+.notif__delete:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.notif__delete .icon {
+  width: 12px;
+  height: 12px;
+}
+
+@media (hover: none) {
+  .notif__delete {
+    opacity: 0.55;
+  }
 }
 
 .notif__copy {
@@ -3286,6 +3347,7 @@ body.modal-open {
   background: var(--mint);
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.14);
 }
+
 
 .notif__empty {
   display: flex;

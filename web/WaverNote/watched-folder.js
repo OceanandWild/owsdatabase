@@ -27,7 +27,6 @@
   const FAILURE_RETRY_MS = 30 * 60 * 1000;
   const MAX_KNOWN = 4000;
   const MAX_FAILURES = 300;
-  const MAX_NOTIFICATIONS = 60;
   const MAX_REPORT_ITEMS = 400;
   const MAX_REPORT_COVERS = 32;
   const MAX_REPORT_COVER_BYTES = 2 * 1024 * 1024;
@@ -60,7 +59,6 @@
     pendingAdding: false,
     pendingProgress: "",
     pendingSignature: "",
-    notificationsOpen: false,
     cardQueued: false,
     importingShared: false
   };
@@ -76,7 +74,6 @@
     folderMissing: false,
     known: {},
     failures: {},
-    notifications: [],
     lastReport: null,
     addedAt: 0,
     lastScanAt: 0,
@@ -106,9 +103,6 @@
       folderMissing: Boolean(raw.folderMissing),
       known: raw.known && typeof raw.known === "object" ? raw.known : {},
       failures: raw.failures && typeof raw.failures === "object" ? raw.failures : {},
-      notifications: Array.isArray(raw.notifications)
-        ? raw.notifications.filter((item) => item && item.id).slice(0, MAX_NOTIFICATIONS)
-        : [],
       lastReport:
         raw.lastReport && typeof raw.lastReport === "object" ? raw.lastReport : null,
       addedAt: Number(raw.addedAt) || 0,
@@ -129,9 +123,6 @@
     if (!runtime.config) return;
     runtime.config.known = trimEntryMap(runtime.config.known, MAX_KNOWN);
     runtime.config.failures = trimEntryMap(runtime.config.failures, MAX_FAILURES);
-    runtime.config.notifications = Array.isArray(runtime.config.notifications)
-      ? runtime.config.notifications.filter((item) => item && item.id).slice(0, MAX_NOTIFICATIONS)
-      : [];
     const report = runtime.config.lastReport;
     const serializable =
       report && Array.isArray(report.items)
@@ -230,189 +221,6 @@
 
   const legalNote = () =>
     `<p class="watch-card__legal">${icon("lock")} Solo se suben archivos que coinciden con canciones pendientes. No descargamos música de Spotify ni de otras plataformas.</p>`;
-
-  /* ------------------------------------------------------------
-     Notificaciones del header
-     ------------------------------------------------------------ */
-
-  const notificationElements = () => ({
-    root: document.getElementById("notifRoot"),
-    badge: document.getElementById("notifBadge"),
-    button: document.getElementById("notifButton"),
-    panel: document.getElementById("notifPanel"),
-    list: document.getElementById("notifList"),
-    summary: document.getElementById("notifSummary")
-  });
-
-  const notificationList = () =>
-    Array.isArray(runtime.config?.notifications) ? runtime.config.notifications : [];
-
-  const notificationItemHTML = (entry) => `
-    <button class="notif__item ${entry.read ? "" : "is-unread"}" type="button" data-action="notif-open" data-id="${escapeHTML(entry.id)}">
-      <span class="notif__art">${coverHTML(entry)}</span>
-      <span class="notif__copy">
-        <strong>${escapeHTML(entry.title || "Canción completada")}</strong>
-        <small>${escapeHTML(entry.artist || "Artista desconocido")}</small>
-        <span class="notif__meta">${icon("check")} ${escapeHTML(timeAgo(entry.at) || "recién")} · desde tu carpeta</span>
-      </span>
-      ${entry.read ? "" : `<span class="notif__dot" aria-label="Sin leer"></span>`}
-    </button>`;
-
-  const renderNotifications = () => {
-    const els = notificationElements();
-    if (!els.root) return;
-
-    const available = runtime.supported && Boolean(runtime.config?.folder);
-    els.root.hidden = !available;
-    if (!available) {
-      if (els.panel) els.panel.hidden = true;
-      runtime.notificationsOpen = false;
-      return;
-    }
-
-    const list = notificationList();
-    const unread = list.filter((item) => !item.read).length;
-
-    if (els.badge) {
-      els.badge.hidden = unread === 0;
-      els.badge.textContent = unread > 99 ? "99+" : String(unread);
-    }
-    if (els.button) {
-      els.button.classList.toggle("has-unread", unread > 0);
-      els.button.setAttribute(
-        "aria-label",
-        unread ? `Notificaciones, ${unread} sin leer` : "Notificaciones"
-      );
-    }
-    if (els.summary) {
-      els.summary.textContent = list.length
-        ? unread
-          ? `${plural(unread, "nueva", "nuevas")} sin leer · ${plural(list.length, "aviso", "avisos")}`
-          : `Todo leído · ${plural(list.length, "aviso", "avisos")}`
-        : "Avisos de la carpeta vigilada";
-    }
-    if (els.list) {
-      els.list.innerHTML = list.length
-        ? list.map(notificationItemHTML).join("")
-        : `<div class="notif__empty">
-            <span class="notif__empty-icon">${icon("bell")}</span>
-            <strong>Todavía no hay avisos</strong>
-            <p>Cuando la carpeta vigilada complete una canción nueva, vas a verla acá sin interrumpir lo que estés escuchando.</p>
-          </div>`;
-    }
-
-    const markRead = els.panel?.querySelector('[data-action="notifications-clear"]');
-    if (markRead) markRead.hidden = unread === 0;
-  };
-
-  const openNotifications = () => {
-    const els = notificationElements();
-    if (!els.root || els.root.hidden || !els.panel) return;
-    renderNotifications();
-    els.panel.hidden = false;
-    els.root.classList.add("is-open");
-    els.button?.setAttribute("aria-expanded", "true");
-    runtime.notificationsOpen = true;
-    els.list?.scrollTo?.({ top: 0 });
-  };
-
-  const closeNotifications = () => {
-    const els = notificationElements();
-    if (!els.panel) return;
-    els.panel.hidden = true;
-    els.root?.classList.remove("is-open");
-    els.button?.setAttribute("aria-expanded", "false");
-    runtime.notificationsOpen = false;
-  };
-
-  const toggleNotifications = () => {
-    if (runtime.notificationsOpen) closeNotifications();
-    else openNotifications();
-  };
-
-  const markAllNotificationsRead = () => {
-    if (!runtime.config) return;
-    let changed = false;
-    notificationList().forEach((item) => {
-      if (!item.read) {
-        item.read = true;
-        changed = true;
-      }
-    });
-    if (!changed) return;
-    saveConfig();
-    renderNotifications();
-  };
-
-  const markNotificationRead = (id) => {
-    let changed = false;
-    notificationList().forEach((item) => {
-      if (item.id === id && !item.read) {
-        item.read = true;
-        changed = true;
-      }
-    });
-    if (!changed) return;
-    saveConfig();
-    renderNotifications();
-  };
-
-  const addUploadNotifications = (entries) => {
-    if (!runtime.config || !entries.length) return;
-    const at = Date.now();
-    const additions = entries.map((entry, index) => ({
-      id: `wn-${at}-${index}-${Math.random().toString(36).slice(2, 7)}`,
-      at: Number(entry.at) || at,
-      read: false,
-      trackId: Number(entry.trackId) || 0,
-      title: String(entry.title || "Canción completada").slice(0, 180),
-      artist: String(entry.artist || "").slice(0, 180),
-      album: String(entry.album || "").slice(0, 180),
-      coverUrl: String(entry.coverUrl || ""),
-      fileName: String(entry.fileName || "").slice(0, 220)
-    }));
-    runtime.config.notifications = [...additions, ...notificationList()].slice(
-      0,
-      MAX_NOTIFICATIONS
-    );
-    saveConfig();
-    renderNotifications();
-  };
-
-  const openNotification = (id) => {
-    const entry = notificationList().find((item) => item.id === id);
-    if (!entry) return;
-
-    markNotificationRead(id);
-    closeNotifications();
-
-    const trackId = Number(entry.trackId) || 0;
-    const track = trackId ? state.trackById?.get(trackId) : null;
-    const title = track?.title || entry.title || "Canción completada";
-    const artist = track?.artist || entry.artist || "Artista desconocido";
-    const album = track?.album || entry.album || "";
-
-    openModal({
-      title: "Canción completada",
-      eyebrow: "Carpeta vigilada",
-      body: `
-        <div class="notif-detail">
-          <span class="notif-detail__art">${coverHTML(track || entry)}</span>
-          <div class="notif-detail__copy">
-            <strong>${escapeHTML(title)}</strong>
-            <span>${escapeHTML(artist)}</span>
-            ${album ? `<small>${escapeHTML(album)}</small>` : ""}
-            <p>${icon("check")} WaverNote encontró este archivo en tu carpeta y lo agregó a tu biblioteca ${escapeHTML(timeAgo(entry.at) || "recién")}.</p>
-            ${entry.fileName ? `<code>${escapeHTML(entry.fileName)}</code>` : ""}
-          </div>
-        </div>
-        <div class="modal__actions">
-          ${track ? `<button class="btn btn--primary" data-action="notif-play" data-id="${track.id}">${icon("play")} Reproducir</button>` : ""}
-          ${track ? `<button class="btn btn--ghost" data-action="notif-view" data-id="${track.id}">${icon("library")} Ver en biblioteca</button>` : ""}
-          <button class="btn btn--ghost" data-action="close-modal">Cerrar</button>
-        </div>`
-    });
-  };
 
   /* ------------------------------------------------------------
      Reporte del escaneo
@@ -2072,7 +1880,6 @@
     };
     if (report) runtime.config.lastReport = report;
     saveConfig();
-    renderNotifications();
     queueCardRefresh();
   };
 
@@ -2278,7 +2085,7 @@
         report
       );
 
-      if (uploadedTracks.length) addUploadNotifications(uploadedTracks);
+      if (uploadedTracks.length) window.WaverNoteNotifications?.addUploads(uploadedTracks);
       if (report && manual) openReport(report);
 
       if (runtime.started && config.enabled && !config.permissionLost && !config.folderMissing) {
@@ -2345,7 +2152,6 @@
       if (!config.addedAt) config.addedAt = Date.now();
       runtime.config = config;
       saveConfig();
-      renderNotifications();
       queueCardRefresh();
       toast(`Carpeta vigilada: ${shortLabel(picked.label || picked.value)}.`);
       runScan({ manual: true });
@@ -2400,8 +2206,6 @@
     } catch (err) {
       /* noop */
     }
-    closeNotifications();
-    renderNotifications();
     closeModal(true);
     queueCardRefresh();
     toast("WaverNote dejó de vigilar la carpeta.");
@@ -2463,7 +2267,6 @@
     if (!userId) return;
 
     if (runtime.started && runtime.userId === userId) {
-      renderNotifications();
       requestScan();
       return;
     }
@@ -2478,7 +2281,6 @@
     if (runtime.timer) window.clearInterval(runtime.timer);
     runtime.timer = window.setInterval(() => requestScan(), SCAN_INTERVAL_MS);
 
-    renderNotifications();
     queueCardRefresh();
     if (
       runtime.config.folder &&
@@ -2515,9 +2317,6 @@
     }
     runtime.uploads.forEach((waiter) => waiter.reject(new Error("Sesión cerrada.")));
     runtime.uploads.clear();
-
-    closeNotifications();
-    renderNotifications();
   };
 
   const onVisible = () => {
@@ -2533,38 +2332,23 @@
     window.addEventListener("focus", onVisible);
   }
 
-  document.addEventListener("click", (event) => {
-    if (!runtime.notificationsOpen) return;
-    const root = document.getElementById("notifRoot");
-    if (root?.contains(event.target)) return;
-    closeNotifications();
-  });
-
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && runtime.notificationsOpen) closeNotifications();
-  });
-
   window.WaverNoteWatched = {
     addAllToPending,
     addToPending: addToPendingByIndex,
     cardHTML,
-    closeNotifications,
     forget,
-    markNotificationsRead: markAllNotificationsRead,
     onNativeFolderPicked,
     onNativeScan,
     onNativeUpload: settleUpload,
     onSharedFiles: () => importSharedFiles(),
     openForget,
     openHelp,
-    openNotification,
     openReport,
     pickFolder,
     requestScan,
     scanNow,
     start,
     stop,
-    toggleEnabled,
-    toggleNotifications
+    toggleEnabled
   };
 })();

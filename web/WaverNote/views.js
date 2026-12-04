@@ -1340,6 +1340,16 @@ const catalogCard = (group) => `
     </div>
   </article>`;
 
+const viewRecap = () => {
+  if (window.WNRecap?.view) return window.WNRecap.view();
+  return emptyState(
+    "Tu Recap",
+    "Los capítulos del año se arman con lo que escuchás.",
+    null,
+    "clock"
+  );
+};
+
 const viewCatalog = () => {
   const kind = state.catalogTab === "genre" ? "genre" : "artist";
   const groups = catalogGroups(kind);
@@ -1754,6 +1764,9 @@ const renderView = ({ resetScroll = true } = {}) => {
       break;
     case "trends":
       content = viewTrends();
+break;
+case "recap":
+content = viewRecap();
       break;
     case "catalog":
       content = viewCatalog();
@@ -1814,7 +1827,9 @@ const updateNavUI = () => {
         ? "recommendations"
         : route.view === "trends"
           ? "trends"
-          : route.view === "catalog"
+          : route.view === "recap"
+            ? "recap"
+            : route.view === "catalog"
             ? "catalog"
             : route.view === "library"
               ? "library"
@@ -1833,7 +1848,7 @@ const updateNavUI = () => {
     if (!nav) return;
     const moreActive =
       nav === "more" &&
-      (active === "catalog" || active === "recommendations" || active === "settings");
+      (active === "catalog" || active === "recommendations" || active === "recap" || active === "settings");
     item.classList.toggle("is-active", nav === active || moreActive);
   });
 

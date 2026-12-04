@@ -5,7 +5,7 @@
    conexión, el usuario recibe la última versión.
    ============================================================ */
 
-const WA_SW_VERSION = "1.3.2";
+const WA_SW_VERSION = "1.4.0";
 const WA_SW_SHELL = `wavernote-shell-${WA_SW_VERSION}`;
 const WA_SW_IMAGES = "wavernote-images-v1";
 
@@ -36,6 +36,10 @@ const WA_SW_FILES = [
   "recommend.js",
   "catalog.js",
   "trends.js",
+  "recap-core.js",
+  "recap.js",
+  "notifications-core.js",
+  "notifications.js",
   "views.js",
   "import.js",
   "player.js",

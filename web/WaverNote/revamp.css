@@ -4645,6 +4645,44 @@ mark {
   background: rgba(var(--accent-rgb), 0.08);
 }
 
+.notif__item--year {
+  background:
+    linear-gradient(100deg, rgba(255, 207, 130, 0.13), rgba(255, 207, 130, 0.035) 58%, transparent),
+    rgba(var(--shade-c-rgb), 0.42);
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+
+.notif__item--year:hover {
+  background:
+    linear-gradient(100deg, rgba(255, 207, 130, 0.19), rgba(255, 207, 130, 0.05) 58%, transparent),
+    rgba(var(--shade-c-rgb), 0.5);
+}
+
+.notif__item--year.is-unread {
+  background:
+    linear-gradient(100deg, rgba(255, 207, 130, 0.22), rgba(255, 207, 130, 0.06) 58%, transparent),
+    rgba(var(--shade-c-rgb), 0.46);
+}
+
+.notif__item--year.is-unread:hover {
+  background:
+    linear-gradient(100deg, rgba(255, 207, 130, 0.28), rgba(255, 207, 130, 0.08) 58%, transparent),
+    rgba(var(--shade-c-rgb), 0.52);
+}
+
+.notif__item--year .notif__copy strong {
+  color: var(--amber);
+}
+
+.notif__item--year .notif__dot {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px rgba(255, 207, 130, 0.16);
+}
+
+.notif__item--year .notif__meta .icon {
+  color: var(--amber);
+}
+
 .notif__copy strong {
   font-size: 11.5px;
 }
@@ -4677,6 +4715,67 @@ mark {
 .notif-detail code {
   border-radius: 14px;
   background: rgba(var(--accent-rim-rgb), 0.06);
+}
+
+/* Toasts de recaps: anuncio suave, sin abrir nada */
+
+.toast--recap {
+  align-items: center;
+  max-width: min(92vw, 440px);
+  padding: 11px 16px;
+  border-radius: 16px;
+}
+
+.toast--recap .toast__icon {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border-radius: 9px;
+  background: rgba(var(--accent-rgb), 0.12);
+  color: var(--coral-strong);
+}
+
+.toast--recap .toast__icon .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.toast__copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.toast__copy strong {
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.toast__copy span {
+  color: var(--faint);
+  font-size: 9.5px;
+}
+
+.toast--recap-year {
+  border-color: rgba(255, 207, 130, 0.44);
+  background: linear-gradient(160deg, rgba(42, 31, 14, 0.98), rgba(14, 11, 7, 0.98));
+  box-shadow:
+    0 20px 48px -12px rgba(0, 0, 0, 0.7),
+    0 0 30px -18px rgba(255, 207, 130, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.toast--recap-year .toast__icon {
+  background: rgba(255, 207, 130, 0.16);
+  color: var(--amber);
+}
+
+.toast--recap-year .toast__copy strong {
+  color: var(--amber);
 }
 
 /* ------------------------------------------------------------
@@ -9542,4 +9641,29 @@ body.is-selecting .track-row .row-more {
 .nextup[data-phase="ready"] .np__next-tools {
   opacity: 1;
   pointer-events: auto;
+}
+
+
+
+/* Notificaciones en pantallas chicas */
+
+@media (max-width: 767px) {
+  .notif__main {
+    padding: 9px 38px 9px 11px;
+  }
+
+  .notif__delete {
+    right: 6px;
+    opacity: 0.55;
+  }
+
+  .toast--recap {
+    width: calc(100% - 28px);
+    max-width: none;
+    border-radius: 14px;
+  }
+
+  .toast--recap .toast__copy strong {
+    font-size: 11px;
+  }
 }

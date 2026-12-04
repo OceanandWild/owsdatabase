@@ -31,7 +31,7 @@ const CATALOG_KINDS = {
    detector de artistas y las tendencias no pierden colaboradores.
    ------------------------------------------------------------ */
 
-const ARTIST_SEPARATOR = /\s*(?:,|&|\bfeat\b\.?|\bft\b\.?|\bfeaturing\b)\s*/gi;
+const ARTIST_SEPARATOR = /\s*(?:,|&|\/|\\|;|\+|\||×|\bfeat\b\.?|\bft\b\.?|\bfeaturing\b|\bvs\b\.?)\s*/gi;
 
 const cleanArtistName = (value) =>
   String(value || "")
@@ -75,20 +75,27 @@ const catalogGroups = (kind) => {
         : [String(track?.[config.field] || "").trim()];
     const names = values.length ? values : [config.empty];
 
-    names.forEach((name) => {
-      if (!groups.has(name)) groups.set(name, []);
-      groups.get(name).push(track);
+    names.forEach((name, index) => {
+      if (!groups.has(name)) groups.set(name, { tracks: [], primaryTracks: [] });
+      const bucket = groups.get(name);
+      bucket.tracks.push(track);
+      // El primer crédito es el artista principal; el resto son
+      // colaboradores. Solo el principal "posee" la portada de la canción.
+      if (kind === "artist" && index === 0) bucket.primaryTracks.push(track);
     });
   });
 
   return Array.from(groups.entries())
-    .map(([name, tracks]) => {
-      const sorted = tracks.slice().sort((a, b) => Number(a.id) - Number(b.id));
+    .map(([name, bucket]) => {
+      const sorted = bucket.tracks.slice().sort((a, b) => Number(a.id) - Number(b.id));
+      const primary = bucket.primaryTracks.slice().sort((a, b) => Number(a.id) - Number(b.id));
       return {
         kind,
         name,
         key: normalize(name),
         tracks: sorted,
+        primaryTracks: kind === "artist" ? primary : sorted,
+        primaryCount: kind === "artist" ? primary.length : sorted.length,
         count: sorted.length,
         duration: sorted.reduce((total, track) => total + (Number(track.duration) || 0), 0),
         coverUrl: sorted.find((track) => track.coverUrl)?.coverUrl || null
@@ -228,11 +235,11 @@ const catalogArt = (group, { ignoreCustom = false } = {}) => {
     return `<img class="cover cover--photo catalog-art" src="${escapeHTML(custom)}" alt="" loading="lazy" />`;
   }
 
-  const tiles = group.tracks.slice(0, 4);
+  // Solo las canciones donde el artista es el crédito principal aportan su
+  // portada. Un colaborador no queda representado por la carátula de otro.
+  const tiles = (group.primaryTracks || group.tracks).slice(0, 4);
   if (!tiles.length) {
-    return `<div class="cover catalog-art" style="--c1:#0f6b78;--c2:#06121f;--c3:#6be8d2" aria-hidden="true">
-      <span class="cover__wash"></span>
-    </div>`;
+    return coverHTML({ title: group.name }, "catalog-art");
   }
 
   return `<span class="mosaic mosaic--${tiles.length}">
@@ -277,6 +284,9 @@ const openCatalogEditor = (kind, name) => {
   catalogPendingName = group.name;
 
   const hasCustom = Boolean(catalogImageFor(kind, group.name));
+  // Un artista que solo aparece como colaborador no necesita una imagen
+  // propia: su tarjeta se arma con arte generado.
+  const canPickImage = kind !== "artist" || group.primaryCount > 0 || hasCustom;
 
   openModal({
     title: kind === "artist" ? "Editar artista" : "Editar género",
@@ -294,14 +304,18 @@ const openCatalogEditor = (kind, name) => {
               ${plural(group.count, "canción", "canciones")} · ${formatTotal(group.duration)}.
               Si ya existe ${kind === "artist" ? "otro artista" : "otro género"} con ese nombre, se fusionan.
             </p>
-            <div class="catalog-edit__actions">
+            ${
+              canPickImage
+                ? `<div class="catalog-edit__actions">
               <label class="btn btn--soft btn--small catalog-edit__pick">
                 <input type="file" id="catalogImageInput" accept="image/*" class="catalog-edit__input" />
                 ${icon("upload")} <span>Elegir imagen</span>
               </label>
               ${hasCustom ? `<button type="button" class="btn btn--ghost btn--small" data-action="catalog-image-clear">Quitar la imagen</button>` : ""}
             </div>
-            <p class="catalog-edit__note">La imagen se guarda en este navegador y se usa también en Tendencias.</p>
+            <p class="catalog-edit__note">La imagen se guarda en este navegador y se usa también en Tendencias.</p>`
+                : ""
+            }
           </div>
         </div>
         <div class="modal__actions">

@@ -1652,7 +1652,8 @@ const playCurrent = ({ crossfade = 0 } = {}) => {
     else applyPlaybackVolume();
   }
   state.currentTrackId = track.id;
-  pendingPlayId = track.id;
+  window.WNRecap?.begin(track);
+pendingPlayId = track.id;
   state.duration = Number(track.duration) || 0;
   state.currentTime = 0;
   state.isPlaying = true;
@@ -1874,6 +1875,7 @@ const handleTrackEnd = () => {
   if (state.crossfading) return;
   if (state.ending) return;
   state.ending = true;
+window.WNRecap?.finish("end");
 
   if (state.sleepTimer === "end") {
     finishSleepAtTrackEnd();

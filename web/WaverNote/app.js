@@ -204,6 +204,7 @@ const settleBoot = async () => {
 const showAuth = (mode = "login") => {
   hideBoot();
   window.WaverNoteWatched?.stop();
+  window.WaverNoteNotifications?.stop();
   setAuthMode(mode);
   authGate.hidden = false;
   authGate.removeAttribute("aria-hidden");
@@ -279,6 +280,8 @@ const enterApp = async (user) => {
 
   await settleBoot();
   state.ready = true;
+  window.WNRecap?.attachUser(state.user);
+  window.WaverNoteNotifications?.start(state.user);
   hideAuth();
   window.WaverNoteWatched?.start();
   renderUserUI();
@@ -303,6 +306,7 @@ const enterApp = async (user) => {
   // La app ya está lista: el loader termina de irse antes de abrir avisos que
   // tapan la pantalla.
   await hideBoot();
+  window.WaverNoteNotifications?.checkRecaps({ toast: true });
   void syncAfterBoot();
   // Si hay una actualización pendiente, su changelog se muestra solo una vez
   // por arranque: al entrar puede ser el momento de verlo.
@@ -402,6 +406,8 @@ const syncAfterBoot = async () => {
     /* la copia local ya está aplicada */
   }
 
+  window.WaverNoteNotifications?.checkRecaps({ toast: true });
+
   const stillAtStart =
     initialRoute === "home" &&
     state.route.view === "home" &&
@@ -485,6 +491,7 @@ const bootAuth = async () => {
 };
 
 const doLogout = () => {
+window.WNRecap?.detachUser();
   engine.stop();
   flushCloudNow();
   resetCloudSync();
@@ -4097,7 +4104,15 @@ const openMoreMenu = () => {
           </span>
           ${icon("chevron-right")}
         </button>
-        <button class="more-menu__item" type="button" data-action="nav-recommendations">
+        <button class="more-menu__item" type="button" data-action="nav-recap">
+<span class="more-menu__icon">${icon("clock")}</span>
+<span class="more-menu__copy">
+<strong>Recap</strong>
+<small>El año y cada mes, en capítulos</small>
+</span>
+${icon("chevron-right")}
+</button>
+<button class="more-menu__item" type="button" data-action="nav-recommendations">
           <span class="more-menu__icon">${icon("sparkles")}</span>
           <span class="more-menu__copy">
             <strong>Recomendaciones</strong>
@@ -4669,6 +4684,11 @@ const handleAction = async (actionEl) => {
       closePanel();
       navigate({ view: "trends" });
       break;
+    case "nav-recap":
+      closeModal(true);
+      closePanel();
+      navigate({ view: "recap" });
+      break;
     case "nav-catalog":
       closeModal(true);
       closePanel();
@@ -5210,16 +5230,19 @@ const handleAction = async (actionEl) => {
       await window.WaverNoteWatched?.addAllToPending();
       break;
     case "toggle-notifications":
-      window.WaverNoteWatched?.toggleNotifications();
+      window.WaverNoteNotifications?.toggle();
       break;
     case "notifications-close":
-      window.WaverNoteWatched?.closeNotifications();
+      window.WaverNoteNotifications?.close();
       break;
     case "notifications-clear":
-      window.WaverNoteWatched?.markNotificationsRead();
+      window.WaverNoteNotifications?.markAllRead();
       break;
     case "notif-open":
-      window.WaverNoteWatched?.openNotification(String(actionEl.dataset.id || ""));
+      window.WaverNoteNotifications?.openItem(String(actionEl.dataset.id || ""));
+      break;
+    case "notif-delete":
+      window.WaverNoteNotifications?.remove(String(actionEl.dataset.id || ""));
       break;
     case "notif-play": {
       const trackId = Number(actionEl.dataset.id);
@@ -6158,7 +6181,8 @@ const init = () => {
   watchConnection();
   watchTrendWeek();
   window.WaverNoteUpdater?.init();
-  bootAuth();
+  window.WNRecap?.init();
+bootAuth();
 };
 
 init();

@@ -1,11 +1,11 @@
 {
-  "version": "1.3.2",
-  "notes": "Reproducción estable en Android: la música ya no se pausa sola al arrancar ni pide tocar play varias veces. El estado se mantiene sincronizado cuando el sistema pausa o reanuda el audio.",
-  "pub_date": "2026-11-29T00:20:17Z",
+  "version": "1.4.0",
+  "notes": "Recap: repaso mensual y anual de tu escucha, con capítulos y diapositivas a pantalla completa. El centro de notificaciones reúne los recaps disponibles y las canciones que completa la carpeta vigilada. Incluye ajustes de interfaz en la biblioteca y el reproductor.",
+  "pub_date": "2026-12-04T20:35:18Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.3.2/WaverNote_1.3.2_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaXFwSjJSVzVBQW96Z28rYUhoWFhaeTlESjl5dGVHK1RoUkdQQW1DUHNhV2ZaUWxOc2xoQkNpQmpZL09nQkNBVjdJaVRpU1hyWUI2YWZOa1NaQzZCODZQaVMvTEVxMWdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTExMzE5CWZpbGU6V2F2ZXJOb3RlXzEuMy4yX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjMuMgpPakYyYm1KZWdGd0hLTnk3ZmJsV24wYlMrYzJIL0tUdEdhTmJOS0dZdVFLRUdscE5WWkFmUnlDNjJqVGVpR1VXZXVxaVRKSncxUzZVMTNyeEllbXBEUT09Cg=="
+      "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.0/WaverNote_1.4.0_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaXFwSjJSVzVBQWdKQmppYjlOYVdHZmsxanh6VmVocmNwZ0xRYVhoeUh1MjV3ZC9TZjY0WXFlSXl6dngvaUNhTGZHU295RnV2TFBXME1oZkhWYU5wSmpwN01lZ2NxSXc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NDE1OTI2CWZpbGU6V2F2ZXJOb3RlXzEuNC4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjQuMApWUnE4d2RjdjREZUo5dWoxM0ZqdFF5cFdtUVFtM3NTaFprTEpTY3I2RkJ3WHlscjVpTUpvUWJBSVZMZnkzaCtndnU2SDhrci9pN2k2K0thMTF2VFJEQT09Cg=="
     }
   }
 }

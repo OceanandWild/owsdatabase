@@ -1,11 +1,11 @@
 {
   "project_slug": "wavernote",
   "package_id": "com.oceanwildstudios.wavernote",
-  "version_name": "1.3.2",
-  "version_code": 1003002,
-  "apk_url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.3.2/WaverNote_1.3.2_universal.apk",
-  "sha256": "488fb1283f42d49469dc5f1d0f3f1896c40f033fb826be7a54825c1fdf954c33",
-  "size_bytes": 63614938,
-  "release_notes": "Reproducción estable en Android: la música ya no se pausa sola al arrancar ni pide tocar play varias veces. El estado se mantiene sincronizado cuando el sistema pausa o reanuda el audio.",
-  "published_at": "2026-11-29T00:20:17Z"
+  "version_name": "1.4.0",
+  "version_code": 1004000,
+  "apk_url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.0/WaverNote_1.4.0_universal.apk",
+  "sha256": "7528123ee891f04e6bb5fa0c498fe32dd0c7cf864ac5cf1d3347ffbfac47c6da",
+  "size_bytes": 63832794,
+  "release_notes": "Recap: repaso mensual y anual de tu escucha, con capítulos y diapositivas a pantalla completa. El centro de notificaciones reúne los recaps disponibles y las canciones que completa la carpeta vigilada. Incluye ajustes de interfaz en la biblioteca y el reproductor.",
+  "published_at": "2026-12-04T20:35:18Z"
 }

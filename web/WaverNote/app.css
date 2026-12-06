@@ -3348,6 +3348,133 @@ body.modal-open {
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.14);
 }
 
+/* Un relevo en tendencias: la canción que llega, a quién reemplazó y por qué */
+.notif__item--trend {
+  box-shadow: inset 2px 0 0 var(--mint);
+}
+
+.notif__item--trend .notif__meta .icon {
+  color: var(--mint);
+}
+
+.notif__reason {
+  display: -webkit-box;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 9px;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.notif-trend {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.notif-trend__swap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.notif-trend__side {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.notif-trend__label {
+  color: var(--faint);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.notif-trend__art {
+  display: block;
+  width: 76px;
+  height: 76px;
+  margin: 3px 0 4px;
+  overflow: hidden;
+  border-radius: 14px;
+  box-shadow: var(--shadow-card);
+}
+
+.notif-trend__art .cover {
+  height: 100%;
+  border-radius: inherit;
+}
+
+.notif-trend__side strong,
+.notif-trend__side small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notif-trend__side strong {
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.notif-trend__side small {
+  color: var(--faint);
+  font-size: 9.5px;
+}
+
+.notif-trend__side.is-new strong {
+  color: var(--mint);
+}
+
+.notif-trend__arrow {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(var(--accent-rgb), 0.1);
+  color: var(--mint);
+}
+
+.notif-trend__arrow .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.notif-trend__sector {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--mint);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.notif-trend__sector .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.notif-trend__why {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 11.5px;
+  line-height: 1.55;
+  text-align: center;
+}
+
 
 .notif__empty {
   display: flex;

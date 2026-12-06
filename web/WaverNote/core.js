@@ -906,6 +906,9 @@ const recordPlay = (id) => {
   const key = playsStorageKey();
   if (key) writeJSON(key, state.plays);
   if (typeof queuePlaySync === "function") queuePlaySync(trackId);
+  // Las tendencias de la semana se mueven con cada reproducción: el aviso de
+  // relevo se calcula apenas queda registrado el play.
+  window.WaverNoteNotifications?.checkTrends?.();
 };
 
 const playStatsOf = (trackOrId) => {

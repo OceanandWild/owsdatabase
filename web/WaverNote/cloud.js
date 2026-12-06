@@ -437,6 +437,9 @@ const loadCloudData = async () => {
     state.plays = merged;
     writeJSON(playsStorageKey(), merged);
     waCloud.playsReady = true;
+    // Lo que llegó de otros dispositivos también puede cambiar el primer
+    // puesto de un sector de tendencias.
+    window.WaverNoteNotifications?.checkTrends?.();
   }
 
   const remoteSettings =

@@ -5259,6 +5259,10 @@ const handleAction = async (actionEl) => {
       navigate({ view: "library" });
       break;
     }
+    case "notif-trends":
+      closeModal(true);
+      navigate({ view: "trends" });
+      break;
     case "pending-upload":
       openUploadForPending(id);
       break;

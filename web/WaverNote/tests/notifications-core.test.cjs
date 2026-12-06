@@ -202,6 +202,130 @@ test("limita los meses nuevos para no llenar la pantalla", () => {
   assert.ok(plan.known.includes("2026-7"));
 });
 
+const trendItem = (id, label, trackId, title, count, reason = "5 reproducciones esta semana.") => ({
+  id,
+  label,
+  reason,
+  track: { id: trackId, title, artist: "Artista " + trackId, coverUrl: "" },
+  count,
+  at: 0
+});
+
+test("tendencias: la primera lectura guarda el retrato y no avisa", () => {
+  const state = core.emptyState();
+  const plan = core.planTrends({
+    state,
+    week: "2026-12-01",
+    now: 1000,
+    items: [trendItem("top", "La más escuchada", 1, "Canción A", 5)]
+  });
+
+  assert.equal(plan.entries.length, 0);
+  assert.equal(plan.trends.week, "2026-12-01");
+  assert.equal(plan.trends.sectors.top.trackId, 1);
+  assert.equal(plan.trends.sectors.top.count, 5);
+});
+
+test("tendencias: avisa cuando una canción supera a la anterior en su sector", () => {
+  const state = core.emptyState();
+  state.trends = {
+    week: "2026-12-01",
+    sectors: {
+      top: { trackId: 1, title: "Canción A", artist: "Artista 1", count: 5, notifiedAt: 0 }
+    }
+  };
+
+  const plan = core.planTrends({
+    state,
+    week: "2026-12-01",
+    now: 10 * 60 * 1000,
+    items: [trendItem("top", "La más escuchada", 2, "Canción B", 6)]
+  });
+
+  assert.equal(plan.entries.length, 1);
+  const entry = plan.entries[0];
+  assert.equal(entry.kind, "trend");
+  assert.equal(entry.sector, "top");
+  assert.equal(entry.sectorLabel, "La más escuchada");
+  assert.equal(entry.previousTrackId, 1);
+  assert.equal(entry.previousTitle, "Canción A");
+  assert.equal(entry.trackId, 2);
+  assert.equal(entry.title, "Canción B");
+  assert.equal(entry.count, 6);
+  assert.equal(entry.previousCount, 5);
+  assert.equal(entry.reason, "5 reproducciones esta semana.");
+  assert.equal(plan.trends.sectors.top.notifiedAt, 10 * 60 * 1000);
+});
+
+test("tendencias: no avisa si la líder sigue igual o no alcanzó las reproducciones", () => {
+  const state = core.emptyState();
+  state.trends = {
+    week: "2026-12-01",
+    sectors: {
+      top: { trackId: 1, title: "Canción A", count: 7, notifiedAt: 0 }
+    }
+  };
+
+  const same = core.planTrends({
+    state,
+    week: "2026-12-01",
+    now: 1000,
+    items: [trendItem("top", "La más escuchada", 1, "Canción A", 8)]
+  });
+  assert.equal(same.entries.length, 0);
+
+  const tie = core.planTrends({
+    state,
+    week: "2026-12-01",
+    now: 1000,
+    items: [trendItem("top", "La más escuchada", 2, "Canción B", 7)]
+  });
+  assert.equal(tie.entries.length, 0);
+});
+
+test("tendencias: una semana nueva arranca con retrato limpio", () => {
+  const state = core.emptyState();
+  state.trends = {
+    week: "2026-11-24",
+    sectors: { top: { trackId: 1, title: "Canción A", count: 3, notifiedAt: 0 } }
+  };
+
+  const plan = core.planTrends({
+    state,
+    week: "2026-12-01",
+    now: 1000,
+    items: [trendItem("top", "La más escuchada", 2, "Canción B", 9)]
+  });
+
+  assert.equal(plan.entries.length, 0);
+  assert.equal(plan.trends.week, "2026-12-01");
+  assert.equal(plan.trends.sectors.top.trackId, 2);
+});
+
+test("tendencias: el aviso se normaliza y se descarta si le faltan datos", () => {
+  const item = core.normalizeItem({
+    id: "trend-1",
+    kind: "trend",
+    sector: "top",
+    sectorLabel: "La más escuchada",
+    trackId: 2,
+    title: "Canción B",
+    previousTrackId: 1,
+    previousTitle: "Canción A",
+    count: 6,
+    previousCount: 5,
+    reason: "6 reproducciones esta semana."
+  });
+  assert.equal(item.kind, "trend");
+  assert.equal(item.previousTitle, "Canción A");
+  assert.equal(item.count, 6);
+
+  assert.equal(
+    core.normalizeItem({ id: "trend-2", kind: "trend", sector: "top", trackId: 2 }),
+    null
+  );
+});
+
 test("marca, elimina y conserva el estado", () => {
   const state = core.emptyState();
   core.addItems(state, [

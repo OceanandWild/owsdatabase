@@ -1964,9 +1964,17 @@
    ------------------------------------------------------------ */
 
 @media (max-width: 767px) {
+  /* En móvil el panel cuelga de la barra superior, no del viewport: en
+     Android el desenfoque de la barra se desactiva por rendimiento y un
+     position: fixed terminaba calculando el alto de la pantalla completa
+     (quedaba fuera de la vista). */
+  .notif {
+    position: static;
+  }
+
   .notif__panel {
-    position: fixed;
-    top: calc(env(safe-area-inset-top, 0px) + 62px);
+    position: absolute;
+    top: calc(100% + 8px);
     right: 10px;
     left: 10px;
     width: auto;
@@ -1990,6 +1998,16 @@
     width: 38px;
     height: 38px;
     border-radius: 10px;
+  }
+
+  .notif-trend__swap {
+    gap: 6px;
+  }
+
+  .notif-trend__art {
+    width: 58px;
+    height: 58px;
+    border-radius: 12px;
   }
 
   .notif-detail {

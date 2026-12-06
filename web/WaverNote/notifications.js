@@ -139,11 +139,13 @@
     const isYear = entry.kind === "recap-year";
     const isMonth = entry.kind === "recap-month";
     const isRecap = isYear || isMonth;
+    const isTrend = entry.kind === "trend";
     const classes = [
       "notif__item",
       entry.read ? "" : "is-unread",
       isRecap ? "notif__item--recap" : "",
-      isYear ? "notif__item--year" : ""
+      isYear ? "notif__item--year" : "",
+      isTrend ? "notif__item--trend" : ""
     ]
       .filter(Boolean)
       .join(" ");
@@ -154,20 +156,36 @@
         '">' +
         icon(isYear ? "crown" : "wave") +
         "</span>"
-      : '<span class="notif__art">' + coverHTML(entry) + "</span>";
+      : '<span class="notif__art">' +
+        coverHTML(
+          isTrend
+            ? { id: entry.trackId, title: entry.title, coverUrl: entry.coverUrl }
+            : entry
+        ) +
+        "</span>";
 
     const title = isRecap ? entry.title : entry.title || "Canción completada";
-    const subtitle = isRecap ? recapSubtitle(entry) : entry.artist || "Artista desconocido";
+    const subtitle = isRecap
+      ? recapSubtitle(entry)
+      : isTrend
+        ? "Superó a «" + (entry.previousTitle || "la anterior") + "»"
+        : entry.artist || "Artista desconocido";
     const meta = isRecap
       ? icon(isYear ? "sparkles" : "clock") +
         " " +
         (isYear ? "Recap anual" : "Recap mensual") +
         " · " +
         escapeHTML(timeAgo(entry.at) || "recién")
-      : icon("check") +
-        " " +
-        escapeHTML(timeAgo(entry.at) || "recién") +
-        " · desde tu carpeta";
+      : isTrend
+        ? icon("fire") +
+          " " +
+          escapeHTML(entry.sectorLabel || "Tendencias") +
+          " · " +
+          escapeHTML(timeAgo(entry.at) || "recién")
+        : icon("check") +
+          " " +
+          escapeHTML(timeAgo(entry.at) || "recién") +
+          " · desde tu carpeta";
 
     return (
       '<div class="' + classes + '">' +
@@ -179,6 +197,9 @@
       "<strong>" + escapeHTML(title) + "</strong>" +
       "<small>" + escapeHTML(subtitle) + "</small>" +
       '<span class="notif__meta">' + meta + "</span>" +
+      (isTrend && entry.reason
+        ? '<span class="notif__reason">' + escapeHTML(entry.reason) + "</span>"
+        : "") +
       "</span>" +
       (entry.read ? "" : '<span class="notif__dot" aria-label="Sin leer"></span>') +
       "</button>" +
@@ -231,7 +252,7 @@
         : '<div class="notif__empty">' +
           '<span class="notif__empty-icon">' + icon("bell") + "</span>" +
           "<strong>Todavía no hay avisos</strong>" +
-          "<p>Los recaps nuevos y las canciones que complete la carpeta vigilada aparecen acá.</p>" +
+          "<p>Los recaps nuevos, los relevos de Tendencias y las canciones que complete la carpeta vigilada aparecen acá.</p>" +
           "</div>";
     }
 
@@ -321,6 +342,93 @@
     });
   };
 
+  // El detalle muestra el relevo completo: quién estaba primero, quién lo
+  // superó, en qué sector y por qué. Reproduce la nueva líder sin salir.
+  const openTrendDetail = (entry) => {
+    const track = Number(entry.trackId)
+      ? state.trackById?.get(Number(entry.trackId)) || null
+      : null;
+    const previous = Number(entry.previousTrackId)
+      ? state.trackById?.get(Number(entry.previousTrackId)) || null
+      : null;
+
+    const currentArt = coverHTML(
+      track || { id: entry.trackId, title: entry.title, coverUrl: entry.coverUrl }
+    );
+    const previousArt = coverHTML(
+      previous || {
+        id: entry.previousTrackId,
+        title: entry.previousTitle,
+        coverUrl: entry.previousCoverUrl
+      }
+    );
+
+    const comparison = entry.previousCount
+      ? "«" +
+        (entry.previousTitle || "la anterior") +
+        "» lideraba con " +
+        plural(entry.previousCount, "reproducción", "reproducciones") +
+        "."
+      : "";
+
+    openModal({
+      title: "Nuevo primer puesto",
+      eyebrow: "Tendencias · " + (entry.sectorLabel || "la semana"),
+      body:
+        '<div class="notif-trend">' +
+        '<div class="notif-trend__swap">' +
+        '<div class="notif-trend__side">' +
+        '<span class="notif-trend__label">Antes</span>' +
+        '<span class="notif-trend__art">' +
+        previousArt +
+        "</span>" +
+        "<strong>" +
+        escapeHTML(entry.previousTitle || "Sin dato") +
+        "</strong>" +
+        (entry.previousArtist
+          ? "<small>" + escapeHTML(entry.previousArtist) + "</small>"
+          : "") +
+        "</div>" +
+        '<span class="notif-trend__arrow">' +
+        icon("arrow-right") +
+        "</span>" +
+        '<div class="notif-trend__side is-new">' +
+        '<span class="notif-trend__label">Ahora</span>' +
+        '<span class="notif-trend__art">' +
+        currentArt +
+        "</span>" +
+        "<strong>" +
+        escapeHTML(entry.title || "Sin dato") +
+        "</strong>" +
+        (entry.artist ? "<small>" + escapeHTML(entry.artist) + "</small>" : "") +
+        "</div>" +
+        "</div>" +
+        '<p class="notif-trend__sector">' +
+        icon("fire") +
+        " " +
+        escapeHTML(entry.sectorLabel || "Tendencias") +
+        "</p>" +
+        '<p class="notif-trend__why">' +
+        escapeHTML(entry.reason || "Sumó más reproducciones esta semana.") +
+        (comparison ? " " + escapeHTML(comparison) : "") +
+        "</p>" +
+        "</div>" +
+        '<div class="modal__actions">' +
+        (track
+          ? '<button class="btn btn--primary" data-action="notif-play" data-id="' +
+            track.id +
+            '">' +
+            icon("play") +
+            " Reproducir</button>"
+          : "") +
+        '<button class="btn btn--ghost" data-action="notif-trends">' +
+        icon("fire") +
+        " Ver tendencias</button>" +
+        '<button class="btn btn--ghost" data-action="close-modal">Cerrar</button>' +
+        "</div>"
+    });
+  };
+
   const openItem = (id) => {
     if (!runtime.state) return;
     const entry = runtime.state.items.find((item) => item.id === id);
@@ -335,6 +443,10 @@
     }
     if (entry.kind === "recap-year") {
       window.WNRecap?.openYear(entry.year);
+      return;
+    }
+    if (entry.kind === "trend") {
+      openTrendDetail(entry);
       return;
     }
     openUploadDetail(entry);
@@ -501,6 +613,41 @@
   };
 
   /* ------------------------------------------------------------
+     Tendencias: relevos en el primer puesto de cada sector
+     ------------------------------------------------------------ */
+
+  // Cada sector (la más escuchada, artista, álbum, género, noche, finde…)
+  // guarda quién lo lidera. Si una canción distinta toma el puesto con más
+  // reproducciones, se crea el aviso. La primera lectura de la semana solo
+  // guarda el retrato: sin líder anterior no se puede hablar de relevo.
+  const checkTrends = () => {
+    if (!runtime.started || !runtime.state) return [];
+    if (typeof trendItems !== "function" || typeof trendWeekKey !== "function") return [];
+
+    try {
+      const week = trendWeekKey();
+      if (!week) return [];
+
+      const plan = Core.planTrends({
+        state: runtime.state,
+        week,
+        items: trendItems(),
+        now: Date.now()
+      });
+
+      runtime.state.trends = plan.trends;
+      const additions = Core.addItems(runtime.state, plan.entries);
+      save();
+
+      if (additions.length) render();
+      return additions;
+    } catch (err) {
+      // Un aviso de tendencias no puede frenar la reproducción.
+      return [];
+    }
+  };
+
+  /* ------------------------------------------------------------
      Entrada y API pública
      ------------------------------------------------------------ */
 
@@ -522,6 +669,7 @@
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && runtime.started) {
         checkRecaps({ toast: true });
+        checkTrends();
       }
     });
   };
@@ -549,9 +697,13 @@
     save();
     render();
     ensureListeners();
+    checkTrends();
 
     if (runtime.checkTimer) window.clearInterval(runtime.checkTimer);
-    runtime.checkTimer = window.setInterval(() => checkRecaps({ toast: true }), CHECK_INTERVAL_MS);
+    runtime.checkTimer = window.setInterval(() => {
+      checkRecaps({ toast: true });
+      checkTrends();
+    }, CHECK_INTERVAL_MS);
   };
 
   const stop = () => {
@@ -575,6 +727,7 @@
     open,
     close,
     checkRecaps,
+    checkTrends,
     markAllRead,
     markRead,
     remove,

@@ -16,10 +16,13 @@
   const FIRST_RUN_MONTH_WINDOW_MS = 45 * DAY_MS;
   const FIRST_RUN_YEAR_WINDOW_MS = 120 * DAY_MS;
 
+  const TREND_NOTICE_COOLDOWN_MS = 20 * 60 * 1000;
+
   const emptyState = () => ({
     v: 1,
     items: [],
     recapKnown: [],
+    trends: null,
     bootstrapped: false
   });
 
@@ -29,13 +32,41 @@
     if (!id) return null;
 
     const kind =
-      raw.kind === "recap-month" || raw.kind === "recap-year" ? raw.kind : "upload";
+      raw.kind === "recap-month" || raw.kind === "recap-year" || raw.kind === "trend"
+        ? raw.kind
+        : "upload";
     const base = {
       id,
       kind,
       at: Number(raw.at) || Date.now(),
       read: Boolean(raw.read)
     };
+
+    // Un aviso de tendencias compara dos canciones dentro de un sector.
+    // Sin el sector o sin las dos canciones el aviso no se puede explicar.
+    if (kind === "trend") {
+      const sector = String(raw.sector || "").trim().slice(0, 40);
+      const trackId = Number(raw.trackId) || 0;
+      const previousTrackId = Number(raw.previousTrackId) || 0;
+      if (!sector || !trackId || !previousTrackId) return null;
+
+      return {
+        ...base,
+        sector,
+        sectorLabel: String(raw.sectorLabel || "Tendencias").slice(0, 80),
+        trackId,
+        previousTrackId,
+        title: String(raw.title || "").slice(0, 180),
+        artist: String(raw.artist || "").slice(0, 180),
+        coverUrl: String(raw.coverUrl || ""),
+        previousTitle: String(raw.previousTitle || "").slice(0, 180),
+        previousArtist: String(raw.previousArtist || "").slice(0, 180),
+        previousCoverUrl: String(raw.previousCoverUrl || ""),
+        count: Math.max(0, Number(raw.count) || 0),
+        previousCount: Math.max(0, Number(raw.previousCount) || 0),
+        reason: String(raw.reason || "").slice(0, 240)
+      };
+    }
 
     if (kind === "recap-month") {
       const year = Number(raw.year);
@@ -76,6 +107,34 @@
     };
   };
 
+  // Retrato del primer puesto de cada sector la última vez que se miró.
+  // Sirve para saber a quién reemplazó la canción que hoy lidera.
+  const normalizeTrendState = (raw) => {
+    if (!raw || typeof raw !== "object") return null;
+    const week = String(raw.week || "").trim();
+    if (!week) return null;
+
+    const sectors = {};
+    const source = raw.sectors && typeof raw.sectors === "object" ? raw.sectors : {};
+    Object.entries(source).forEach(([key, value]) => {
+      const sector = String(key || "").trim();
+      const trackId = Number(value?.trackId) || 0;
+      if (!sector || !trackId) return;
+      sectors[sector] = {
+        trackId,
+        title: String(value?.title || "").slice(0, 180),
+        artist: String(value?.artist || "").slice(0, 180),
+        coverUrl: String(value?.coverUrl || ""),
+        count: Math.max(0, Number(value?.count) || 0),
+        reason: String(value?.reason || "").slice(0, 240),
+        at: Number(value?.at) || 0,
+        notifiedAt: Number(value?.notifiedAt) || 0
+      };
+    });
+
+    return Object.keys(sectors).length ? { week, sectors } : null;
+  };
+
   const normalizeState = (raw) => {
     const base = emptyState();
     if (!raw || typeof raw !== "object") return base;
@@ -101,6 +160,7 @@
       v: 1,
       items: items.slice(0, MAX_ITEMS),
       recapKnown,
+      trends: normalizeTrendState(raw.trends),
       bootstrapped: raw.bootstrapped === true
     };
   };
@@ -253,6 +313,84 @@
     };
   };
 
+  // Compara el primer puesto de cada sector con el retrato anterior. Cuando
+  // una canción distinta toma el liderazgo con más reproducciones, arma el
+  // aviso con las dos canciones, el sector y el motivo. La primera lectura de
+  // la semana solo guarda la foto: todavía no hay nada que reemplazar.
+  const planTrends = (options = {}) => {
+    const week = String(options.week || "").trim();
+    const now = Number(options.now) || Date.now();
+    const items = Array.isArray(options.items) ? options.items : [];
+    const previous = options.state?.trends;
+    const sameWeek = Boolean(previous && previous.week && previous.week === week);
+    const sectors = {};
+    const entries = [];
+
+    items.forEach((item) => {
+      const track = item?.track;
+      const trackId = Number(track?.id) || 0;
+      const sector = String(item?.id || "").trim();
+      if (!week || !sector || !track || !trackId) return;
+
+      const before = sameWeek ? previous.sectors?.[sector] : null;
+      const current = {
+        trackId,
+        title: String(track.title || "").slice(0, 180),
+        artist: String(track.artist || "").slice(0, 180),
+        coverUrl: String(track.coverUrl || ""),
+        count: Math.max(1, Number(item.count) || 1),
+        reason: String(item.reason || "").slice(0, 240),
+        at: Number(item.at) || now,
+        notifiedAt: Number(before?.notifiedAt) || 0
+      };
+      sectors[sector] = current;
+
+      if (!before || before.trackId === trackId) return;
+      // Solo es un adelantamiento real si la nueva líder suma más
+      // reproducciones que las que tenía la anterior al momento del relevo.
+      if (current.count <= before.count) return;
+      const cooldown =
+        current.notifiedAt > 0 && now - current.notifiedAt < TREND_NOTICE_COOLDOWN_MS;
+      if (cooldown) return;
+
+      current.notifiedAt = now;
+      entries.push({
+        id:
+          "trend-" +
+          week +
+          "-" +
+          sector +
+          "-" +
+          before.trackId +
+          "-" +
+          trackId +
+          "-" +
+          now,
+        kind: "trend",
+        at: now,
+        read: false,
+        sector,
+        sectorLabel: String(item.label || "Tendencias").slice(0, 80),
+        trackId,
+        title: current.title,
+        artist: current.artist,
+        coverUrl: current.coverUrl,
+        previousTrackId: before.trackId,
+        previousTitle: before.title,
+        previousArtist: before.artist,
+        previousCoverUrl: before.coverUrl,
+        count: current.count,
+        previousCount: before.count,
+        reason: current.reason
+      });
+    });
+
+    return {
+      entries,
+      trends: week && Object.keys(sectors).length ? { week, sectors } : null
+    };
+  };
+
   root.WaverNoteNotificationsCore = {
     MAX_ITEMS,
     emptyState,
@@ -262,6 +400,7 @@
     markAllRead,
     markRead,
     removeItem,
-    planRecaps
+    planRecaps,
+    planTrends
   };
 })(typeof window !== "undefined" ? window : globalThis);

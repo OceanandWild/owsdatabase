@@ -1,11 +1,11 @@
 {
   "project_slug": "wavernote",
   "package_id": "com.oceanwildstudios.wavernote",
-  "version_name": "1.4.0",
-  "version_code": 1004000,
-  "apk_url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.0/WaverNote_1.4.0_universal.apk",
-  "sha256": "7528123ee891f04e6bb5fa0c498fe32dd0c7cf864ac5cf1d3347ffbfac47c6da",
-  "size_bytes": 63832794,
-  "release_notes": "Recap: repaso mensual y anual de tu escucha, con capítulos y diapositivas a pantalla completa. El centro de notificaciones reúne los recaps disponibles y las canciones que completa la carpeta vigilada. Incluye ajustes de interfaz en la biblioteca y el reproductor.",
-  "published_at": "2026-12-04T20:35:18Z"
+  "version_name": "1.4.1",
+  "version_code": 1004001,
+  "apk_url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.1/WaverNote_1.4.1_universal.apk",
+  "sha256": "7579a64b4e1ba5d73f08bacc0558388d61aa66de1dd4a246635dc5651e54d78c",
+  "size_bytes": 63835690,
+  "release_notes": "Notificaciones móviles: en Android la campana vuelve a abrir el panel. Tendencias: cuando una canción toma el primer puesto de un sector, llega un aviso con la canción que reemplazó, la nueva líder, el sector y el motivo. Windows: instalador NSIS x64 firmado. Android: APK universal firmado.",
+  "published_at": "2026-12-06T04:45:33Z"
 }

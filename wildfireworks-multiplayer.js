@@ -202,6 +202,8 @@ function handleMessage(ws, msg) {
       dayStart: Number.isFinite(daylight) ? ((daylight % 1) + 1) % 1 : 0.15,
       hostId: null,
       nextId: 0,
+      started: false,
+      startedAt: 0,
       lastActivity: Date.now(),
       players: new Map(),
       world: new Map()
@@ -235,6 +237,13 @@ function handleMessage(ws, msg) {
     leaveCurrentRoom(ws);
     const player = attach(ws, room, sanitizeName(msg.name));
     send(ws, joinedPayload(room, player));
+
+    // Quien entra a una sala que ya arranco cae directo en el predio, igual
+    // que el resto: el menu se cierra solo al recibir este mensaje.
+    if (room.started) {
+      send(ws, { t: 'start', hostId: room.hostId, count: room.players.size, cap: WF_MP_MAX_PLAYERS });
+    }
+
     broadcast(room, {
       t: 'player_join',
       player: { id: player.id, name: player.name, host: false },
@@ -307,6 +316,24 @@ function handleMessage(ws, msg) {
     if (!uid) return;
     room.world.delete(uid);
     broadcast(room, { t: 'fw_remove', uid, from: player.id }, player.id);
+    return;
+  }
+
+  if (type === 'start') {
+    // Solo el anfitrion reparte el inicio; el servidor es la unica fuente de
+    // verdad para que nadie entre antes que los demas.
+    if (player.id !== room.hostId) {
+      send(ws, { t: 'error', code: 'not_host', message: 'Solo el anfitrion puede iniciar la partida.' });
+      return;
+    }
+    room.started = true;
+    room.startedAt = Date.now();
+    broadcast(room, {
+      t: 'start',
+      hostId: room.hostId,
+      count: room.players.size,
+      cap: WF_MP_MAX_PLAYERS
+    });
     return;
   }
 

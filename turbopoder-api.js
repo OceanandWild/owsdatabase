@@ -45,6 +45,11 @@ const MAX_COLORS_PER_PRODUCT = 12;
 const MAX_ATTRIBUTES_PER_PRODUCT = 12;
 const MAX_DESCRIPTION_LENGTH = 5000;
 
+const MAX_REVIEW_PHOTOS = 4;
+const MAX_REVIEW_COMMENT = 1200;
+const REVIEW_RATE_LIMIT = 6;
+const REVIEW_RATE_WINDOW_MS = 60 * 60 * 1000;
+
 const PRODUCT_CONDITIONS = ['Nuevo', 'Como nuevo', 'Usado', 'Para repuestos'];
 
 // Catálogo heredado de Floret Shop. Se importa una sola vez, sólo si Floret
@@ -505,6 +510,7 @@ export function registerTurboPoder(app, deps) {
   const options = deps || {};
   const pool = options.pool;
   const upload = options.upload;
+  const reviewUpload = options.reviewUpload || upload;
   const bcrypt = options.bcrypt;
   const jwt = options.jwt;
   const getStudioSecret = options.getStudioSecret;
@@ -565,6 +571,96 @@ export function registerTurboPoder(app, deps) {
   function uploadedFiles(req, field) {
     const files = req.files && req.files[field];
     return Array.isArray(files) ? files : [];
+  }
+
+  // Fotos de una reseña: hasta cuatro imágenes, mismo almacenamiento de
+  // Cloudinary que los productos y un límite propio de multer.
+  function reviewMediaFields(req, res, next) {
+    // El límite se aplica antes de multer: si la IP ya se pasó, no subimos
+    // fotos a Cloudinary para después rechazar la reseña.
+    try {
+      checkReviewRate(req);
+    } catch (error) {
+      if (error && error.exposeStatus) {
+        if (!res.headersSent) res.status(error.exposeStatus).json({ error: error.message });
+        return;
+      }
+      throw error;
+    }
+    reviewUpload.array('photos', MAX_REVIEW_PHOTOS)(req, res, function (error) {
+      if (error) {
+        let message = 'Revisá las fotos de la reseña: ' + (error.message || 'archivo inválido');
+        if (error.code === 'LIMIT_FILE_SIZE') message = 'Cada foto puede pesar hasta 12 MB.';
+        if (error.code === 'LIMIT_UNEXPECTED_FILE' || error.code === 'LIMIT_FILE_COUNT') message = 'Podés subir hasta ' + MAX_REVIEW_PHOTOS + ' fotos por reseña.';
+        if (!res.headersSent) res.status(400).json({ error: message });
+        return;
+      }
+      next();
+    });
+  }
+
+  const reviewRate = new Map();
+
+  // Frena el spam de reseñas anónimas sin agregar cuentas: seis por hora y
+  // por IP. En Render, trust proxy ya resuelve req.ip detrás del balanceador.
+  function checkReviewRate(req) {
+    const key = String(req.ip || req.socket && req.socket.remoteAddress || 'anon');
+    const now = Date.now();
+    if (reviewRate.size > 5000) {
+      reviewRate.forEach(function (value, ip) {
+        if (now - value.start >= REVIEW_RATE_WINDOW_MS) reviewRate.delete(ip);
+      });
+    }
+    const entry = reviewRate.get(key);
+    if (!entry || now - entry.start >= REVIEW_RATE_WINDOW_MS) {
+      reviewRate.set(key, { start: now, count: 1 });
+      return;
+    }
+    if (entry.count >= REVIEW_RATE_LIMIT) {
+      throw fail(429, 'Recibimos varias reseñas tuyas en poco tiempo. Probá de nuevo más tarde.');
+    }
+    entry.count += 1;
+  }
+
+  function mapReview(row) {
+    return {
+      id: Number(row.id),
+      author: row.author,
+      rating: Number(row.rating),
+      comment: row.comment || '',
+      photos: parseUrlList(row.photos, MAX_REVIEW_PHOTOS),
+      createdAt: row.created_at
+    };
+  }
+
+  function mapReviewSummary(row) {
+    const count = Number(row && row.total || 0);
+    return {
+      count: count,
+      average: count ? Math.round(Number(row.average || 0) * 10) / 10 : 0,
+      breakdown: {
+        5: Number(row && row.five || 0),
+        4: Number(row && row.four || 0),
+        3: Number(row && row.three || 0),
+        2: Number(row && row.two || 0),
+        1: Number(row && row.one || 0)
+      }
+    };
+  }
+
+  async function getReviewSummary(productId) {
+    const result = await pool.query(
+      'SELECT COUNT(*)::int AS total, ' +
+      'COALESCE(ROUND(AVG(rating)::numeric, 1), 0)::float AS average, ' +
+      'COUNT(*) FILTER (WHERE rating = 5)::int AS five, ' +
+      'COUNT(*) FILTER (WHERE rating = 4)::int AS four, ' +
+      'COUNT(*) FILTER (WHERE rating = 3)::int AS three, ' +
+      'COUNT(*) FILTER (WHERE rating = 2)::int AS two, ' +
+      'COUNT(*) FILTER (WHERE rating = 1)::int AS one ' +
+      'FROM turbopoder_reviews WHERE product_id = $1',
+      [productId]
+    );
+    return mapReviewSummary(result.rows[0]);
   }
 
 
@@ -971,6 +1067,7 @@ export function registerTurboPoder(app, deps) {
             UNIQUE (product_id, user_id)
           )
         `);
+        await pool.query("ALTER TABLE turbopoder_reviews ADD COLUMN IF NOT EXISTS photos JSONB NOT NULL DEFAULT '[]'::jsonb");
         await pool.query(`
           CREATE TABLE IF NOT EXISTS turbopoder_meta (
             key VARCHAR(40) PRIMARY KEY,
@@ -1207,7 +1304,8 @@ export function registerTurboPoder(app, deps) {
         videosPerProduct: MAX_VIDEOS_PER_PRODUCT,
         sizesPerProduct: MAX_SIZES_PER_PRODUCT,
         colorsPerProduct: MAX_COLORS_PER_PRODUCT,
-        attributesPerProduct: MAX_ATTRIBUTES_PER_PRODUCT
+        attributesPerProduct: MAX_ATTRIBUTES_PER_PRODUCT,
+        photosPerReview: MAX_REVIEW_PHOTOS
       },
       stats: statsRow
     });
@@ -1414,10 +1512,13 @@ export function registerTurboPoder(app, deps) {
     const product = mapProduct(result.rows[0]);
     product.storeTagline = result.rows[0].store_tagline || '';
 
-    const reviews = await pool.query(
-      'SELECT id, author, rating, comment, created_at FROM turbopoder_reviews WHERE product_id = $1 ORDER BY created_at DESC LIMIT 30',
-      [productId]
-    );
+    const [reviews, summary] = await Promise.all([
+      pool.query(
+        'SELECT id, author, rating, comment, photos, created_at FROM turbopoder_reviews WHERE product_id = $1 ORDER BY created_at DESC LIMIT 30',
+        [productId]
+      ),
+      getReviewSummary(productId)
+    ]);
     const related = await pool.query(
       'SELECT p.*, s.slug AS store_slug, s.name AS store_name, s.emoji AS store_emoji, s.accent AS store_accent, ' +
       "(SELECT COUNT(*) FROM turbopoder_reviews r WHERE r.product_id = p.id)::int AS review_count, " +
@@ -1428,11 +1529,68 @@ export function registerTurboPoder(app, deps) {
 
     res.json({
       product: product,
-      reviews: reviews.rows.map(function (row) {
-        return { id: Number(row.id), author: row.author, rating: Number(row.rating), comment: row.comment, createdAt: row.created_at };
-      }),
+      reviews: reviews.rows.map(mapReview),
+      reviewSummary: summary,
       related: related.rows.map(mapProduct)
     });
+  }));
+
+  router.get('/products/:id/reviews', wrap(async function (req, res) {
+    await ensureTables();
+    const productId = toInt(req.params.id, 0);
+    if (!productId) throw fail(400, 'Producto inválido.');
+
+    const found = await pool.query('SELECT id FROM turbopoder_products WHERE id = $1 LIMIT 1', [productId]);
+    if (!found.rows.length) throw fail(404, 'Ese producto ya no está en la vitrina.');
+
+    const limit = clampInt(req.query.limit, 1, 50, 20);
+    const offset = clampInt(req.query.offset, 0, 600, 0);
+    const [reviews, summary] = await Promise.all([
+      pool.query(
+        'SELECT id, author, rating, comment, photos, created_at FROM turbopoder_reviews WHERE product_id = $1 ORDER BY created_at DESC LIMIT ' + limit + ' OFFSET ' + offset,
+        [productId]
+      ),
+      getReviewSummary(productId)
+    ]);
+
+    res.json({
+      reviews: reviews.rows.map(mapReview),
+      reviewSummary: summary,
+      limit: limit,
+      offset: offset,
+      count: reviews.rows.length
+    });
+  }));
+
+  // Cualquier visitante puede dejar una reseña, sin crear cuenta. El nombre y
+  // el comentario se validan; las fotos son opcionales (hasta cuatro).
+  router.post('/products/:id/reviews', reviewMediaFields, wrap(async function (req, res) {
+    await ensureTables();
+    const productId = toInt(req.params.id, 0);
+    if (!productId) throw fail(400, 'Producto inválido.');
+
+    const found = await pool.query('SELECT id, store_id, status FROM turbopoder_products WHERE id = $1 LIMIT 1', [productId]);
+    if (!found.rows.length) throw fail(404, 'Ese producto ya no está en la vitrina.');
+
+    const body = req.body || {};
+    const rating = toInt(body.rating, 0);
+    if (rating < 1 || rating > 5) throw fail(400, 'Elegí una puntuación de 1 a 5 estrellas.');
+    const author = text(body.author || body.name, 60);
+    if (author.length < 2) throw fail(400, 'Contanos tu nombre para firmar la reseña.');
+    const comment = trimmed(body.comment, MAX_REVIEW_COMMENT);
+    if (comment.length < 4) throw fail(400, 'Escribí unas palabras sobre el producto.');
+
+    const files = Array.isArray(req.files) ? req.files : [];
+    const photos = files.map(function (file) { return safeHttpUrl(file.path); }).filter(Boolean).slice(0, MAX_REVIEW_PHOTOS);
+
+    const inserted = await pool.query(
+      'INSERT INTO turbopoder_reviews (product_id, store_id, user_id, author, rating, comment, photos) ' +
+      'VALUES ($1, $2, NULL, $3, $4, $5, $6::jsonb) ' +
+      'RETURNING id, author, rating, comment, photos, created_at',
+      [productId, found.rows[0].store_id, author, rating, comment, JSON.stringify(photos)]
+    );
+
+    res.status(201).json({ review: mapReview(inserted.rows[0]) });
   }));
 
   router.post('/products', requireAdmin, productMediaFields, wrap(async function (req, res) {

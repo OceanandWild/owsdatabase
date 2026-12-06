@@ -131,6 +131,13 @@ const turbopoderMediaStorage = new CloudinaryStorage({
         transformation: [{ width: 1280, crop: 'limit', quality: 'auto' }]
       };
     }
+    if (file && file.fieldname === 'photos') {
+      return {
+        folder: 'turbopoder/resenas',
+        allowed_formats: ['jpg', 'png', 'jpeg', 'webp'],
+        transformation: [{ width: 1600, crop: 'limit', quality: 'auto' }]
+      };
+    }
     return {
       folder: 'turbopoder/productos',
       allowed_formats: ['jpg', 'png', 'jpeg', 'webp'],
@@ -138,17 +145,31 @@ const turbopoderMediaStorage = new CloudinaryStorage({
     };
   }
 });
+
+function turbopoderFileFilter(req, file, cb) {
+  if (file.fieldname === 'videos') {
+    if (/^video\//i.test(String(file.mimetype || ''))) return cb(null, true);
+    return cb(new Error('El video debe ser MP4, MOV o WEBM.'));
+  }
+  if (/^image\//i.test(String(file.mimetype || ''))) return cb(null, true);
+  return cb(new Error('Las fotos deben ser JPG, PNG o WebP.'));
+}
 const turbopoderUpload = multer({
   storage: turbopoderMediaStorage,
   limits: { fileSize: 100 * 1024 * 1024, files: 14 },
-  fileFilter: (req, file, cb) => {
-    if (file.fieldname === 'videos') {
-      if (/^video\//i.test(String(file.mimetype || ''))) return cb(null, true);
-      return cb(new Error('El video debe ser MP4, MOV o WEBM.'));
-    }
-    if (/^image\//i.test(String(file.mimetype || ''))) return cb(null, true);
-    return cb(new Error('Las fotos deben ser JPG, PNG o WebP.'));
-  }
+  fileFilter: turbopoderFileFilter
+});
+// Las reseñas solo llevan fotos: hasta cuatro, de 12 MB como máximo cada una.
+// El filtro es más estricto que el de productos para no mandar formatos que
+// Cloudinary rechaza después (por ejemplo HEIC de iPhone).
+function turbopoderReviewFileFilter(req, file, cb) {
+  if (/^image\/(jpeg|jpg|png|webp)$/i.test(String(file.mimetype || ''))) return cb(null, true);
+  return cb(new Error('Las fotos de la reseña deben ser JPG, PNG o WebP.'));
+}
+const turbopoderReviewUpload = multer({
+  storage: turbopoderMediaStorage,
+  limits: { fileSize: 12 * 1024 * 1024, files: 4 },
+  fileFilter: turbopoderReviewFileFilter
 });
 
 // WildWave avatar uploads (Cloudinary)
@@ -411,7 +432,7 @@ app.options(/.*/, cors(corsOptions));
 
 // ===== RINCÓN TURBOPODER (API multitienda) =====
 // Monta /turbopoder con tablas propias turbopoder_*; no toca el resto del backend.
-registerTurboPoder(app, { pool, upload: turbopoderUpload, bcrypt, jwt, getStudioSecret, mpAccessToken: MP_ACCESS_TOKEN });
+registerTurboPoder(app, { pool, upload: turbopoderUpload, reviewUpload: turbopoderReviewUpload, bcrypt, jwt, getStudioSecret, mpAccessToken: MP_ACCESS_TOKEN });
 
 // ===== WILD FIREWORKS - MULTIJUGADOR (WebSocket propio) =====
 // Salas por codigo de 5 caracteres, hasta 20 jugadores, snapshots a 10 Hz.

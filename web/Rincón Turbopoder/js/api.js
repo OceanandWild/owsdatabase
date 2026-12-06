@@ -166,6 +166,8 @@
 
     products: function (params) { return request('/products' + qs(params)); },
     product: function (id) { return request('/products/' + id); },
+    reviews: function (id, params) { return request('/products/' + id + '/reviews' + qs(params)); },
+    createReview: function (id, formData) { return request('/products/' + id + '/reviews', { method: 'POST', body: formData, timeout: 60000 }); },
     createProduct: function (formData) { return request('/products', { method: 'POST', body: formData }); },
     updateProduct: function (id, formData) { return request('/products/' + id, { method: 'PATCH', body: formData }); },
     deleteProduct: function (id) { return request('/products/' + id, { method: 'DELETE' }); },

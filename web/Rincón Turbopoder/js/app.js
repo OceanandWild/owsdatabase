@@ -42,6 +42,7 @@
     cart: loadCart(),
     productIndex: {},
     adminCategories: [],
+    reviewProduct: null,
     renderSeq: 0,
     lastOrders: readLastOrders(),
     checkoutDraft: {}
@@ -915,12 +916,339 @@
     }
   }
 
+  /* ------------------------------- reseñas --------------------------------- */
+
+  const MAX_REVIEW_PHOTOS = 4;
+  const REVIEW_STAR_LABELS = { 1: 'Malo', 2: 'Meh', 3: 'Bien', 4: 'Muy bueno', 5: 'Increíble' };
+
+  function reviewStars(rating, size) {
+    const value = Math.max(0, Math.min(5, Number(rating) || 0));
+    const filled = Math.round(value);
+    let stars = '';
+    for (let i = 1; i <= 5; i += 1) {
+      stars += '<span class="review-star' + (i <= filled ? ' is-on' : '') + '">' + icon('star', size || 14) + '</span>';
+    }
+    return '<span class="review-stars" role="img" aria-label="' + value.toFixed(1) + ' de 5 estrellas">' + stars + '</span>';
+  }
+
+  function reviewSummaryFor(product, reviews, summary) {
+    if (summary) return summary;
+    const counts = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+    let total = 0;
+    (reviews || []).forEach(function (review) {
+      const score = Math.round(Number(review.rating) || 0);
+      if (score < 1 || score > 5) return;
+      counts[score] += 1;
+      total += score;
+    });
+    return {
+      count: (reviews || []).length,
+      average: reviews && reviews.length ? Math.round((total / reviews.length) * 10) / 10 : 0,
+      breakdown: counts
+    };
+  }
+
+  function reviewBreakdownHtml(summary) {
+    const total = Number(summary.count) || 0;
+    const breakdown = summary.breakdown || {};
+    return [5, 4, 3, 2, 1].map(function (score) {
+      const count = Number(breakdown[score] || 0);
+      const percent = total ? Math.round((count / total) * 100) : 0;
+      return '<div class="review-bar-row">' +
+        '<span>' + score + ' ' + icon('star', 11) + '</span>' +
+        '<span class="review-bar"><i style="width:' + percent + '%"></i></span>' +
+        '<small>' + count + '</small>' +
+      '</div>';
+    }).join('');
+  }
+
+  function reviewCardHtml(review) {
+    const author = String(review.author || 'Cliente').trim();
+    const initial = author.charAt(0).toUpperCase() || '?';
+    const photos = Array.isArray(review.photos) ? review.photos : [];
+    const date = UI.dateLong(review.createdAt);
+    return '<article class="review">' +
+      '<div class="review-head">' +
+        '<div class="review-author">' +
+          '<span class="review-avatar" aria-hidden="true">' + esc(initial) + '</span>' +
+          '<div><b>' + esc(author) + '</b>' + (date ? '<small>' + esc(date) + '</small>' : '') + '</div>' +
+        '</div>' +
+        reviewStars(review.rating, 13) +
+      '</div>' +
+      (review.comment ? '<p class="review-comment">' + esc(review.comment) + '</p>' : '') +
+      (photos.length ? '<div class="review-photos">' + photos.map(function (src, index) {
+        const alt = 'Foto ' + (index + 1) + ' de la reseña de ' + author;
+        return '<button class="review-photo" type="button" data-review-photo="' + esc(src) + '" data-review-photo-alt="' + esc(alt) + '" aria-label="Ampliar ' + esc(alt) + '">' +
+          '<img src="' + esc(src) + '" alt="' + esc(alt) + '" loading="lazy" />' +
+        '</button>';
+      }).join('') + '</div>' : '') +
+    '</article>';
+  }
+
+  function reviewsSectionHtml(product, reviews, rawSummary) {
+    const summary = reviewSummaryFor(product, reviews, rawSummary);
+    const count = Number(summary.count) || 0;
+    const average = Number(summary.average) || 0;
+    const preview = (reviews || []).slice(0, 4);
+    return '<section class="section reviews-section" id="resenas">' +
+      '<div class="reviews-title-row">' +
+        '<div>' +
+          '<span class="reviews-kicker">' + icon('star', 13) + ' Opiniones del rincón</span>' +
+          '<h2>Reseñas <span class="reviews-total">' + count + '</span></h2>' +
+          '<p>Fotos y palabras de quienes ya recibieron su pedido.</p>' +
+        '</div>' +
+        '<button class="btn btn-turbo" type="button" data-review-write>' + icon('star', 15) + ' Escribir reseña</button>' +
+      '</div>' +
+      (count ? '<div class="reviews-overview">' +
+        '<div class="reviews-score">' +
+          '<strong>' + average.toFixed(1) + '</strong>' +
+          reviewStars(average, 17) +
+          '<span>' + count + (count === 1 ? ' reseña' : ' reseñas') + '</span>' +
+        '</div>' +
+        '<div class="reviews-breakdown">' + reviewBreakdownHtml(summary) + '</div>' +
+      '</div>' : '') +
+      (preview.length
+        ? '<div class="review-list">' + preview.map(reviewCardHtml).join('') + '</div>'
+        : '<div class="reviews-empty">' +
+            '<span class="reviews-empty-icon">' + icon('star', 26) + '</span>' +
+            '<div><b>Todavía no hay reseñas.</b><p>Si ya tenés este producto, contá cómo te fue y sumá una foto.</p></div>' +
+            '<button class="btn btn-ghost btn-sm" type="button" data-review-write>Ser el primero</button>' +
+          '</div>') +
+      (count > preview.length
+        ? '<div class="reviews-more"><button class="btn btn-ghost" type="button" data-review-all>Ver más reseñas ' + icon('arrowRight', 15) + '</button></div>'
+        : '') +
+    '</section>';
+  }
+
+  function reviewFormHtml(product) {
+    const name = state.user && state.user.username ? String(state.user.username) : '';
+    return '<form id="reviewForm" class="review-form" novalidate>' +
+      '<div class="review-form-product">' +
+        (product.imageUrl
+          ? '<img src="' + esc(product.imageUrl) + '" alt="" />'
+          : '<span class="review-form-emoji" aria-hidden="true">' + esc(product.emoji || '📦') + '</span>') +
+        '<div><b>' + esc(product.name) + '</b><small>' + esc(product.storeName || 'Rincón Turbopoder') + '</small></div>' +
+      '</div>' +
+      '<div class="field review-rating-field">' +
+        '<span>Tu puntuación</span>' +
+        '<div class="review-star-input" role="group" aria-label="Puntuación de 1 a 5 estrellas">' +
+          [1, 2, 3, 4, 5].map(function (score) {
+            return '<button class="review-star-btn" type="button" data-review-star="' + score + '" aria-label="' + score + ' de 5 estrellas" aria-pressed="false">' + icon('star', 28) + '</button>';
+          }).join('') +
+        '</div>' +
+        '<small id="reviewRatingHint">Tocá una estrella para puntuar.</small>' +
+      '</div>' +
+      '<div class="form-grid">' +
+        '<label class="field full"><span>Tu nombre</span>' +
+          '<input class="input" type="text" name="author" maxlength="60" minlength="2" required value="' + esc(name) + '" placeholder="Ej: Ana" autocomplete="name" />' +
+        '</label>' +
+        '<label class="field full"><span>Tu reseña</span>' +
+          '<textarea class="textarea" name="comment" maxlength="1200" minlength="4" required placeholder="¿Cómo llegó? ¿Es como en las fotos? Contá lo que te gustó o lo que no."></textarea>' +
+        '</label>' +
+      '</div>' +
+      '<div class="field review-photo-field">' +
+        '<span>Fotos <em>(opcional, hasta 4)</em></span>' +
+        '<div class="review-photo-picker">' +
+          '<label class="file-drop compact review-photo-add">' + icon('image', 16) + '<span>Sumar fotos</span>' +
+            '<input type="file" id="reviewPhotoInput" accept="image/jpeg,image/png,image/webp" multiple />' +
+          '</label>' +
+          '<span class="review-photo-count" id="reviewPhotoCount">0/4</span>' +
+        '</div>' +
+        '<div class="review-photo-preview" id="reviewPhotoPreview"></div>' +
+        '<p class="review-form-note">Se publican junto a tu reseña. Subí fotos claras del producto.</p>' +
+      '</div>' +
+      '<div class="modal-foot">' +
+        '<button class="btn btn-ghost" type="button" data-modal-close>Cancelar</button>' +
+        '<button class="btn btn-turbo" type="submit" id="reviewSubmit">' + icon('star', 15) + ' Publicar reseña</button>' +
+      '</div>' +
+    '</form>';
+  }
+
+  function compressReviewPhoto(file) {
+    return new Promise(function (resolve) {
+      if (!/^image\//i.test(file.type || '') || /gif/i.test(file.type || '')) { resolve(file); return; }
+      const url = URL.createObjectURL(file);
+      const image = new Image();
+      image.onload = function () {
+        const maxSide = 1600;
+        const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
+        if (scale >= 1 && file.size <= 2.5 * 1024 * 1024) {
+          URL.revokeObjectURL(url);
+          resolve(file);
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(function (blob) {
+          URL.revokeObjectURL(url);
+          if (!blob) { resolve(file); return; }
+          const name = String(file.name || 'foto').replace(/\.[^.]+$/, '') + '.jpg';
+          resolve(new File([blob], name, { type: 'image/jpeg', lastModified: Date.now() }));
+        }, 'image/jpeg', 0.86);
+      };
+      image.onerror = function () { URL.revokeObjectURL(url); resolve(file); };
+      image.src = url;
+    });
+  }
+
+  function openReviewModal(product) {
+    if (!product || !product.id) return;
+    let rating = 0;
+    let pendingPhotos = [];
+    const dialog = UI.modal(reviewFormHtml(product), {
+      title: 'Escribir una reseña',
+      subtitle: 'Tu experiencia ayuda a que otros elijan mejor.',
+      label: 'Escribir una reseña'
+    });
+    const form = document.getElementById('reviewForm');
+    if (!form) return;
+    const stars = Array.prototype.slice.call(form.querySelectorAll('[data-review-star]'));
+    const hint = document.getElementById('reviewRatingHint');
+    const input = document.getElementById('reviewPhotoInput');
+    const preview = document.getElementById('reviewPhotoPreview');
+    const counter = document.getElementById('reviewPhotoCount');
+    const addLabel = form.querySelector('.review-photo-add');
+
+    function paintRating() {
+      stars.forEach(function (button) {
+        const score = Number(button.getAttribute('data-review-star'));
+        button.classList.toggle('is-on', score <= rating);
+        button.setAttribute('aria-pressed', score <= rating ? 'true' : 'false');
+      });
+      if (hint) hint.textContent = rating
+        ? rating + ' de 5 · ' + REVIEW_STAR_LABELS[rating]
+        : 'Tocá una estrella para puntuar.';
+    }
+
+    stars.forEach(function (button) {
+      button.addEventListener('click', function () {
+        rating = Number(button.getAttribute('data-review-star'));
+        paintRating();
+      });
+    });
+
+    function renderPhotos() {
+      if (counter) counter.textContent = pendingPhotos.length + '/' + MAX_REVIEW_PHOTOS;
+      if (addLabel) addLabel.classList.toggle('is-disabled', pendingPhotos.length >= MAX_REVIEW_PHOTOS);
+      if (!preview) return;
+      preview.innerHTML = pendingPhotos.map(function (photo, index) {
+        return '<figure class="review-photo-item">' +
+          '<img src="' + photo.url + '" alt="Foto ' + (index + 1) + ' para la reseña" />' +
+          '<button type="button" data-review-photo-remove="' + index + '" aria-label="Quitar foto ' + (index + 1) + '">' + icon('close', 13) + '</button>' +
+        '</figure>';
+      }).join('');
+      preview.querySelectorAll('[data-review-photo-remove]').forEach(function (button) {
+        button.addEventListener('click', function () {
+          const index = Number(button.getAttribute('data-review-photo-remove'));
+          const photo = pendingPhotos[index];
+          if (photo) URL.revokeObjectURL(photo.url);
+          pendingPhotos.splice(index, 1);
+          renderPhotos();
+        });
+      });
+    }
+
+    if (input) {
+      input.addEventListener('change', function () {
+        const files = Array.prototype.slice.call(input.files || []);
+        input.value = '';
+        const room = MAX_REVIEW_PHOTOS - pendingPhotos.length;
+        const accepted = files.filter(function (file) { return /^image\//i.test(file.type || ''); }).slice(0, Math.max(0, room));
+        if (files.length > accepted.length) {
+          UI.toast(pendingPhotos.length >= MAX_REVIEW_PHOTOS ? 'Podés sumar hasta 4 fotos.' : 'Algunas fotos no eran JPG, PNG o WebP.', 'info');
+        }
+        if (!accepted.length) return;
+        if (addLabel) addLabel.classList.add('is-busy');
+        Promise.all(accepted.map(compressReviewPhoto)).then(function (prepared) {
+          prepared.forEach(function (file) {
+            pendingPhotos.push({ file: file, url: URL.createObjectURL(file) });
+          });
+          if (addLabel) addLabel.classList.remove('is-busy');
+          renderPhotos();
+        });
+      });
+    }
+
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (!rating) {
+        UI.toast('Elegí una puntuación de 1 a 5 estrellas.', 'info');
+        if (stars[0]) stars[0].focus();
+        return;
+      }
+      if (!form.reportValidity()) return;
+      const submit = document.getElementById('reviewSubmit');
+      const author = String(form.elements.author.value || '').trim();
+      const comment = String(form.elements.comment.value || '').trim();
+      const data = new FormData();
+      data.append('rating', String(rating));
+      data.append('author', author);
+      data.append('comment', comment);
+      pendingPhotos.forEach(function (photo) { data.append('photos', photo.file, photo.file.name); });
+      if (submit) {
+        submit.disabled = true;
+        submit.textContent = 'Publicando…';
+      }
+      Api.createReview(product.id, data).then(function () {
+        pendingPhotos.forEach(function (photo) { URL.revokeObjectURL(photo.url); });
+        dialog.close();
+        UI.toast('¡Gracias! Tu reseña ya está publicada.', 'success');
+        return renderRoute().then(function () {
+          const section = document.getElementById('resenas');
+          if (section) section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      }).catch(function (error) {
+        UI.toast(error.message || 'No pudimos publicar la reseña.', 'error');
+        if (submit) {
+          submit.disabled = false;
+          submit.innerHTML = icon('star', 15) + ' Publicar reseña';
+        }
+      });
+    });
+  }
+
+  function openAllReviews(productId) {
+    const dialog = UI.modal(
+      '<div class="all-reviews">' +
+        '<div class="review-list" id="allReviewsList"><div class="reviews-loading">' + icon('clock', 16) + ' Cargando reseñas…</div></div>' +
+      '</div>',
+      { title: 'Todas las reseñas', subtitle: 'Lo que la gente contó de este producto.', label: 'Todas las reseñas', size: 'wide' }
+    );
+    const box = document.getElementById('allReviewsList');
+    Api.reviews(productId, { limit: 50 }).then(function (data) {
+      if (!box) return;
+      const reviews = data.reviews || [];
+      box.innerHTML = reviews.length
+        ? reviews.map(reviewCardHtml).join('')
+        : '<div class="reviews-loading">Todavía no hay reseñas.</div>';
+    }).catch(function (error) {
+      if (box) box.innerHTML = '<div class="reviews-loading">' + esc(error.message) + '</div>';
+    });
+    return dialog;
+  }
+
+  function openReviewPhoto(src, alt) {
+    if (!src) return;
+    UI.modal(
+      '<figure class="review-lightbox">' +
+        '<img src="' + esc(src) + '" alt="' + esc(alt || 'Foto de la reseña') + '" />' +
+        '<figcaption>' + esc(alt || 'Foto de la reseña') + '</figcaption>' +
+      '</figure>',
+      { title: 'Foto de la reseña', label: 'Foto de la reseña', size: 'wide' }
+    );
+  }
+
   /* ------------------------------- producto -------------------------------- */
 
   async function viewProduct(params, id) {
     const data = await Api.product(id);
     const product = data.product;
     const related = data.related || [];
+    const reviews = data.reviews || [];
+    const reviewSummary = data.reviewSummary || null;
+    state.reviewProduct = product;
     const images = (product.images && product.images.length ? product.images : (product.imageUrl ? [product.imageUrl] : [])).slice(0, 12);
     const videos = (product.videoUrls || []).slice(0, 2);
     const sizes = product.sizes || [];
@@ -966,6 +1294,15 @@
         }).join('') + '</dl>'
       : '';
 
+    const ratingInline = product.reviewCount
+      ? '<button class="product-rating-link" type="button" data-review-jump>' +
+          reviewStars(product.rating, 14) +
+          '<b>' + Number(product.rating).toFixed(1) + '</b>' +
+          '<span>· ' + product.reviewCount + (product.reviewCount === 1 ? ' reseña' : ' reseñas') + '</span>' +
+        '</button>'
+      : '<button class="product-rating-link is-empty" type="button" data-review-write>' +
+          icon('star', 14) + ' Sé el primero en dejar una reseña</button>';
+
     const sizeBlock = sizes.length
       ? '<div class="variant-block">' +
           '<div class="variant-head"><span class="variant-label">Talle</span><span class="variant-value" id="sizeValue">Elegí tu talle</span></div>' +
@@ -999,6 +1336,7 @@
             '</a>' +
             '<div class="product-title-row"><h1>' + esc(product.name) + '</h1>' +
               (product.condition ? '<span class="condition-pill">' + esc(product.condition) + '</span>' : '') + '</div>' +
+            ratingInline +
             '<div class="row"><span class="tiny muted">' + product.sales + (product.sales === 1 ? ' vendido' : ' vendidos') + '</span>' +
               (product.brand ? '<span class="tiny muted">Marca: <b>' + esc(product.brand) + '</b></span>' : '') + '</div>' +
             '<div class="product-price-row"><span class="price">' + money(product.price) + '</span>' +
@@ -1020,6 +1358,8 @@
             '</div>' +
           '</div>' +
         '</div>' +
+
+        reviewsSectionHtml(product, reviews, reviewSummary) +
 
         (related.length ? '<section class="section">' + sectionHead('Del mismo rincón', 'Otros productos de ' + esc(product.storeName) + '.') + productGrid(related, {}) + '</section>' : '') +
       '</div>'
@@ -2902,6 +3242,34 @@
     if (state.currentStore && Number(state.currentStore.id) === Number(id)) return state.currentStore;
     return null;
   }
+
+  document.addEventListener('click', function (event) {
+    const writeReview = event.target.closest('[data-review-write]');
+    if (writeReview) {
+      event.preventDefault();
+      openReviewModal(state.reviewProduct);
+      return;
+    }
+    const jumpReviews = event.target.closest('[data-review-jump]');
+    if (jumpReviews) {
+      event.preventDefault();
+      const section = document.getElementById('resenas');
+      if (section) section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    const allReviews = event.target.closest('[data-review-all]');
+    if (allReviews) {
+      event.preventDefault();
+      if (state.reviewProduct) openAllReviews(state.reviewProduct.id);
+      return;
+    }
+    const reviewPhoto = event.target.closest('[data-review-photo]');
+    if (reviewPhoto) {
+      event.preventDefault();
+      openReviewPhoto(reviewPhoto.getAttribute('data-review-photo'), reviewPhoto.getAttribute('data-review-photo-alt'));
+      return;
+    }
+  });
 
   document.addEventListener('click', function (event) {
     if (event.target.closest('[data-modal-close]')) stopA11ySpeech();

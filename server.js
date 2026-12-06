@@ -17,6 +17,7 @@ import { createServer } from 'http';
 import { spawn } from 'child_process';
 import { WebSocketServer } from 'ws';
 import { registerTurboPoder } from './turbopoder-api.js';
+import { registerWildFireworksMultiplayer } from './wildfireworks-multiplayer.js';
 import {
   describeReleaseSchedule,
   isReleaseAvailable,
@@ -411,6 +412,11 @@ app.options(/.*/, cors(corsOptions));
 // ===== RINCÓN TURBOPODER (API multitienda) =====
 // Monta /turbopoder con tablas propias turbopoder_*; no toca el resto del backend.
 registerTurboPoder(app, { pool, upload: turbopoderUpload, bcrypt, jwt, getStudioSecret, mpAccessToken: MP_ACCESS_TOKEN });
+
+// ===== WILD FIREWORKS - MULTIJUGADOR (WebSocket propio) =====
+// Salas por codigo de 5 caracteres, hasta 20 jugadores, snapshots a 10 Hz.
+// No comparte estado con el PVP de WildWeapon ni con las salas de AWQG.
+registerWildFireworksMultiplayer(app, httpServer);
 
 // JSON body parser con configuración permisiva y manejo de errores explícito
 app.use(express.json({

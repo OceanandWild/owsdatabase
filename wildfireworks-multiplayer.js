@@ -1,0 +1,454 @@
+// =====================================================================
+// WILD FIREWORKS - MULTIJUGADOR ONLINE
+// Endpoint: /wildfireworks  (WebSocket, JSON)
+// Info:     /wildfireworks/info (HTTP, despierta Render y reporta estado)
+//
+// Salas privadas por codigo de 5 caracteres, hasta 20 jugadores.
+// El servidor es dueno de la sala, la lista de jugadores, los fuegos
+// colocados y el reloj de dia/noche. Las posiciones son del cliente:
+// cada jugador manda su estado y el servidor lo reparte en snapshots
+// a 10 Hz. Los eventos de artificios (colocar / encender / retirar) se
+// relayan y se guardan para que quien entre despues vea los que siguen
+// apoyados en el predio.
+// =====================================================================
+
+import { WebSocketServer } from 'ws';
+
+const WF_MP_PATH = '/wildfireworks';
+const WF_MP_MAX_PLAYERS = 20;
+const WF_MP_CODE_LENGTH = 5;
+const WF_MP_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const WF_MP_TICK_MS = 100;                 // snapshots a 10 Hz
+const WF_MP_DAY_CYCLE_SECONDS = 120;       // debe coincidir con DayNightCycle
+const WF_MP_HEARTBEAT_MS = 30000;
+const WF_MP_MAX_PAYLOAD = 16 * 1024;
+const WF_MP_MESSAGES_PER_SECOND = 150;     // margen sobre los 10 Hz de estado
+const WF_MP_MAX_WORLD_ITEMS = 120;
+const WF_MP_NAME_MAX = 18;
+const WF_MP_NAME_FALLBACK = 'Artificiero';
+
+const rooms = new Map();
+
+const round2 = (value) => Math.round(value * 100) / 100;
+const round4 = (value) => Math.round(value * 10000) / 10000;
+
+function sanitizeName(raw) {
+  const text = String(raw ?? '')
+    .normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return WF_MP_NAME_FALLBACK;
+  return text.slice(0, WF_MP_NAME_MAX).trim() || WF_MP_NAME_FALLBACK;
+}
+
+function sanitizeCode(raw) {
+  const code = String(raw ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return code.length === WF_MP_CODE_LENGTH ? code : '';
+}
+
+function sanitizeToken(raw, maxLength) {
+  return String(raw ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, maxLength);
+}
+
+function sanitizeItem(raw) {
+  return String(raw ?? '').replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64);
+}
+
+function newRoomCode() {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    let code = '';
+    for (let i = 0; i < WF_MP_CODE_LENGTH; i++) {
+      code += WF_MP_CODE_ALPHABET[Math.floor(Math.random() * WF_MP_CODE_ALPHABET.length)];
+    }
+    if (!rooms.has(code)) return code;
+  }
+  return null;
+}
+
+function send(ws, payload) {
+  if (!ws || ws.readyState !== 1) return;
+  try { ws.send(JSON.stringify(payload)); } catch (error) { /* socket cerrado */ }
+}
+
+function broadcast(room, payload, exceptId) {
+  const text = JSON.stringify(payload);
+  for (const player of room.players.values()) {
+    if (player.id === exceptId) continue;
+    if (player.ws.readyState !== 1) continue;
+    try { player.ws.send(text); } catch (error) { /* socket cerrado */ }
+  }
+}
+
+function playerList(room) {
+  return [...room.players.values()].map((player) => ({
+    id: player.id,
+    name: player.name,
+    host: player.id === room.hostId
+  }));
+}
+
+function roomDaylight(room) {
+  const elapsedSeconds = (Date.now() - room.dayStartMs) / 1000;
+  return round4((room.dayStart + elapsedSeconds / WF_MP_DAY_CYCLE_SECONDS) % 1);
+}
+
+function joinedPayload(room, player) {
+  return {
+    t: 'joined',
+    v: 1,
+    id: player.id,
+    code: room.code,
+    host: player.id === room.hostId,
+    name: player.name,
+    cap: WF_MP_MAX_PLAYERS,
+    count: room.players.size,
+    cycle: WF_MP_DAY_CYCLE_SECONDS,
+    day: roomDaylight(room),
+    players: playerList(room),
+    world: [...room.world.values()]
+      .filter((entry) => !entry.ignited)
+      .map((entry) => ({ uid: entry.uid, item: entry.item, x: entry.x, y: entry.y }))
+  };
+}
+
+function attach(ws, room, name) {
+  const id = 'p' + (++room.nextId);
+  const player = {
+    id,
+    name,
+    ws,
+    x: 0,
+    y: 1.5,
+    f: 1,
+    a: 0,
+    joinedAt: Date.now()
+  };
+  room.players.set(id, player);
+  room.lastActivity = Date.now();
+  ws.wfRoom = room;
+  ws.wfPlayer = player;
+  return player;
+}
+
+function detach(ws) {
+  const room = ws.wfRoom;
+  const player = ws.wfPlayer;
+  ws.wfRoom = null;
+  ws.wfPlayer = null;
+  if (!room || !player) return;
+
+  room.players.delete(player.id);
+  room.lastActivity = Date.now();
+
+  if (room.hostId === player.id) {
+    const next = room.players.values().next().value;
+    room.hostId = next ? next.id : null;
+  }
+
+  if (room.players.size === 0) {
+    rooms.delete(room.code);
+    return;
+  }
+
+  broadcast(room, {
+    t: 'player_leave',
+    id: player.id,
+    name: player.name,
+    count: room.players.size,
+    hostId: room.hostId
+  });
+
+  broadcast(room, {
+    t: 'room',
+    code: room.code,
+    hostId: room.hostId,
+    count: room.players.size,
+    cap: WF_MP_MAX_PLAYERS,
+    players: playerList(room)
+  });
+}
+
+function leaveCurrentRoom(ws) {
+  if (!ws.wfRoom) return;
+  detach(ws);
+}
+
+function allowMessage(ws) {
+  const now = Date.now();
+  if (!ws.wfBudget || now - ws.wfBudget.start >= 1000) {
+    ws.wfBudget = { start: now, count: 0 };
+  }
+  ws.wfBudget.count += 1;
+  return ws.wfBudget.count <= WF_MP_MESSAGES_PER_SECOND;
+}
+
+function handleMessage(ws, msg) {
+  const type = msg && typeof msg.t === 'string' ? msg.t : '';
+
+  if (type === 'create') {
+    leaveCurrentRoom(ws);
+    const code = newRoomCode();
+    if (!code) {
+      send(ws, { t: 'error', code: 'server_busy', message: 'No hay salas disponibles. Intenta de nuevo.' });
+      return;
+    }
+
+    const daylight = Number(msg.daylight);
+    const room = {
+      code,
+      createdAt: Date.now(),
+      dayStartMs: Date.now(),
+      dayStart: Number.isFinite(daylight) ? ((daylight % 1) + 1) % 1 : 0.15,
+      hostId: null,
+      nextId: 0,
+      lastActivity: Date.now(),
+      players: new Map(),
+      world: new Map()
+    };
+
+    const player = attach(ws, room, sanitizeName(msg.name));
+    room.hostId = player.id;
+    rooms.set(code, room);
+    send(ws, joinedPayload(room, player));
+    return;
+  }
+
+  if (type === 'join') {
+    const code = sanitizeCode(msg.code);
+    if (!code) {
+      send(ws, { t: 'error', code: 'bad_code', message: 'Escribe un codigo de 5 caracteres.' });
+      return;
+    }
+
+    const room = rooms.get(code);
+    if (!room) {
+      send(ws, { t: 'error', code: 'room_not_found', message: 'No encontramos esa sala.' });
+      return;
+    }
+
+    if (room.players.size >= WF_MP_MAX_PLAYERS) {
+      send(ws, { t: 'error', code: 'room_full', message: 'La sala ya tiene 20 jugadores.' });
+      return;
+    }
+
+    leaveCurrentRoom(ws);
+    const player = attach(ws, room, sanitizeName(msg.name));
+    send(ws, joinedPayload(room, player));
+    broadcast(room, {
+      t: 'player_join',
+      player: { id: player.id, name: player.name, host: false },
+      count: room.players.size,
+      cap: WF_MP_MAX_PLAYERS
+    }, player.id);
+    return;
+  }
+
+  const room = ws.wfRoom;
+  const player = ws.wfPlayer;
+  if (!room || !player) return;
+
+  room.lastActivity = Date.now();
+
+  if (type === 'state') {
+    const x = Number(msg.x);
+    const y = Number(msg.y);
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      player.x = Math.max(-500, Math.min(500, x));
+      player.y = Math.max(-500, Math.min(500, y));
+    }
+    player.f = Number(msg.f) < 0 ? -1 : 1;
+    const anim = Number(msg.a);
+    player.a = anim === 2 ? 2 : (anim === 1 ? 1 : 0);
+    return;
+  }
+
+  if (type === 'fw_place') {
+    const uid = sanitizeToken(msg.uid, 32);
+    const item = sanitizeItem(msg.item);
+    const x = Number(msg.x);
+    const y = Number(msg.y);
+    if (!uid || !item || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (!room.world.has(uid)) {
+      if (room.world.size >= WF_MP_MAX_WORLD_ITEMS) {
+        const oldest = room.world.keys().next().value;
+        room.world.delete(oldest);
+      }
+      room.world.set(uid, {
+        uid,
+        item,
+        x: round2(Math.max(-500, Math.min(500, x))),
+        y: round2(Math.max(-500, Math.min(500, y))),
+        ignited: false
+      });
+    }
+    broadcast(room, {
+      t: 'fw_place',
+      uid,
+      item,
+      x: round2(x),
+      y: round2(y),
+      from: player.id
+    }, player.id);
+    return;
+  }
+
+  if (type === 'fw_ignite') {
+    const uid = sanitizeToken(msg.uid, 32);
+    if (!uid) return;
+    const entry = room.world.get(uid);
+    if (entry) entry.ignited = true;
+    broadcast(room, { t: 'fw_ignite', uid, from: player.id }, player.id);
+    return;
+  }
+
+  if (type === 'fw_remove') {
+    const uid = sanitizeToken(msg.uid, 32);
+    if (!uid) return;
+    room.world.delete(uid);
+    broadcast(room, { t: 'fw_remove', uid, from: player.id }, player.id);
+    return;
+  }
+
+  if (type === 'daylight') {
+    if (player.id !== room.hostId) return;
+    const value = Number(msg.day);
+    if (!Number.isFinite(value)) return;
+    room.dayStart = ((value % 1) + 1) % 1;
+    room.dayStartMs = Date.now();
+    return;
+  }
+
+  if (type === 'ping') {
+    send(ws, { t: 'pong', ts: msg.ts });
+    return;
+  }
+
+  if (type === 'leave') {
+    detach(ws);
+  }
+}
+
+/**
+ * Monta el multijugador de Wild Fireworks sobre un servidor HTTP existente.
+ * No toca ninguna ruta del backend: solo agrega /wildfireworks (upgrade) y
+ * /wildfireworks/info (HTTP).
+ */
+export function registerWildFireworksMultiplayer(app, httpServer) {
+  if (!app || !httpServer) throw new Error('Wild Fireworks MP: app y httpServer son requeridos');
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: WF_MP_MAX_PAYLOAD });
+
+  const onUpgrade = (req, socket, head) => {
+    let pathname = '';
+    try { pathname = new URL(req.url, 'http://localhost').pathname; } catch (error) { pathname = ''; }
+    if (pathname !== WF_MP_PATH) return;
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  };
+
+  httpServer.on('upgrade', onUpgrade);
+
+  app.get(WF_MP_PATH + '/info', (_req, res) => {
+    let players = 0;
+    for (const room of rooms.values()) players += room.players.size;
+    res.json({
+      ok: true,
+      game: 'Wild Fireworks',
+      protocol: 1,
+      maxPlayers: WF_MP_MAX_PLAYERS,
+      rooms: rooms.size,
+      players,
+      tickHz: Math.round(1000 / WF_MP_TICK_MS),
+      dayCycleSeconds: WF_MP_DAY_CYCLE_SECONDS
+    });
+  });
+
+  wss.on('connection', (ws) => {
+    ws.isAlive = true;
+    ws.wfRoom = null;
+    ws.wfPlayer = null;
+    ws.wfBudget = { start: Date.now(), count: 0 };
+
+    ws.on('pong', () => { ws.isAlive = true; });
+
+    send(ws, {
+      t: 'hello',
+      v: 1,
+      cap: WF_MP_MAX_PLAYERS,
+      cycle: WF_MP_DAY_CYCLE_SECONDS,
+      tick: Math.round(1000 / WF_MP_TICK_MS)
+    });
+
+    ws.on('message', (raw) => {
+      if (!allowMessage(ws)) return;
+      let msg;
+      try { msg = JSON.parse(raw.toString()); } catch (error) { return; }
+      if (!msg || typeof msg.t !== 'string') return;
+      try { handleMessage(ws, msg); } catch (error) { /* nunca tumbar la sala por un mensaje */ }
+    });
+
+    ws.on('close', () => detach(ws));
+    ws.on('error', () => { /* se limpia en close */ });
+  });
+
+  const tickTimer = setInterval(() => {
+    for (const room of rooms.values()) {
+      if (room.players.size === 0) {
+        rooms.delete(room.code);
+        continue;
+      }
+
+      const players = [];
+      for (const player of room.players.values()) {
+        players.push({
+          id: player.id,
+          x: round2(player.x),
+          y: round2(player.y),
+          f: player.f,
+          a: player.a
+        });
+      }
+
+      broadcast(room, {
+        t: 'snap',
+        day: roomDaylight(room),
+        players
+      });
+    }
+  }, WF_MP_TICK_MS);
+
+  const heartbeatTimer = setInterval(() => {
+    for (const room of rooms.values()) {
+      for (const player of room.players.values()) {
+        const socket = player.ws;
+        if (socket.isAlive === false) {
+          try { socket.terminate(); } catch (error) { /* ya cerrado */ }
+          continue;
+        }
+        socket.isAlive = false;
+        try { socket.ping(); } catch (error) { /* ya cerrado */ }
+      }
+    }
+  }, WF_MP_HEARTBEAT_MS);
+
+  if (tickTimer.unref) tickTimer.unref();
+  if (heartbeatTimer.unref) heartbeatTimer.unref();
+
+  function close() {
+    clearInterval(tickTimer);
+    clearInterval(heartbeatTimer);
+    httpServer.removeListener('upgrade', onUpgrade);
+    for (const room of rooms.values()) {
+      for (const player of room.players.values()) {
+        try { player.ws.terminate(); } catch (error) { /* ya cerrado */ }
+      }
+    }
+    rooms.clear();
+    try { wss.close(); } catch (error) { /* ya cerrado */ }
+  }
+
+  console.log('[WF-MP] multijugador activo en ' + WF_MP_PATH + ' (max ' + WF_MP_MAX_PLAYERS + ' jugadores, ' +
+              Math.round(1000 / WF_MP_TICK_MS) + ' Hz)');
+
+  return { wss, rooms, close };
+}

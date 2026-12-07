@@ -50246,6 +50246,68 @@ const OWS_NOTE_TYPES = new Set(['note', 'task', 'idea', 'reference']);
 const OWS_NOTE_STATUSES = new Set(['open', 'doing', 'done']);
 const OWS_DECISION_MAX_OPTIONS = 10;
 const OWS_DECISION_STATUSES = new Set(['pending', 'decided']);
+const OWS_IDEA_OUTCOMES = new Set(['accepted', 'rejected', 'deferred', 'done', 'archive', 'none']);
+const OWS_IDEA_OUTCOME_ALIASES = new Map([
+  ['accept', 'accepted'],
+  ['accepted', 'accepted'],
+  ['aceptar', 'accepted'],
+  ['aceptada', 'accepted'],
+  ['aceptado', 'accepted'],
+  ['aprobar', 'accepted'],
+  ['aprobada', 'accepted'],
+  ['aprobado', 'accepted'],
+  ['si', 'accepted'],
+  ['adelante', 'accepted'],
+  ['hacer', 'accepted'],
+  ['hacerlo', 'accepted'],
+  ['reject', 'rejected'],
+  ['rejected', 'rejected'],
+  ['rechazar', 'rejected'],
+  ['rechazada', 'rejected'],
+  ['rechazado', 'rejected'],
+  ['descartar', 'rejected'],
+  ['descartada', 'rejected'],
+  ['descartado', 'rejected'],
+  ['no', 'rejected'],
+  ['denegar', 'rejected'],
+  ['denegada', 'rejected'],
+  ['cancelar', 'rejected'],
+  ['cancelada', 'rejected'],
+  ['defer', 'deferred'],
+  ['deferred', 'deferred'],
+  ['esperar', 'deferred'],
+  ['espera', 'deferred'],
+  ['despues', 'deferred'],
+  ['pausar', 'deferred'],
+  ['pausa', 'deferred'],
+  ['park', 'deferred'],
+  ['parked', 'deferred'],
+  ['backlog', 'deferred'],
+  ['luego', 'deferred'],
+  ['aplazar', 'deferred'],
+  ['aplazada', 'deferred'],
+  ['done', 'done'],
+  ['completar', 'done'],
+  ['completada', 'done'],
+  ['completado', 'done'],
+  ['terminar', 'done'],
+  ['terminada', 'done'],
+  ['terminado', 'done'],
+  ['hecho', 'done'],
+  ['hecha', 'done'],
+  ['listo', 'done'],
+  ['lista', 'done'],
+  ['archive', 'archive'],
+  ['archived', 'archive'],
+  ['archivar', 'archive'],
+  ['archivada', 'archive'],
+  ['archivado', 'archive'],
+  ['none', 'none'],
+  ['nada', 'none'],
+  ['sin efecto', 'none'],
+  ['mantener', 'none'],
+  ['keep', 'none']
+]);
 const OWS_NOTE_PRIORITIES = new Set(['low', 'normal', 'high', 'urgent', 'ultra']);
 const OWS_NOTE_STORY_MODES = new Set(['none', 'seasons', 'chapters']);
 
@@ -50421,6 +50483,33 @@ async function ensureOwsAdminNotesTables() {
     await pool.query(`
       CREATE INDEX IF NOT EXISTS idx_ows_admin_decisions_status
       ON ows_admin_decisions (status, updated_at DESC)
+    `).catch(() => {});
+
+    // Cada respuesta de una decisión puede definir el destino de las ideas
+    // vinculadas: aceptarlas, rechazarlas, dejarlas en espera, completarlas
+    // o archivarlas. El mapeo vive en la decisión y se aplica al resolverla.
+    await pool.query(`
+      ALTER TABLE ows_admin_decisions
+      ADD COLUMN IF NOT EXISTS outcomes JSONB NOT NULL DEFAULT '[]'::jsonb
+    `).catch(() => {});
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS ows_admin_decision_ideas (
+        decision_id BIGINT NOT NULL REFERENCES ows_admin_decisions(id) ON DELETE CASCADE,
+        note_id BIGINT NOT NULL REFERENCES ows_admin_notes(id) ON DELETE CASCADE,
+        applied_outcome TEXT NOT NULL DEFAULT '',
+        applied_status TEXT NOT NULL DEFAULT '',
+        applied_archived BOOLEAN,
+        previous_status TEXT NOT NULL DEFAULT '',
+        previous_archived BOOLEAN,
+        applied_at TIMESTAMPTZ,
+        created_by TEXT NOT NULL DEFAULT 'OceanandWild',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (decision_id, note_id)
+      )
+    `);
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_ows_admin_decision_ideas_note
+      ON ows_admin_decision_ideas (note_id)
     `).catch(() => {});
 
     owsAdminNotesTablesReady = true;
@@ -50700,15 +50789,20 @@ function mapOwsAdminDecisionRow(row) {
   if (!row) return null;
   const status = OWS_DECISION_STATUSES.has(String(row.status || '')) ? String(row.status) : 'pending';
   const choiceIndex = row.choice_index == null ? null : Number(row.choice_index);
+  const options = owsDecisionOptionsFromValue(row.options);
+  const rawOutcomes = owsNoteJsonArray(row.outcomes);
+  const outcomes = options.map((_, index) => owsIdeaOutcomeKey(rawOutcomes[index]));
   return {
     id: Number(row.id || 0),
     title: String(row.title || ''),
     body: String(row.body || ''),
-    options: owsDecisionOptionsFromValue(row.options),
+    options,
+    outcomes,
     status,
     choice_index: Number.isInteger(choiceIndex) && choiceIndex > 0 ? choiceIndex : null,
     choice_text: String(row.choice_text || ''),
     decision_note: String(row.decision_note || ''),
+    idea_count: Number(row.idea_count || 0),
     decided_by: String(row.decided_by || ''),
     decided_at: row.decided_at ? new Date(row.decided_at).toISOString() : null,
     created_by: String(row.created_by || 'OceanandWild'),
@@ -50759,6 +50853,294 @@ function owsDecisionChoiceIndex(decision, choice) {
 async function owsDecisionFetchById(id) {
   const { rows } = await pool.query('SELECT * FROM ows_admin_decisions WHERE id = $1 LIMIT 1', [id]);
   return rows.length ? mapOwsAdminDecisionRow(rows[0]) : null;
+}
+
+function owsIdeaNormalizeText(value) {
+  return String(value == null ? '' : value)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function owsIdeaOutcomeKey(value) {
+  const text = owsIdeaNormalizeText(value).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (!text) return '';
+  return OWS_IDEA_OUTCOME_ALIASES.get(text) || '';
+}
+
+function owsIdeaOutcomeFromOption(value) {
+  const text = owsIdeaNormalizeText(value);
+  if (!text) return 'none';
+  if (/(^|\s)(no|nunca|jamas)(\s|$)/.test(text)
+    || text.includes('rechaz') || text.includes('descart') || text.includes('deneg') || text.includes('cancel')) {
+    return 'rejected';
+  }
+  if (/(^|\s)(si|dale)(\s|$)/.test(text)
+    || text.includes('acept') || text.includes('aprob') || text.includes('adelante') || text.includes('hacer')) {
+    return 'accepted';
+  }
+  if (text.includes('esper') || text.includes('despues') || text.includes('luego')
+    || text.includes('paus') || text.includes('park') || text.includes('backlog') || text.includes('aplaz')) {
+    return 'deferred';
+  }
+  if (text.includes('complet') || text.includes('termin') || text.includes('hech')
+    || text.includes('listo') || text.includes('lista') || text === 'done') {
+    return 'done';
+  }
+  if (text.includes('archiv')) return 'archive';
+  return 'none';
+}
+
+function parseOwsDecisionOutcomes(value, options) {
+  const count = Array.isArray(options) ? options.length : 0;
+  const auto = () => Array.from({ length: count }, () => '');
+  if (value === undefined || value === null || value === '') return { outcomes: auto() };
+  let raw = value;
+  if (typeof raw === 'string') raw = raw.split(/[;\n]/);
+  if (!Array.isArray(raw)) return { error: 'El destino de las ideas no es válido.' };
+  if (raw.length > count) {
+    return { error: `Hay ${raw.length} destinos para ${count} respuestas. Indicá uno por respuesta, en orden.` };
+  }
+  const outcomes = auto();
+  for (let index = 0; index < raw.length; index += 1) {
+    const item = raw[index];
+    if (item === undefined || item === null || String(item).trim() === '') continue;
+    const key = owsIdeaOutcomeKey(item);
+    if (!key) {
+      return {
+        error: `Destino inválido en la respuesta ${index + 1}: "${String(item).trim()}". Usá accepted, rejected, deferred, done, archive o none.`
+      };
+    }
+    outcomes[index] = key;
+  }
+  return { outcomes };
+}
+
+function owsDecisionEffectiveOutcomes(decision) {
+  const options = Array.isArray(decision && decision.options) ? decision.options : [];
+  const stored = Array.isArray(decision && decision.outcomes) ? decision.outcomes : [];
+  return options.map((option, index) => owsIdeaOutcomeKey(stored[index]) || owsIdeaOutcomeFromOption(option));
+}
+
+function owsIdeaOutcomeLabel(value) {
+  const labels = {
+    accepted: 'aceptada',
+    rejected: 'rechazada',
+    deferred: 'en espera',
+    done: 'completada',
+    archive: 'archivada',
+    none: 'sin cambios'
+  };
+  return labels[value] || '';
+}
+
+function owsIdeaOutcomeTarget(note, outcome) {
+  const status = OWS_NOTE_STATUSES.has(String(note && note.status)) ? String(note.status) : 'open';
+  switch (outcome) {
+    case 'accepted':
+      return { status: status === 'done' ? 'done' : 'doing', is_archived: false };
+    case 'rejected':
+      return { status: 'open', is_archived: true };
+    case 'deferred':
+      return { status: status === 'done' ? 'done' : 'open', is_archived: false };
+    case 'done':
+      return { status: 'done', is_archived: false };
+    case 'archive':
+      return { status, is_archived: true };
+    default:
+      return null;
+  }
+}
+
+async function owsDecisionLinkedIdeas(decisionId) {
+  const { rows } = await pool.query(
+    `SELECT n.*, di.applied_outcome, di.applied_status, di.applied_archived,
+            di.previous_status, di.previous_archived, di.applied_at, di.created_at AS linked_at
+       FROM ows_admin_decision_ideas di
+       JOIN ows_admin_notes n ON n.id = di.note_id
+      WHERE di.decision_id = $1
+      ORDER BY n.is_archived ASC, n.id ASC`,
+    [decisionId]
+  );
+  return rows.map((row) => {
+    const note = mapOwsAdminNoteRow(row);
+    note.applied_outcome = String(row.applied_outcome || '');
+    note.outcome_applied = Boolean(row.applied_at);
+    note.linked_at = row.linked_at ? new Date(row.linked_at).toISOString() : null;
+    return note;
+  });
+}
+
+async function owsDecisionApplyOutcome(decision, actor, onlyNoteIds = null) {
+  const outcomes = owsDecisionEffectiveOutcomes(decision);
+  const choiceIndex = Number(decision && decision.choice_index) || 0;
+  const outcome = choiceIndex >= 1 && choiceIndex <= outcomes.length ? outcomes[choiceIndex - 1] : 'none';
+  const params = [decision.id];
+  let filter = '';
+  if (Array.isArray(onlyNoteIds) && onlyNoteIds.length) {
+    params.push(onlyNoteIds);
+    filter = ` AND di.note_id = ANY($2::bigint[])`;
+  }
+  const { rows } = await pool.query(
+    `SELECT n.*, di.applied_at
+       FROM ows_admin_decision_ideas di
+       JOIN ows_admin_notes n ON n.id = di.note_id
+      WHERE di.decision_id = $1${filter}
+      ORDER BY n.id ASC`,
+    params
+  );
+
+  const updates = [];
+  for (const row of rows) {
+    const note = mapOwsAdminNoteRow(row);
+    const patch = owsIdeaOutcomeTarget(note, outcome);
+    if (patch) {
+      await pool.query(
+        `UPDATE ows_admin_notes
+            SET status = $1,
+                is_archived = $2,
+                completed_at = CASE WHEN $1 = 'done' THEN COALESCE(completed_at, NOW()) ELSE NULL END,
+                updated_by = $3,
+                updated_at = NOW()
+          WHERE id = $4`,
+        [patch.status, patch.is_archived, actor, note.id]
+      );
+    }
+    await pool.query(
+      `UPDATE ows_admin_decision_ideas
+          SET applied_outcome = $1,
+              applied_status = $2,
+              applied_archived = $3,
+              previous_status = $4,
+              previous_archived = $5,
+              applied_at = NOW()
+        WHERE decision_id = $6 AND note_id = $7`,
+      [
+        outcome,
+        patch ? patch.status : note.status,
+        patch ? patch.is_archived : note.is_archived,
+        note.status,
+        note.is_archived,
+        decision.id,
+        note.id
+      ]
+    );
+    updates.push({
+      ...note,
+      status: patch ? patch.status : note.status,
+      is_archived: patch ? patch.is_archived : note.is_archived,
+      outcome,
+      outcome_applied: true
+    });
+  }
+  return updates;
+}
+
+async function owsDecisionRevertOutcome(decisionId, actor, onlyNoteIds = null) {
+  const params = [decisionId];
+  let filter = '';
+  if (Array.isArray(onlyNoteIds) && onlyNoteIds.length) {
+    params.push(onlyNoteIds);
+    filter = ` AND di.note_id = ANY($2::bigint[])`;
+  }
+  const { rows } = await pool.query(
+    `SELECT n.*, di.applied_outcome, di.applied_status, di.applied_archived,
+            di.previous_status, di.previous_archived
+       FROM ows_admin_decision_ideas di
+       JOIN ows_admin_notes n ON n.id = di.note_id
+      WHERE di.decision_id = $1 AND di.applied_at IS NOT NULL${filter}
+      ORDER BY n.id ASC`,
+    params
+  );
+
+  const updates = [];
+  for (const row of rows) {
+    const note = mapOwsAdminNoteRow(row);
+    const appliedStatus = OWS_NOTE_STATUSES.has(String(row.applied_status)) ? String(row.applied_status) : note.status;
+    const appliedArchived = row.applied_archived == null ? note.is_archived : row.applied_archived === true;
+    const unchanged = note.status === appliedStatus && note.is_archived === appliedArchived;
+    let reverted = false;
+    let status = note.status;
+    let isArchived = note.is_archived;
+    if (unchanged) {
+      status = OWS_NOTE_STATUSES.has(String(row.previous_status)) ? String(row.previous_status) : 'open';
+      isArchived = row.previous_archived === true;
+      await pool.query(
+        `UPDATE ows_admin_notes
+            SET status = $1,
+                is_archived = $2,
+                completed_at = CASE WHEN $1 = 'done' THEN COALESCE(completed_at, NOW()) ELSE NULL END,
+                updated_by = $3,
+                updated_at = NOW()
+          WHERE id = $4`,
+        [status, isArchived, actor, note.id]
+      );
+      reverted = true;
+    }
+    await pool.query(
+      `UPDATE ows_admin_decision_ideas
+          SET applied_outcome = '',
+              applied_status = '',
+              applied_archived = NULL,
+              previous_status = '',
+              previous_archived = NULL,
+              applied_at = NULL
+        WHERE decision_id = $1 AND note_id = $2`,
+      [decisionId, note.id]
+    );
+    updates.push({
+      ...note,
+      status,
+      is_archived: isArchived,
+      outcome: String(row.applied_outcome || ''),
+      reverted
+    });
+  }
+  return updates;
+}
+
+async function owsDecisionLinkIdeas(decision, ids, req, actor) {
+  const { rows } = await pool.query('SELECT * FROM ows_admin_notes WHERE id = ANY($1::bigint[])', [ids]);
+  const byId = new Map(rows.map((row) => [Number(row.id), row]));
+  const missing = ids.filter((id) => !byId.has(id));
+  if (missing.length) {
+    return { status: 404, error: `No encontré ${missing.length === 1 ? 'la idea' : 'las ideas'} #${missing.join(', #')}.` };
+  }
+  const nonIdeas = ids.filter((id) => String(byId.get(id).note_type || '') !== 'idea');
+  if (nonIdeas.length) {
+    return { status: 400, error: `${nonIdeas.length === 1 ? 'La nota' : 'Las notas'} #${nonIdeas.join(', #')} no ${nonIdeas.length === 1 ? 'es una idea' : 'son ideas'}.` };
+  }
+  const denied = ids.filter((id) => !owsNoteCanAccess(byId.get(id), req));
+  if (denied.length) {
+    return { status: 403, error: `No tenés acceso a ${denied.length === 1 ? 'la idea' : 'las ideas'} #${denied.join(', #')}.` };
+  }
+
+  const { rows: inserted } = await pool.query(
+    `INSERT INTO ows_admin_decision_ideas (decision_id, note_id, created_by)
+     SELECT $1, item, $3
+       FROM UNNEST($2::bigint[]) AS item
+     ON CONFLICT (decision_id, note_id) DO NOTHING
+     RETURNING note_id`,
+    [decision.id, ids, actor]
+  );
+  const linkedIds = inserted.map((row) => Number(row.note_id)).filter((id) => id > 0);
+
+  let applied = [];
+  if (decision.status === 'decided' && linkedIds.length) {
+    applied = await owsDecisionApplyOutcome(decision, actor, linkedIds);
+  }
+  return { linkedIds, applied };
+}
+
+async function owsDecisionUnlinkIdeas(decisionId, ids) {
+  const { rows } = await pool.query(
+    `DELETE FROM ows_admin_decision_ideas
+      WHERE decision_id = $1 AND note_id = ANY($2::bigint[])
+      RETURNING note_id`,
+    [decisionId, ids]
+  );
+  return rows.map((row) => Number(row.note_id)).filter((id) => id > 0);
 }
 
 function mapOwsAdminNoteCategoryRow(row) {
@@ -51767,8 +52149,10 @@ app.get('/ows-admin/decisions', async (req, res) => {
 
     params.push(limit, offset);
     const { rows } = await pool.query(
-      `SELECT * FROM ows_admin_decisions ${whereSql}
-        ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, updated_at DESC, id DESC
+      `SELECT d.*,
+              (SELECT COUNT(*)::int FROM ows_admin_decision_ideas di WHERE di.decision_id = d.id) AS idea_count
+         FROM ows_admin_decisions d ${whereSql}
+        ORDER BY CASE WHEN d.status = 'pending' THEN 0 ELSE 1 END, d.updated_at DESC, d.id DESC
         LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
@@ -51808,7 +52192,9 @@ app.get('/ows-admin/decisions/:id', async (req, res) => {
     await ensureOwsAdminNotesTables();
     const decision = await owsDecisionFetchById(id);
     if (!decision) return res.status(404).json({ error: 'Decisión no encontrada.' });
-    return res.json({ success: true, decision });
+    const ideas = await owsDecisionLinkedIdeas(id);
+    decision.idea_count = ideas.length;
+    return res.json({ success: true, decision, ideas });
   } catch (err) {
     console.error('Error en GET /ows-admin/decisions/:id:', err);
     return res.status(500).json({ error: 'No se pudo cargar la decisión.' });
@@ -51824,14 +52210,16 @@ app.post('/ows-admin/decisions', async (req, res) => {
     if (!title) return res.status(400).json({ error: 'El título de la decisión es obligatorio.' });
     const parsed = parseOwsDecisionOptions(input.options);
     if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const parsedOutcomes = parseOwsDecisionOutcomes(input.outcomes, parsed.options);
+    if (parsedOutcomes.error) return res.status(400).json({ error: parsedOutcomes.error });
     const body = owsNoteBody(input.body, 20000);
     const actor = owsNoteActor(req);
 
     const { rows } = await pool.query(
-      `INSERT INTO ows_admin_decisions (title, body, options, status, created_by, updated_by)
-       VALUES ($1, $2, $3::jsonb, 'pending', $4, $4)
+      `INSERT INTO ows_admin_decisions (title, body, options, outcomes, status, created_by, updated_by)
+       VALUES ($1, $2, $3::jsonb, $4::jsonb, 'pending', $5, $5)
        RETURNING *`,
-      [title, body, JSON.stringify(parsed.options), actor]
+      [title, body, JSON.stringify(parsed.options), JSON.stringify(parsedOutcomes.outcomes), actor]
     );
     const decision = mapOwsAdminDecisionRow(rows[0]);
     await logAdminActivity({
@@ -51875,17 +52263,30 @@ app.patch('/ows-admin/decisions/:id', async (req, res) => {
       options = parsed.options;
     }
 
+    let outcomes = existing.outcomes;
+    if (has('outcomes')) {
+      if (existing.status === 'decided') {
+        return res.status(409).json({ error: 'La decisión ya está resuelta. Reabrila para cambiar el destino de las ideas.' });
+      }
+      const parsed = parseOwsDecisionOutcomes(input.outcomes, options);
+      if (parsed.error) return res.status(400).json({ error: parsed.error });
+      outcomes = parsed.outcomes;
+    } else if (has('options') && options.length !== existing.options.length) {
+      outcomes = options.map(() => '');
+    }
+
     const actor = owsNoteActor(req);
     const { rows } = await pool.query(
       `UPDATE ows_admin_decisions
           SET title = $1,
               body = $2,
               options = $3::jsonb,
-              updated_by = $4,
+              outcomes = $4::jsonb,
+              updated_by = $5,
               updated_at = NOW()
-        WHERE id = $5
+        WHERE id = $6
         RETURNING *`,
-      [title, body, JSON.stringify(options), actor, id]
+      [title, body, JSON.stringify(options), JSON.stringify(outcomes), actor, id]
     );
     const decision = mapOwsAdminDecisionRow(rows[0]);
     await logAdminActivity({
@@ -51945,15 +52346,17 @@ app.post('/ows-admin/decisions/:id/decide', async (req, res) => {
       [choiceIndex, choiceText, note, actor, id]
     );
     const decision = mapOwsAdminDecisionRow(rows[0]);
+    const ideas = await owsDecisionApplyOutcome(decision, actor);
+    decision.idea_count = ideas.length;
     await logAdminActivity({
       action: 'decide',
       entityType: 'admin_decision',
       entityId: String(id),
       entityName: decision.title,
       adminName: actor,
-      meta: { choice_index: choiceIndex, choice_text: choiceText }
+      meta: { choice_index: choiceIndex, choice_text: choiceText, linked_ideas: ideas.length }
     });
-    return res.json({ success: true, decision });
+    return res.json({ success: true, decision, ideas });
   } catch (err) {
     console.error('Error en POST /ows-admin/decisions/:id/decide:', err);
     return res.status(500).json({ error: 'No se pudo resolver la decisión.' });
@@ -51983,17 +52386,117 @@ app.post('/ows-admin/decisions/:id/reopen', async (req, res) => {
     );
     if (!rows.length) return res.status(404).json({ error: 'Decisión no encontrada.' });
     const decision = mapOwsAdminDecisionRow(rows[0]);
+    const ideas = await owsDecisionRevertOutcome(id, actor);
+    decision.idea_count = ideas.length;
     await logAdminActivity({
       action: 'reopen',
       entityType: 'admin_decision',
       entityId: String(id),
       entityName: decision.title,
-      adminName: actor
+      adminName: actor,
+      meta: { linked_ideas: ideas.length }
     });
-    return res.json({ success: true, decision });
+    return res.json({ success: true, decision, ideas });
   } catch (err) {
     console.error('Error en POST /ows-admin/decisions/:id/reopen:', err);
     return res.status(500).json({ error: 'No se pudo reabrir la decisión.' });
+  }
+});
+
+app.post('/ows-admin/decisions/:id/ideas', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const id = owsNoteIdParam(req);
+  if (!id) return res.status(400).json({ error: 'Decisión inválida.' });
+  try {
+    await ensureOwsAdminNotesTables();
+    const decision = await owsDecisionFetchById(id);
+    if (!decision) return res.status(404).json({ error: 'Decisión no encontrada.' });
+    const input = req.body && typeof req.body === 'object' ? req.body : {};
+    const rawIds = Array.isArray(input.ids) ? input.ids : String(input.ids || '').split(/[\s,;]+/);
+    const ids = Array.from(new Set(
+      rawIds.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0)
+    )).slice(0, 200);
+    if (!ids.length) return res.status(400).json({ error: 'No hay ideas para vincular.' });
+
+    const actor = owsNoteActor(req);
+    if (Object.prototype.hasOwnProperty.call(input, 'outcomes')) {
+      if (decision.status === 'decided') {
+        return res.status(409).json({ error: 'La decisión ya está resuelta. Reabrila para cambiar el destino de las ideas.' });
+      }
+      const parsed = parseOwsDecisionOutcomes(input.outcomes, decision.options);
+      if (parsed.error) return res.status(400).json({ error: parsed.error });
+      const updated = await pool.query(
+        `UPDATE ows_admin_decisions
+            SET outcomes = $1::jsonb, updated_by = $2, updated_at = NOW()
+          WHERE id = $3
+          RETURNING *`,
+        [JSON.stringify(parsed.outcomes), actor, id]
+      );
+      Object.assign(decision, mapOwsAdminDecisionRow(updated.rows[0]));
+    }
+
+    const linked = await owsDecisionLinkIdeas(decision, ids, req, actor);
+    if (linked.error) return res.status(linked.status || 400).json({ error: linked.error });
+    const ideas = await owsDecisionLinkedIdeas(id);
+    decision.idea_count = ideas.length;
+    await logAdminActivity({
+      action: 'link_ideas',
+      entityType: 'admin_decision',
+      entityId: String(id),
+      entityName: decision.title,
+      adminName: actor,
+      meta: {
+        idea_ids: ids.slice(0, 40),
+        linked_count: linked.linkedIds.length,
+        applied_count: linked.applied.length
+      }
+    });
+    return res.json({
+      success: true,
+      decision,
+      ideas,
+      linked: linked.linkedIds,
+      applied: linked.applied
+    });
+  } catch (err) {
+    console.error('Error en POST /ows-admin/decisions/:id/ideas:', err);
+    return res.status(500).json({ error: 'No se pudieron vincular las ideas.' });
+  }
+});
+
+app.delete('/ows-admin/decisions/:id/ideas', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const id = owsNoteIdParam(req);
+  if (!id) return res.status(400).json({ error: 'Decisión inválida.' });
+  try {
+    await ensureOwsAdminNotesTables();
+    const decision = await owsDecisionFetchById(id);
+    if (!decision) return res.status(404).json({ error: 'Decisión no encontrada.' });
+    const input = req.body && typeof req.body === 'object' ? req.body : {};
+    const rawIds = Array.isArray(input.ids) ? input.ids : String(input.ids || '').split(/[\s,;]+/);
+    const ids = Array.from(new Set(
+      rawIds.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0)
+    )).slice(0, 200);
+    if (!ids.length) return res.status(400).json({ error: 'No hay ideas para desvincular.' });
+
+    const actor = owsNoteActor(req);
+    const revert = input.revert === true;
+    const restored = revert ? await owsDecisionRevertOutcome(id, actor, ids) : [];
+    const removed = await owsDecisionUnlinkIdeas(id, ids);
+    const ideas = await owsDecisionLinkedIdeas(id);
+    decision.idea_count = ideas.length;
+    await logAdminActivity({
+      action: 'unlink_ideas',
+      entityType: 'admin_decision',
+      entityId: String(id),
+      entityName: decision.title,
+      adminName: actor,
+      meta: { idea_ids: ids.slice(0, 40), removed_count: removed.length, reverted: revert }
+    });
+    return res.json({ success: true, decision, ideas, removed, restored, reverted: revert });
+  } catch (err) {
+    console.error('Error en DELETE /ows-admin/decisions/:id/ideas:', err);
+    return res.status(500).json({ error: 'No se pudieron desvincular las ideas.' });
   }
 });
 

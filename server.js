@@ -51748,12 +51748,12 @@ app.get('/ows-admin/decisions', async (req, res) => {
     const status = String(req.query.status || 'all').trim().toLowerCase();
     if (status === 'pending' || status === 'decided') {
       params.push(status);
-      where.push(`status = ${params.length}`);
+      where.push(`status = $${params.length}`);
     }
     const search = owsNoteText(req.query.q, 200);
     if (search) {
       params.push(`%${search}%`);
-      where.push(`(title ILIKE ${params.length} OR body ILIKE ${params.length})`);
+      where.push(`(title ILIKE $${params.length} OR body ILIKE $${params.length})`);
     }
     const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
     const offset = Math.max(0, Number(req.query.offset) || 0);
@@ -51769,7 +51769,7 @@ app.get('/ows-admin/decisions', async (req, res) => {
     const { rows } = await pool.query(
       `SELECT * FROM ows_admin_decisions ${whereSql}
         ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, updated_at DESC, id DESC
-        LIMIT ${params.length - 1} OFFSET ${params.length}`,
+        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
 

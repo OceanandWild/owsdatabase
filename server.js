@@ -51028,6 +51028,7 @@ async function owsNoteMetaPayload(req) {
   const stats = {
     total: Number(statsRow.total) || 0,
     active: Number(statsRow.active) || 0,
+    unplanned: Number(statsRow.unplanned) || 0,
     archived: Number(statsRow.archived) || 0,
     open: Number(statsRow.open) || 0,
     doing: Number(statsRow.doing) || 0,

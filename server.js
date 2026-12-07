@@ -50244,7 +50244,7 @@ app.post('/multiplayer/candy/leave', (req, res) => {
 
 const OWS_NOTE_TYPES = new Set(['note', 'task', 'idea', 'reference']);
 const OWS_NOTE_STATUSES = new Set(['open', 'doing', 'done']);
-const OWS_NOTE_PRIORITIES = new Set(['low', 'normal', 'high', 'urgent']);
+const OWS_NOTE_PRIORITIES = new Set(['low', 'normal', 'high', 'urgent', 'ultra']);
 const OWS_NOTE_STORY_MODES = new Set(['none', 'seasons', 'chapters']);
 
 let owsAdminNotesTablesReady = false;
@@ -51155,10 +51155,11 @@ app.get('/ows-admin/notes', async (req, res) => {
       title: 'LOWER(n.title) ASC, n.id DESC',
       due: 'n.due_date ASC NULLS LAST, n.due_time ASC NULLS LAST, n.updated_at DESC',
       priority: `CASE n.priority
-                   WHEN 'urgent' THEN 0
-                   WHEN 'high' THEN 1
-                   WHEN 'normal' THEN 2
-                   ELSE 3
+                   WHEN 'ultra' THEN 0
+                   WHEN 'urgent' THEN 1
+                   WHEN 'high' THEN 2
+                   WHEN 'normal' THEN 3
+                   ELSE 4
                  END ASC,
                  n.updated_at DESC`
     };

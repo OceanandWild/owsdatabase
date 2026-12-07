@@ -50325,6 +50325,8 @@ async function ensureOwsAdminNotesTables() {
         links JSONB NOT NULL DEFAULT '[]'::jsonb,
         due_date DATE,
         due_time TIME,
+        start_date DATE,
+        start_time TIME,
         is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
         is_archived BOOLEAN NOT NULL DEFAULT FALSE,
         is_private BOOLEAN NOT NULL DEFAULT FALSE,
@@ -50351,6 +50353,8 @@ async function ensureOwsAdminNotesTables() {
         ADD COLUMN IF NOT EXISTS links JSONB NOT NULL DEFAULT '[]'::jsonb,
         ADD COLUMN IF NOT EXISTS due_date DATE,
         ADD COLUMN IF NOT EXISTS due_time TIME,
+        ADD COLUMN IF NOT EXISTS start_date DATE,
+        ADD COLUMN IF NOT EXISTS start_time TIME,
         ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS is_private BOOLEAN NOT NULL DEFAULT FALSE,
@@ -50378,6 +50382,11 @@ async function ensureOwsAdminNotesTables() {
       CREATE INDEX IF NOT EXISTS idx_ows_admin_notes_due
       ON ows_admin_notes (due_date)
       WHERE due_date IS NOT NULL
+    `).catch(() => {});
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_ows_admin_notes_start
+      ON ows_admin_notes (start_date)
+      WHERE start_date IS NOT NULL
     `).catch(() => {});
 
     owsAdminNotesTablesReady = true;
@@ -50623,6 +50632,8 @@ function mapOwsAdminNoteRow(row) {
     tags,
     checklist,
     links,
+    start_date: row.start_date ? owsNoteDateValue(row.start_date) : null,
+    start_time: row.start_time ? owsNoteTimeValue(row.start_time) : null,
     due_date: row.due_date ? owsNoteDateValue(row.due_date) : null,
     due_time: row.due_time ? owsNoteTimeValue(row.due_time) : null,
     is_pinned: row.is_pinned === true,
@@ -50825,6 +50836,15 @@ async function normalizeOwsNotePayload(input, options = {}) {
       : (projectChanged ? '' : owsNoteText(current.chapter_title, 200));
   }
 
+  const startRaw = pick('start_date', current.start_date);
+  const startDate = startRaw === null || startRaw === undefined || startRaw === ''
+    ? null
+    : owsNoteSqlDate(startRaw);
+  const startTimeRaw = pick('start_time', current.start_time);
+  const startTime = startTimeRaw === null || startTimeRaw === undefined || startTimeRaw === ''
+    ? null
+    : owsNoteTimeValue(startTimeRaw);
+
   const dueRaw = pick('due_date', current.due_date);
   const dueDate = dueRaw === null || dueRaw === undefined || dueRaw === ''
     ? null
@@ -50852,6 +50872,8 @@ async function normalizeOwsNotePayload(input, options = {}) {
     tags: owsNoteTags(pick('tags', current.tags)),
     checklist: owsNoteChecklist(pick('checklist', current.checklist)),
     links: owsNoteLinks(pick('links', current.links)),
+    start_date: startDate,
+    start_time: startDate ? startTime : null,
     due_date: dueDate,
     due_time: dueDate ? dueTime : null,
     is_pinned: normalizeNewsBoolean(pick('is_pinned', current.is_pinned), false),
@@ -51198,22 +51220,26 @@ app.post('/ows-admin/notes', async (req, res) => {
     const actor = owsNoteActor(req);
     const payload = await normalizeOwsNotePayload(req.body || {}, { current: {} });
     if (!payload.title) return res.status(400).json({ error: 'El título es obligatorio.' });
+    if (payload.start_date && payload.due_date
+      && `${payload.start_date} ${payload.start_time || '00:00'}` > `${payload.due_date} ${payload.due_time || '23:59'}`) {
+      return res.status(400).json({ error: 'El inicio no puede ser posterior al vencimiento.' });
+    }
 
     const { rows } = await pool.query(
       `INSERT INTO ows_admin_notes (
          title, body, note_type, status, priority,
          category_id, list_id, project_slug, project_name,
          story_mode, season_number, episode_number, chapter_number, chapter_title,
-         tags, checklist, links, due_date, due_time,
+         tags, checklist, links, due_date, due_time, start_date, start_time,
          is_pinned, is_archived, is_private,
          created_by, updated_by, completed_at
        ) VALUES (
          $1, $2, $3, $4, $5,
          $6, $7, $8, $9,
          $10, $11, $12, $13, $14,
-         $15::jsonb, $16::jsonb, $17::jsonb, $18, $19,
-         $20, $21, $22,
-         $23, $24, $25
+         $15::jsonb, $16::jsonb, $17::jsonb, $18, $19, $20, $21,
+         $22, $23, $24,
+         $25, $26, $27
        )
        RETURNING id`,
       [
@@ -51236,6 +51262,8 @@ app.post('/ows-admin/notes', async (req, res) => {
         JSON.stringify(payload.links),
         payload.due_date,
         payload.due_time,
+        payload.start_date,
+        payload.start_time,
         payload.is_pinned,
         payload.is_archived,
         payload.is_private,
@@ -51283,6 +51311,10 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
     const actor = owsNoteActor(req);
     const payload = await normalizeOwsNotePayload(req.body || {}, { current: existing });
     if (!payload.title) return res.status(400).json({ error: 'El título es obligatorio.' });
+    if (payload.start_date && payload.due_date
+      && `${payload.start_date} ${payload.start_time || '00:00'}` > `${payload.due_date} ${payload.due_time || '23:59'}`) {
+      return res.status(400).json({ error: 'El inicio no puede ser posterior al vencimiento.' });
+    }
 
     let completedAt = existing.completed_at || null;
     if (payload.status === 'done' && existing.status !== 'done') completedAt = new Date().toISOString();
@@ -51309,13 +51341,15 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
          links = $17::jsonb,
          due_date = $18,
          due_time = $19,
-         is_pinned = $20,
-         is_archived = $21,
-         is_private = $22,
-         updated_by = $23,
-         completed_at = $24,
+         start_date = $20,
+         start_time = $21,
+         is_pinned = $22,
+         is_archived = $23,
+         is_private = $24,
+         updated_by = $25,
+         completed_at = $26,
          updated_at = NOW()
-       WHERE id = $25`,
+       WHERE id = $27`,
       [
         payload.title,
         payload.body,
@@ -51336,6 +51370,8 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
         JSON.stringify(payload.links),
         payload.due_date,
         payload.due_time,
+        payload.start_date,
+        payload.start_time,
         payload.is_pinned,
         payload.is_archived,
         payload.is_private,

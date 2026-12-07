@@ -50330,6 +50330,7 @@ async function ensureOwsAdminNotesTables() {
         is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
         is_archived BOOLEAN NOT NULL DEFAULT FALSE,
         is_private BOOLEAN NOT NULL DEFAULT FALSE,
+        is_unplanned BOOLEAN NOT NULL DEFAULT FALSE,
         created_by TEXT NOT NULL DEFAULT 'OceanandWild',
         updated_by TEXT NOT NULL DEFAULT 'OceanandWild',
         completed_at TIMESTAMPTZ,
@@ -50358,6 +50359,7 @@ async function ensureOwsAdminNotesTables() {
         ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS is_private BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS is_unplanned BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS updated_by TEXT NOT NULL DEFAULT 'OceanandWild'
     `).catch((err) => console.warn('[OWS Notas] Migración idempotente:', err.message));
@@ -50365,6 +50367,10 @@ async function ensureOwsAdminNotesTables() {
     await pool.query(`
       CREATE INDEX IF NOT EXISTS idx_ows_admin_notes_active
       ON ows_admin_notes (is_archived, is_pinned, updated_at DESC)
+    `).catch(() => {});
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_ows_admin_notes_unplanned
+      ON ows_admin_notes (is_unplanned, is_archived)
     `).catch(() => {});
     await pool.query(`
       CREATE INDEX IF NOT EXISTS idx_ows_admin_notes_category
@@ -50639,6 +50645,7 @@ function mapOwsAdminNoteRow(row) {
     is_pinned: row.is_pinned === true,
     is_archived: row.is_archived === true,
     is_private: row.is_private === true,
+    is_unplanned: row.is_unplanned === true,
     created_by: String(row.created_by || 'OceanandWild'),
     updated_by: String(row.updated_by || row.created_by || 'OceanandWild'),
     completed_at: row.completed_at ? new Date(row.completed_at).toISOString() : null,
@@ -50854,6 +50861,9 @@ async function normalizeOwsNotePayload(input, options = {}) {
     ? null
     : owsNoteTimeValue(dueTimeRaw);
 
+  const isUnplanned = normalizeNewsBoolean(pick('is_unplanned', current.is_unplanned), false)
+    && !startDate && !dueDate;
+
   return {
     title,
     body: content,
@@ -50878,7 +50888,8 @@ async function normalizeOwsNotePayload(input, options = {}) {
     due_time: dueDate ? dueTime : null,
     is_pinned: normalizeNewsBoolean(pick('is_pinned', current.is_pinned), false),
     is_archived: normalizeNewsBoolean(pick('is_archived', current.is_archived), false),
-    is_private: normalizeNewsBoolean(pick('is_private', current.is_private), false)
+    is_private: normalizeNewsBoolean(pick('is_private', current.is_private), false),
+    is_unplanned: isUnplanned
   };
 }
 
@@ -50913,7 +50924,7 @@ async function owsNoteCountsBy(column, req) {
   const { rows } = await pool.query(
     `SELECT ${column} AS id, COUNT(*)::int AS count
        FROM ows_admin_notes n
-      WHERE n.is_archived = FALSE AND n.${column} IS NOT NULL${privacy}
+      WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.${column} IS NOT NULL${privacy}
       GROUP BY ${column}`,
     params
   );
@@ -50933,19 +50944,21 @@ async function owsNoteMetaPayload(req) {
     pool.query(
       `SELECT
          COUNT(*)::int AS total,
-         COUNT(*) FILTER (WHERE n.is_archived = FALSE)::int AS active,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE)::int AS active,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = TRUE)::int AS unplanned,
          COUNT(*) FILTER (WHERE n.is_archived = TRUE)::int AS archived,
-         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.status = 'open')::int AS open,
-         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.status = 'doing')::int AS doing,
-         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.status = 'done')::int AS done,
-         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_pinned = TRUE)::int AS pinned,
-         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_private = TRUE)::int AS private,
-         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.note_type = 'task')::int AS tasks,
-         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.note_type = 'idea')::int AS ideas,
-         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.category_id IS NULL)::int AS uncategorized,
-         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.list_id IS NULL)::int AS unlisted,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.status = 'open')::int AS open,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.status = 'doing')::int AS doing,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.status = 'done')::int AS done,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.is_pinned = TRUE)::int AS pinned,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.is_private = TRUE)::int AS private,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.note_type = 'task')::int AS tasks,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.note_type = 'idea')::int AS ideas,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.category_id IS NULL)::int AS uncategorized,
+         COUNT(*) FILTER (WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.list_id IS NULL)::int AS unlisted,
          COUNT(*) FILTER (
            WHERE n.is_archived = FALSE
+             AND n.is_unplanned = FALSE
              AND n.status <> 'done'
              AND n.due_date IS NOT NULL
              AND n.due_date < CURRENT_DATE
@@ -50958,7 +50971,7 @@ async function owsNoteMetaPayload(req) {
       `SELECT tag, COUNT(*)::int AS count
          FROM ows_admin_notes n,
               LATERAL jsonb_array_elements_text(n.tags) AS tag
-        WHERE n.is_archived = FALSE${privacy}
+        WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE${privacy}
         GROUP BY tag
         ORDER BY count DESC, tag ASC
         LIMIT 200`,
@@ -50967,7 +50980,7 @@ async function owsNoteMetaPayload(req) {
     pool.query(
       `SELECT n.created_by AS name, COUNT(*)::int AS count
          FROM ows_admin_notes n
-        WHERE n.is_archived = FALSE${privacy}
+        WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE${privacy}
         GROUP BY n.created_by
         ORDER BY count DESC, name ASC
         LIMIT 100`,
@@ -50978,7 +50991,7 @@ async function owsNoteMetaPayload(req) {
     pool.query(
       `SELECT n.project_slug, MAX(n.project_name) AS project_name, COUNT(*)::int AS count
          FROM ows_admin_notes n
-        WHERE n.is_archived = FALSE AND n.project_slug <> ''${privacy}
+        WHERE n.is_archived = FALSE AND n.is_unplanned = FALSE AND n.project_slug <> ''${privacy}
         GROUP BY n.project_slug`,
       privacyParams
     )
@@ -51083,6 +51096,19 @@ app.get('/ows-admin/notes', async (req, res) => {
     }
 
     const view = String(req.query.view || '').toLowerCase();
+    const unplannedFilter = String(req.query.unplanned == null ? '' : req.query.unplanned).toLowerCase();
+    const wantsUnplanned = view === 'unplanned'
+      || unplannedFilter === '1'
+      || unplannedFilter === 'true'
+      || unplannedFilter === 'only';
+    if (wantsUnplanned) {
+      where.push('n.is_unplanned = TRUE');
+    } else if (unplannedFilter === '0' || unplannedFilter === 'false') {
+      where.push('n.is_unplanned = FALSE');
+    } else if (unplannedFilter !== 'all' && archived === '0') {
+      // Las no planeadas viven fuera del tablero activo por defecto.
+      where.push('n.is_unplanned = FALSE');
+    }
     if (view === 'pinned') where.push('n.is_pinned = TRUE');
     else if (view === 'tasks') where.push(`n.note_type = 'task'`);
     else if (view === 'ideas') where.push(`n.note_type = 'idea'`);
@@ -51232,15 +51258,15 @@ app.post('/ows-admin/notes', async (req, res) => {
          category_id, list_id, project_slug, project_name,
          story_mode, season_number, episode_number, chapter_number, chapter_title,
          tags, checklist, links, due_date, due_time, start_date, start_time,
-         is_pinned, is_archived, is_private,
+         is_pinned, is_archived, is_private, is_unplanned,
          created_by, updated_by, completed_at
        ) VALUES (
          $1, $2, $3, $4, $5,
          $6, $7, $8, $9,
          $10, $11, $12, $13, $14,
          $15::jsonb, $16::jsonb, $17::jsonb, $18, $19, $20, $21,
-         $22, $23, $24,
-         $25, $26, $27
+         $22, $23, $24, $25,
+         $26, $27, $28
        )
        RETURNING id`,
       [
@@ -51268,6 +51294,7 @@ app.post('/ows-admin/notes', async (req, res) => {
         payload.is_pinned,
         payload.is_archived,
         payload.is_private,
+        payload.is_unplanned,
         actor,
         actor,
         payload.status === 'done' ? new Date().toISOString() : null
@@ -51347,10 +51374,11 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
          is_pinned = $22,
          is_archived = $23,
          is_private = $24,
-         updated_by = $25,
-         completed_at = $26,
+         is_unplanned = $25,
+         updated_by = $26,
+         completed_at = $27,
          updated_at = NOW()
-       WHERE id = $27`,
+       WHERE id = $28`,
       [
         payload.title,
         payload.body,
@@ -51376,6 +51404,7 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
         payload.is_pinned,
         payload.is_archived,
         payload.is_private,
+        payload.is_unplanned,
         actor,
         completedAt,
         id

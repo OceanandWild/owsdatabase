@@ -50398,6 +50398,7 @@ async function ensureOwsAdminNotesTables() {
         created_by TEXT NOT NULL DEFAULT 'OceanandWild',
         updated_by TEXT NOT NULL DEFAULT 'OceanandWild',
         completed_at TIMESTAMPTZ,
+        work_started_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
@@ -50425,6 +50426,7 @@ async function ensureOwsAdminNotesTables() {
         ADD COLUMN IF NOT EXISTS is_private BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS is_unplanned BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS work_started_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS updated_by TEXT NOT NULL DEFAULT 'OceanandWild'
     `).catch((err) => console.warn('[OWS Notas] Migración idempotente:', err.message));
 
@@ -50766,6 +50768,7 @@ function mapOwsAdminNoteRow(row) {
     created_by: String(row.created_by || 'OceanandWild'),
     updated_by: String(row.updated_by || row.created_by || 'OceanandWild'),
     completed_at: row.completed_at ? new Date(row.completed_at).toISOString() : null,
+    work_started_at: row.work_started_at ? new Date(row.work_started_at).toISOString() : null,
     created_at: row.created_at ? new Date(row.created_at).toISOString() : null,
     updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null
   };
@@ -51356,6 +51359,13 @@ async function normalizeOwsNotePayload(input, options = {}) {
   const isUnplanned = normalizeNewsBoolean(pick('is_unplanned', current.is_unplanned), false)
     && !startDate && !dueDate;
 
+  const workStartedRaw = pick('work_started_at', current.work_started_at);
+  let workStartedAt = null;
+  if (workStartedRaw !== null && workStartedRaw !== undefined && String(workStartedRaw).trim() !== '') {
+    const parsedWorkStart = new Date(String(workStartedRaw));
+    if (!Number.isNaN(parsedWorkStart.getTime())) workStartedAt = parsedWorkStart.toISOString();
+  }
+
   return {
     title,
     body: content,
@@ -51381,7 +51391,8 @@ async function normalizeOwsNotePayload(input, options = {}) {
     is_pinned: normalizeNewsBoolean(pick('is_pinned', current.is_pinned), false),
     is_archived: normalizeNewsBoolean(pick('is_archived', current.is_archived), false),
     is_private: normalizeNewsBoolean(pick('is_private', current.is_private), false),
-    is_unplanned: isUnplanned
+    is_unplanned: isUnplanned,
+    work_started_at: workStartedAt
   };
 }
 
@@ -51745,6 +51756,10 @@ app.post('/ows-admin/notes', async (req, res) => {
       return res.status(400).json({ error: 'El inicio no puede ser posterior al vencimiento.' });
     }
 
+    const workStartedAt = payload.work_started_at
+      ? new Date(payload.work_started_at).toISOString()
+      : (payload.status === 'doing' ? new Date().toISOString() : null);
+
     const { rows } = await pool.query(
       `INSERT INTO ows_admin_notes (
          title, body, note_type, status, priority,
@@ -51752,14 +51767,14 @@ app.post('/ows-admin/notes', async (req, res) => {
          story_mode, season_number, episode_number, chapter_number, chapter_title,
          tags, checklist, links, due_date, due_time, start_date, start_time,
          is_pinned, is_archived, is_private, is_unplanned,
-         created_by, updated_by, completed_at
+         created_by, updated_by, completed_at, work_started_at
        ) VALUES (
          $1, $2, $3, $4, $5,
          $6, $7, $8, $9,
          $10, $11, $12, $13, $14,
          $15::jsonb, $16::jsonb, $17::jsonb, $18, $19, $20, $21,
          $22, $23, $24, $25,
-         $26, $27, $28
+         $26, $27, $28, $29
        )
        RETURNING id`,
       [
@@ -51790,7 +51805,8 @@ app.post('/ows-admin/notes', async (req, res) => {
         payload.is_unplanned,
         actor,
         actor,
-        payload.status === 'done' ? new Date().toISOString() : null
+        payload.status === 'done' ? new Date().toISOString() : null,
+        workStartedAt
       ]
     );
 
@@ -51841,6 +51857,14 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
     if (payload.status === 'done' && existing.status !== 'done') completedAt = new Date().toISOString();
     if (payload.status !== 'done') completedAt = null;
 
+    // El inicio de trabajo se sella solo al pasar a "en curso" y se conserva
+    // al completar. Un valor explícito en el body siempre manda.
+    const workStartProvided = Object.prototype.hasOwnProperty.call(req.body || {}, 'work_started_at');
+    let workStartedAt = payload.work_started_at ? new Date(payload.work_started_at) : null;
+    if (!workStartProvided && payload.status === 'open' && existing.status !== 'open') workStartedAt = null;
+    else if (!workStartProvided && payload.status === 'doing'
+      && (existing.status !== 'doing' || !workStartedAt)) workStartedAt = new Date();
+
     await pool.query(
       `UPDATE ows_admin_notes SET
          title = $1,
@@ -51870,8 +51894,9 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
          is_unplanned = $25,
          updated_by = $26,
          completed_at = $27,
+         work_started_at = $28,
          updated_at = NOW()
-       WHERE id = $28`,
+       WHERE id = $29`,
       [
         payload.title,
         payload.body,
@@ -51900,6 +51925,7 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
         payload.is_unplanned,
         actor,
         completedAt,
+        workStartedAt,
         id
       ]
     );
@@ -52001,6 +52027,11 @@ app.post('/ows-admin/notes/bulk', async (req, res) => {
       const actorParam = addParam(actor);
       sql = `UPDATE ows_admin_notes
                 SET status = ${statusParam},
+                    work_started_at = CASE
+                      WHEN ${statusParam} = 'open' THEN NULL
+                      WHEN ${statusParam} = 'doing' AND (status <> 'doing' OR work_started_at IS NULL) THEN NOW()
+                      ELSE work_started_at
+                    END,
                     completed_at = CASE WHEN ${statusParam} = 'done' THEN NOW() ELSE NULL END,
                     updated_by = ${actorParam},
                     updated_at = NOW()

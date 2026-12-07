@@ -50244,6 +50244,8 @@ app.post('/multiplayer/candy/leave', (req, res) => {
 
 const OWS_NOTE_TYPES = new Set(['note', 'task', 'idea', 'reference']);
 const OWS_NOTE_STATUSES = new Set(['open', 'doing', 'done']);
+const OWS_DECISION_MAX_OPTIONS = 10;
+const OWS_DECISION_STATUSES = new Set(['pending', 'decided']);
 const OWS_NOTE_PRIORITIES = new Set(['low', 'normal', 'high', 'urgent', 'ultra']);
 const OWS_NOTE_STORY_MODES = new Set(['none', 'seasons', 'chapters']);
 
@@ -50393,6 +50395,32 @@ async function ensureOwsAdminNotesTables() {
       CREATE INDEX IF NOT EXISTS idx_ows_admin_notes_start
       ON ows_admin_notes (start_date)
       WHERE start_date IS NOT NULL
+    `).catch(() => {});
+
+    // Decisiones: una pregunta con varias respuestas posibles que queda
+    // pendiente hasta que se elige una. Comparten el espacio del panel pero
+    // viven en su propia tabla para no mezclarse con las notas.
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS ows_admin_decisions (
+        id BIGSERIAL PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        options JSONB NOT NULL DEFAULT '[]'::jsonb,
+        status TEXT NOT NULL DEFAULT 'pending',
+        choice_index INTEGER,
+        choice_text TEXT NOT NULL DEFAULT '',
+        decision_note TEXT NOT NULL DEFAULT '',
+        decided_by TEXT NOT NULL DEFAULT '',
+        decided_at TIMESTAMPTZ,
+        created_by TEXT NOT NULL DEFAULT 'OceanandWild',
+        updated_by TEXT NOT NULL DEFAULT 'OceanandWild',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_ows_admin_decisions_status
+      ON ows_admin_decisions (status, updated_at DESC)
     `).catch(() => {});
 
     owsAdminNotesTablesReady = true;
@@ -50652,6 +50680,85 @@ function mapOwsAdminNoteRow(row) {
     created_at: row.created_at ? new Date(row.created_at).toISOString() : null,
     updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null
   };
+}
+
+/* ── Decisiones: mapeo y validación ─────────────────────────────────── */
+
+function owsDecisionOptionsFromValue(value) {
+  return owsNoteJsonArray(value)
+    .map((item) => {
+      if (typeof item === 'string') return item;
+      if (item && typeof item === 'object') return item.text || item.label || '';
+      return '';
+    })
+    .map((text) => owsNoteText(text, 240))
+    .filter(Boolean)
+    .slice(0, OWS_DECISION_MAX_OPTIONS);
+}
+
+function mapOwsAdminDecisionRow(row) {
+  if (!row) return null;
+  const status = OWS_DECISION_STATUSES.has(String(row.status || '')) ? String(row.status) : 'pending';
+  const choiceIndex = row.choice_index == null ? null : Number(row.choice_index);
+  return {
+    id: Number(row.id || 0),
+    title: String(row.title || ''),
+    body: String(row.body || ''),
+    options: owsDecisionOptionsFromValue(row.options),
+    status,
+    choice_index: Number.isInteger(choiceIndex) && choiceIndex > 0 ? choiceIndex : null,
+    choice_text: String(row.choice_text || ''),
+    decision_note: String(row.decision_note || ''),
+    decided_by: String(row.decided_by || ''),
+    decided_at: row.decided_at ? new Date(row.decided_at).toISOString() : null,
+    created_by: String(row.created_by || 'OceanandWild'),
+    updated_by: String(row.updated_by || row.created_by || 'OceanandWild'),
+    created_at: row.created_at ? new Date(row.created_at).toISOString() : null,
+    updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null
+  };
+}
+
+function parseOwsDecisionOptions(value) {
+  const raw = owsNoteJsonArray(value);
+  const options = [];
+  for (const item of raw) {
+    const text = owsNoteText(
+      typeof item === 'string' ? item : (item && typeof item === 'object' ? (item.text || item.label) : ''),
+      240
+    );
+    if (!text) continue;
+    if (options.some((option) => option.toLowerCase() === text.toLowerCase())) {
+      return { error: `La respuesta "${text}" está repetida.` };
+    }
+    options.push(text);
+  }
+  if (options.length < 2) return { error: 'La decisión necesita al menos 2 respuestas.' };
+  if (options.length > OWS_DECISION_MAX_OPTIONS) {
+    return { error: `La decisión admite hasta ${OWS_DECISION_MAX_OPTIONS} respuestas.` };
+  }
+  return { options };
+}
+
+function owsDecisionChoiceIndex(decision, choice) {
+  const options = Array.isArray(decision && decision.options) ? decision.options : [];
+  const raw = String(choice == null ? '' : choice).trim();
+  if (/^\d+$/.test(raw)) {
+    const index = Number(raw);
+    return index >= 1 && index <= options.length ? index : 0;
+  }
+  if (!raw) return 0;
+  const normalized = raw.toLowerCase();
+  const exact = options.findIndex((option) => String(option).toLowerCase() === normalized);
+  if (exact >= 0) return exact + 1;
+  const partial = options
+    .map((option, index) => ({ index: index + 1, text: String(option).toLowerCase() }))
+    .filter((item) => item.text.includes(normalized));
+  return partial.length === 1 ? partial[0].index : 0;
+}
+
+async function owsDecisionFetchById(id) {
+  const { rows } = await pool.query('SELECT * FROM ows_admin_decisions WHERE id = $1 LIMIT 1', [id]);
+  return rows.length ? mapOwsAdminDecisionRow(rows[0]) : null;
 }
 
 function mapOwsAdminNoteCategoryRow(row) {
@@ -51629,6 +51736,291 @@ app.put('/ows-admin/notes/projects/:slug', async (req, res) => {
   }
 });
 
+/* ── Decisiones ─────────────────────────────────────────────────────── */
+
+app.get('/ows-admin/decisions', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  try {
+    await ensureOwsAdminNotesTables();
+
+    const params = [];
+    const where = [];
+    const status = String(req.query.status || 'all').trim().toLowerCase();
+    if (status === 'pending' || status === 'decided') {
+      params.push(status);
+      where.push(`status = ${params.length}`);
+    }
+    const search = owsNoteText(req.query.q, 200);
+    if (search) {
+      params.push(`%${search}%`);
+      where.push(`(title ILIKE ${params.length} OR body ILIKE ${params.length})`);
+    }
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+    const countResult = await pool.query(
+      `SELECT COUNT(*)::int AS total FROM ows_admin_decisions ${whereSql}`,
+      params
+    );
+    const total = Number(countResult.rows[0] && countResult.rows[0].total) || 0;
+
+    params.push(limit, offset);
+    const { rows } = await pool.query(
+      `SELECT * FROM ows_admin_decisions ${whereSql}
+        ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, updated_at DESC, id DESC
+        LIMIT ${params.length - 1} OFFSET ${params.length}`,
+      params
+    );
+
+    const statsResult = await pool.query(
+      `SELECT
+         COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
+         COUNT(*) FILTER (WHERE status = 'decided')::int AS decided
+       FROM ows_admin_decisions`
+    );
+    const stats = statsResult.rows[0] || {};
+
+    return res.json({
+      success: true,
+      decisions: rows.map(mapOwsAdminDecisionRow),
+      total,
+      count: rows.length,
+      has_more: offset + rows.length < total,
+      counts: {
+        total: Number(stats.total) || 0,
+        pending: Number(stats.pending) || 0,
+        decided: Number(stats.decided) || 0
+      }
+    });
+  } catch (err) {
+    console.error('Error en GET /ows-admin/decisions:', err);
+    return res.status(500).json({ error: 'No se pudieron cargar las decisiones.' });
+  }
+});
+
+app.get('/ows-admin/decisions/:id', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const id = owsNoteIdParam(req);
+  if (!id) return res.status(400).json({ error: 'Decisión inválida.' });
+  try {
+    await ensureOwsAdminNotesTables();
+    const decision = await owsDecisionFetchById(id);
+    if (!decision) return res.status(404).json({ error: 'Decisión no encontrada.' });
+    return res.json({ success: true, decision });
+  } catch (err) {
+    console.error('Error en GET /ows-admin/decisions/:id:', err);
+    return res.status(500).json({ error: 'No se pudo cargar la decisión.' });
+  }
+});
+
+app.post('/ows-admin/decisions', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  try {
+    await ensureOwsAdminNotesTables();
+    const input = req.body && typeof req.body === 'object' ? req.body : {};
+    const title = owsNoteText(input.title, 200).replace(/\s+/g, ' ');
+    if (!title) return res.status(400).json({ error: 'El título de la decisión es obligatorio.' });
+    const parsed = parseOwsDecisionOptions(input.options);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const body = owsNoteBody(input.body, 20000);
+    const actor = owsNoteActor(req);
+
+    const { rows } = await pool.query(
+      `INSERT INTO ows_admin_decisions (title, body, options, status, created_by, updated_by)
+       VALUES ($1, $2, $3::jsonb, 'pending', $4, $4)
+       RETURNING *`,
+      [title, body, JSON.stringify(parsed.options), actor]
+    );
+    const decision = mapOwsAdminDecisionRow(rows[0]);
+    await logAdminActivity({
+      action: 'create',
+      entityType: 'admin_decision',
+      entityId: String(decision.id),
+      entityName: decision.title,
+      adminName: actor,
+      meta: { options: decision.options.length, status: decision.status }
+    });
+    return res.status(201).json({ success: true, decision });
+  } catch (err) {
+    console.error('Error en POST /ows-admin/decisions:', err);
+    return res.status(500).json({ error: 'No se pudo crear la decisión.' });
+  }
+});
+
+app.patch('/ows-admin/decisions/:id', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const id = owsNoteIdParam(req);
+  if (!id) return res.status(400).json({ error: 'Decisión inválida.' });
+  try {
+    await ensureOwsAdminNotesTables();
+    const existingResult = await pool.query('SELECT * FROM ows_admin_decisions WHERE id = $1 LIMIT 1', [id]);
+    if (!existingResult.rows.length) return res.status(404).json({ error: 'Decisión no encontrada.' });
+    const existing = mapOwsAdminDecisionRow(existingResult.rows[0]);
+    const input = req.body && typeof req.body === 'object' ? req.body : {};
+    const has = (key) => Object.prototype.hasOwnProperty.call(input, key);
+
+    const title = owsNoteText(has('title') ? input.title : existing.title, 200).replace(/\s+/g, ' ');
+    if (!title) return res.status(400).json({ error: 'El título de la decisión es obligatorio.' });
+    const body = owsNoteBody(has('body') ? input.body : existing.body, 20000);
+
+    let options = existing.options;
+    if (has('options')) {
+      if (existing.status === 'decided') {
+        return res.status(409).json({ error: 'La decisión ya está resuelta. Reabrila para cambiar las respuestas.' });
+      }
+      const parsed = parseOwsDecisionOptions(input.options);
+      if (parsed.error) return res.status(400).json({ error: parsed.error });
+      options = parsed.options;
+    }
+
+    const actor = owsNoteActor(req);
+    const { rows } = await pool.query(
+      `UPDATE ows_admin_decisions
+          SET title = $1,
+              body = $2,
+              options = $3::jsonb,
+              updated_by = $4,
+              updated_at = NOW()
+        WHERE id = $5
+        RETURNING *`,
+      [title, body, JSON.stringify(options), actor, id]
+    );
+    const decision = mapOwsAdminDecisionRow(rows[0]);
+    await logAdminActivity({
+      action: 'edit',
+      entityType: 'admin_decision',
+      entityId: String(id),
+      entityName: decision.title,
+      adminName: actor,
+      meta: { fields: Object.keys(input).slice(0, 20) }
+    });
+    return res.json({ success: true, decision });
+  } catch (err) {
+    console.error('Error en PATCH /ows-admin/decisions/:id:', err);
+    return res.status(500).json({ error: 'No se pudo guardar la decisión.' });
+  }
+});
+
+app.post('/ows-admin/decisions/:id/decide', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const id = owsNoteIdParam(req);
+  if (!id) return res.status(400).json({ error: 'Decisión inválida.' });
+  try {
+    await ensureOwsAdminNotesTables();
+    const existingResult = await pool.query('SELECT * FROM ows_admin_decisions WHERE id = $1 LIMIT 1', [id]);
+    if (!existingResult.rows.length) return res.status(404).json({ error: 'Decisión no encontrada.' });
+    const existing = mapOwsAdminDecisionRow(existingResult.rows[0]);
+    if (existing.status === 'decided') {
+      return res.status(409).json({
+        error: `La decisión #${id} ya está resuelta${existing.choice_text ? ` como "${existing.choice_text}"` : ''}. Reabrila para cambiarla.`
+      });
+    }
+
+    const input = req.body && typeof req.body === 'object' ? req.body : {};
+    const choice = input.choice ?? input.choice_index ?? input.answer;
+    const choiceIndex = owsDecisionChoiceIndex(existing, choice);
+    if (!choiceIndex) {
+      return res.status(400).json({
+        error: `La respuesta no coincide con ninguna opción. Opciones: ${existing.options.map((option, index) => `${index + 1}) ${option}`).join(' · ')}`
+      });
+    }
+    const note = owsNoteBody(input.note, 5000).trim();
+    const actor = owsNoteActor(req);
+    const choiceText = existing.options[choiceIndex - 1];
+
+    const { rows } = await pool.query(
+      `UPDATE ows_admin_decisions
+          SET status = 'decided',
+              choice_index = $1,
+              choice_text = $2,
+              decision_note = $3,
+              decided_by = $4,
+              decided_at = NOW(),
+              updated_by = $4,
+              updated_at = NOW()
+        WHERE id = $5
+        RETURNING *`,
+      [choiceIndex, choiceText, note, actor, id]
+    );
+    const decision = mapOwsAdminDecisionRow(rows[0]);
+    await logAdminActivity({
+      action: 'decide',
+      entityType: 'admin_decision',
+      entityId: String(id),
+      entityName: decision.title,
+      adminName: actor,
+      meta: { choice_index: choiceIndex, choice_text: choiceText }
+    });
+    return res.json({ success: true, decision });
+  } catch (err) {
+    console.error('Error en POST /ows-admin/decisions/:id/decide:', err);
+    return res.status(500).json({ error: 'No se pudo resolver la decisión.' });
+  }
+});
+
+app.post('/ows-admin/decisions/:id/reopen', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const id = owsNoteIdParam(req);
+  if (!id) return res.status(400).json({ error: 'Decisión inválida.' });
+  try {
+    await ensureOwsAdminNotesTables();
+    const actor = owsNoteActor(req);
+    const { rows } = await pool.query(
+      `UPDATE ows_admin_decisions
+          SET status = 'pending',
+              choice_index = NULL,
+              choice_text = '',
+              decision_note = '',
+              decided_by = '',
+              decided_at = NULL,
+              updated_by = $1,
+              updated_at = NOW()
+        WHERE id = $2
+        RETURNING *`,
+      [actor, id]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Decisión no encontrada.' });
+    const decision = mapOwsAdminDecisionRow(rows[0]);
+    await logAdminActivity({
+      action: 'reopen',
+      entityType: 'admin_decision',
+      entityId: String(id),
+      entityName: decision.title,
+      adminName: actor
+    });
+    return res.json({ success: true, decision });
+  } catch (err) {
+    console.error('Error en POST /ows-admin/decisions/:id/reopen:', err);
+    return res.status(500).json({ error: 'No se pudo reabrir la decisión.' });
+  }
+});
+
+app.delete('/ows-admin/decisions/:id', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const id = owsNoteIdParam(req);
+  if (!id) return res.status(400).json({ error: 'Decisión inválida.' });
+  try {
+    await ensureOwsAdminNotesTables();
+    const existingResult = await pool.query('SELECT * FROM ows_admin_decisions WHERE id = $1 LIMIT 1', [id]);
+    if (!existingResult.rows.length) return res.status(404).json({ error: 'Decisión no encontrada.' });
+    const existing = existingResult.rows[0];
+    const actor = owsNoteActor(req);
+    await pool.query('DELETE FROM ows_admin_decisions WHERE id = $1', [id]);
+    await logAdminActivity({
+      action: 'delete',
+      entityType: 'admin_decision',
+      entityId: String(id),
+      entityName: String(existing.title || ''),
+      adminName: actor
+    });
+    return res.json({ success: true, deleted: id });
+  } catch (err) {
+    console.error('Error en DELETE /ows-admin/decisions/:id:', err);
+    return res.status(500).json({ error: 'No se pudo eliminar la decisión.' });
+  }
+});
 /* ── Categorías ─────────────────────────────────────────────────────── */
 
 app.get('/ows-admin/note-categories', async (req, res) => {

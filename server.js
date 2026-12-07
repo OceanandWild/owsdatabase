@@ -50876,6 +50876,9 @@ function owsIdeaOutcomeFromOption(value) {
     || text.includes('rechaz') || text.includes('descart') || text.includes('deneg') || text.includes('cancel')) {
     return 'rejected';
   }
+  if (text.includes('mas adelante') || text.includes('para despues') || text.includes('dejar para')) {
+    return 'deferred';
+  }
   if (/(^|\s)(si|dale)(\s|$)/.test(text)
     || text.includes('acept') || text.includes('aprob') || text.includes('adelante') || text.includes('hacer')) {
     return 'accepted';

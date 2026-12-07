@@ -118,60 +118,6 @@ console.log('Ã¢Ã‹Å“Ã‚ÂÃ¯Ã‚Â¸Ã‚Â Usando Cloudinary (Ha
 
 const upload = multer({ storage });
 
-// Rincón Turbopoder: la misma subida acepta fotos de producto (hasta 12) y
-// videos cortos (hasta 2). Cloudinary elige imagen o video según el campo.
-const turbopoderMediaStorage = new CloudinaryStorage({
-  cloudinary: cloudinary,
-  params: (req, file) => {
-    if (file && file.fieldname === 'videos') {
-      return {
-        folder: 'turbopoder/videos',
-        resource_type: 'video',
-        allowed_formats: ['mp4', 'mov', 'webm'],
-        transformation: [{ width: 1280, crop: 'limit', quality: 'auto' }]
-      };
-    }
-    if (file && file.fieldname === 'photos') {
-      return {
-        folder: 'turbopoder/resenas',
-        allowed_formats: ['jpg', 'png', 'jpeg', 'webp'],
-        transformation: [{ width: 1600, crop: 'limit', quality: 'auto' }]
-      };
-    }
-    return {
-      folder: 'turbopoder/productos',
-      allowed_formats: ['jpg', 'png', 'jpeg', 'webp'],
-      transformation: [{ width: 1400, crop: 'limit', quality: 'auto' }]
-    };
-  }
-});
-
-function turbopoderFileFilter(req, file, cb) {
-  if (file.fieldname === 'videos') {
-    if (/^video\//i.test(String(file.mimetype || ''))) return cb(null, true);
-    return cb(new Error('El video debe ser MP4, MOV o WEBM.'));
-  }
-  if (/^image\//i.test(String(file.mimetype || ''))) return cb(null, true);
-  return cb(new Error('Las fotos deben ser JPG, PNG o WebP.'));
-}
-const turbopoderUpload = multer({
-  storage: turbopoderMediaStorage,
-  limits: { fileSize: 100 * 1024 * 1024, files: 14 },
-  fileFilter: turbopoderFileFilter
-});
-// Las reseñas solo llevan fotos: hasta cuatro, de 12 MB como máximo cada una.
-// El filtro es más estricto que el de productos para no mandar formatos que
-// Cloudinary rechaza después (por ejemplo HEIC de iPhone).
-function turbopoderReviewFileFilter(req, file, cb) {
-  if (/^image\/(jpeg|jpg|png|webp)$/i.test(String(file.mimetype || ''))) return cb(null, true);
-  return cb(new Error('Las fotos de la reseña deben ser JPG, PNG o WebP.'));
-}
-const turbopoderReviewUpload = multer({
-  storage: turbopoderMediaStorage,
-  limits: { fileSize: 12 * 1024 * 1024, files: 4 },
-  fileFilter: turbopoderReviewFileFilter
-});
-
 // WildWave avatar uploads (Cloudinary)
 const wildwaveAvatarStorage = new CloudinaryStorage({
   cloudinary: cloudinary,
@@ -432,7 +378,7 @@ app.options(/.*/, cors(corsOptions));
 
 // ===== RINCÓN TURBOPODER (API multitienda) =====
 // Monta /turbopoder con tablas propias turbopoder_*; no toca el resto del backend.
-registerTurboPoder(app, { pool, upload: turbopoderUpload, reviewUpload: turbopoderReviewUpload, bcrypt, jwt, getStudioSecret, mpAccessToken: MP_ACCESS_TOKEN });
+registerTurboPoder(app, { pool, upload, bcrypt, jwt, getStudioSecret });
 
 // ===== WILD FIREWORKS - MULTIJUGADOR (WebSocket propio) =====
 // Salas por codigo de 5 caracteres, hasta 20 jugadores, snapshots a 10 Hz.
@@ -970,6 +916,46 @@ app.post('/tigertasks/link/oceanpay', async (req, res) => {
 // El cliente manda el estado entero y el servidor lo sanea antes de guardarlo.
 const TIGER_TASKS_PALETTE = ['#ff8a3d', '#e9c46a', '#5fbf8f', '#7fb3d5', '#d98cb3', '#b6a2e0', '#f2a65a'];
 
+const TIGER_TASKS_PERMISSIONS = [
+  'project.edit',
+  'project.sections',
+  'project.delete',
+  'tasks.create',
+  'tasks.edit',
+  'tasks.delete',
+  'tasks.assign',
+  'members.invite',
+  'members.remove',
+  'members.roles',
+  'members.permissions',
+  'roles.manage',
+  'admin.access',
+  'reports.view',
+  'reports.create',
+  'reports.manage'
+];
+
+function tigerTasksRolePermissions(value) {
+  const list = Array.isArray(value) ? value : [];
+  const result = [];
+  list.slice(0, TIGER_TASKS_PERMISSIONS.length * 2).forEach((key) => {
+    const normalized = String(key == null ? '' : key).trim();
+    if (TIGER_TASKS_PERMISSIONS.includes(normalized) && !result.includes(normalized)) {
+      result.push(normalized);
+    }
+  });
+  return result;
+}
+
+function tigerTasksPermissionOverrides(value) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const result = {};
+  TIGER_TASKS_PERMISSIONS.forEach((key) => {
+    if (typeof source[key] === 'boolean') result[key] = source[key];
+  });
+  return result;
+}
+
 function tigerTasksText(value, max) {
   return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max);
 }
@@ -1012,6 +998,97 @@ function sanitizeTigerTasksState(raw) {
     addCategory(category.name, category.color);
   });
 
+  const roles = [];
+  const seenRoleIds = new Set();
+  const seenRoleNames = new Set();
+
+  (Array.isArray(source.roles) ? source.roles : []).slice(0, 40).forEach((role, index) => {
+    if (!role || typeof role !== 'object') return;
+    const name = tigerTasksText(role.name, 32);
+    if (!name) return;
+    const nameKey = name.toLowerCase();
+    if (seenRoleNames.has(nameKey)) return;
+    seenRoleNames.add(nameKey);
+
+    let roleId = tigerTasksText(role.id, 60);
+    if (!roleId || seenRoleIds.has(roleId)) roleId = 'role-' + crypto.randomUUID();
+    seenRoleIds.add(roleId);
+
+    roles.push({
+      id: roleId,
+      name,
+      color: /^#[0-9a-f]{6}$/i.test(String(role.color || ''))
+        ? String(role.color)
+        : TIGER_TASKS_PALETTE[index % TIGER_TASKS_PALETTE.length],
+      description: tigerTasksText(role.description, 160),
+      system: !!role.system,
+      permissions: tigerTasksRolePermissions(role.permissions),
+      createdAt: tigerTasksTimestamp(role.createdAt) || new Date().toISOString(),
+      updatedAt: tigerTasksTimestamp(role.updatedAt)
+    });
+  });
+
+  const projects = [];
+  const projectIds = new Set();
+  const sectionIds = new Set();
+
+  (Array.isArray(source.projects) ? source.projects : []).slice(0, 80).forEach((project, index) => {
+    if (!project || typeof project !== 'object') return;
+    const name = tigerTasksText(project.name, 48);
+    if (!name) return;
+
+    let id = tigerTasksText(project.id, 48);
+    if (!id || projectIds.has(id)) id = 'p-' + crypto.randomUUID();
+    projectIds.add(id);
+
+    const sections = (Array.isArray(project.sections) ? project.sections : [])
+      .slice(0, 40)
+      .map((section) => {
+        if (!section || typeof section !== 'object') return null;
+        const sectionName = tigerTasksText(section.name, 48);
+        if (!sectionName) return null;
+        let sectionId = tigerTasksText(section.id, 48);
+        if (!sectionId || sectionIds.has(sectionId)) sectionId = 's-' + crypto.randomUUID();
+        sectionIds.add(sectionId);
+        return { id: sectionId, name: sectionName };
+      })
+      .filter(Boolean);
+
+    const members = (Array.isArray(project.members) ? project.members : [])
+      .slice(0, 80)
+      .map((member) => {
+        if (!member || typeof member !== 'object') return null;
+        const username = tigerTasksText(member.username, 60).replace(/^@/, '');
+        if (!username) return null;
+        return {
+          id: tigerTasksText(member.id, 60) || 'm-' + crypto.randomUUID(),
+          username,
+          role: member.role === 'owner' ? 'owner' : 'member',
+          status: member.status === 'pending' ? 'pending' : 'accepted',
+          invitationId: tigerTasksText(member.invitationId, 48) || null,
+          invitedAt: tigerTasksTimestamp(member.invitedAt),
+          acceptedAt: tigerTasksTimestamp(member.acceptedAt),
+          roleId: tigerTasksText(member.roleId, 60) || null,
+          permissions: tigerTasksPermissionOverrides(member.permissions)
+        };
+      })
+      .filter(Boolean);
+
+    projects.push({
+      id,
+      name,
+      description: tigerTasksText(project.description, 160),
+      color: /^#[0-9a-f]{6}$/i.test(String(project.color || ''))
+        ? String(project.color)
+        : TIGER_TASKS_PALETTE[index % TIGER_TASKS_PALETTE.length],
+      ownerId: tigerTasksText(project.ownerId, 60) || null,
+      ownerName: tigerTasksText(project.ownerName, 60).replace(/^@/, ''),
+      createdAt: tigerTasksTimestamp(project.createdAt) || new Date().toISOString(),
+      sections,
+      members
+    });
+  });
+
   const tasks = [];
   const seenTasks = new Set();
 
@@ -1041,20 +1118,258 @@ function sanitizeTigerTasksState(raw) {
       })
       .filter(Boolean);
 
+    const projectId = tigerTasksText(task.projectId, 48);
+    const sectionId = tigerTasksText(task.sectionId, 48);
+
     tasks.push({
       id,
       title,
       notes: tigerTasksNotes(task.notes, 420),
       category,
       priority: ['high', 'medium', 'low'].includes(task.priority) ? task.priority : 'medium',
+      start: tigerTasksDateOnly(task.start),
       due: tigerTasksDateOnly(task.due),
+      repeat: ['daily', 'weekdays', 'weekly', 'biweekly', 'monthly'].includes(task.repeat)
+        ? task.repeat
+        : null,
+      repeatAnchor: tigerTasksDateOnly(task.repeatAnchor),
+      reminder: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(String(task.reminder || ''))
+        ? String(task.reminder)
+        : null,
+      reminderNotified: !!task.reminderNotified,
+      nextTaskId: tigerTasksText(task.nextTaskId, 64) || null,
       createdAt: tigerTasksTimestamp(task.createdAt) || new Date().toISOString(),
       completedAt: tigerTasksTimestamp(task.completedAt),
+      projectId: projectIds.has(projectId) ? projectId : null,
+      sectionId: sectionIds.has(sectionId) ? sectionId : null,
       subtasks
     });
   });
 
-  return { version: 2, categories, tasks };
+  const reports = [];
+  const seenReports = new Set();
+
+  (Array.isArray(source.reports) ? source.reports : []).slice(0, 400).forEach((report) => {
+    if (!report || typeof report !== 'object') return;
+    const task = tigerTasksText(report.task, 120);
+    if (!task) return;
+    let id = tigerTasksText(report.id, 64);
+    if (!id || seenReports.has(id)) id = 'r-' + crypto.randomUUID();
+    seenReports.add(id);
+
+    reports.push({
+      id,
+      type: ['completed', 'progress', 'incident', 'blocked', 'note'].includes(report.type)
+        ? report.type
+        : 'note',
+      author: tigerTasksText(report.author, 60) || 'Cuenta',
+      role: tigerTasksText(report.role, 40),
+      task,
+      details: tigerTasksNotes(report.details, 600),
+      projectId: projectIds.has(tigerTasksText(report.projectId, 48))
+        ? tigerTasksText(report.projectId, 48)
+        : null,
+      category: tigerTasksText(report.category, 28),
+      occurredAt: tigerTasksTimestamp(report.occurredAt) || new Date().toISOString(),
+      createdAt: tigerTasksTimestamp(report.createdAt) || new Date().toISOString()
+    });
+  });
+
+  const invitations = (Array.isArray(source.invitations) ? source.invitations : [])
+    .slice(0, 160)
+    .map((invitation) => {
+      if (!invitation || typeof invitation !== 'object') return null;
+      const id = tigerTasksText(invitation.id, 60);
+      const projectId = tigerTasksText(invitation.projectId, 48);
+      const projectName = tigerTasksText(invitation.projectName, 120);
+      if (!id || !projectId || !projectName) return null;
+      return {
+        id,
+        projectId,
+        projectName,
+        projectColor: /^#[0-9a-f]{6}$/i.test(String(invitation.projectColor || ''))
+          ? String(invitation.projectColor)
+          : null,
+        ownerId: tigerTasksText(invitation.ownerId, 60) || null,
+        ownerName: tigerTasksText(invitation.ownerName, 60).replace(/^@/, ''),
+        inviteeId: tigerTasksText(invitation.inviteeId, 60) || null,
+        inviteeName: tigerTasksText(invitation.inviteeName, 60).replace(/^@/, ''),
+        role: invitation.role === 'owner' ? 'owner' : 'member',
+        status: ['pending', 'accepted', 'rejected', 'cancelled', 'removed'].includes(invitation.status)
+          ? invitation.status
+          : 'pending',
+        direction: invitation.direction === 'in' ? 'in' : 'out',
+        roleId: tigerTasksText(invitation.roleId, 60) || null,
+        roleName: tigerTasksText(invitation.roleName, 32),
+        permissions: tigerTasksPermissionOverrides(invitation.permissions),
+        createdAt: tigerTasksTimestamp(invitation.createdAt) || new Date().toISOString(),
+        respondedAt: tigerTasksTimestamp(invitation.respondedAt)
+      };
+    })
+    .filter(Boolean);
+
+  const notifications = (Array.isArray(source.notifications) ? source.notifications : [])
+    .slice(0, 160)
+    .map((notification) => {
+      if (!notification || typeof notification !== 'object') return null;
+      const id = tigerTasksText(notification.id, 60);
+      if (!id) return null;
+      return {
+        id,
+        kind: ['invite_received', 'invite_sent', 'invite_accepted', 'invite_rejected', 'invite_cancelled', 'member_removed', 'project_shared', 'role_created', 'role_updated', 'role_deleted', 'role_assigned', 'permissions_updated', 'system'].includes(notification.kind)
+          ? notification.kind
+          : 'system',
+        title: tigerTasksText(notification.title, 140),
+        message: tigerTasksNotes(notification.message, 420),
+        projectId: tigerTasksText(notification.projectId, 48) || null,
+        projectName: tigerTasksText(notification.projectName, 120),
+        actorId: tigerTasksText(notification.actorId, 60) || null,
+        actorName: tigerTasksText(notification.actorName, 60).replace(/^@/, ''),
+        invitationId: tigerTasksText(notification.invitationId, 60) || null,
+        read: !!notification.read,
+        createdAt: tigerTasksTimestamp(notification.createdAt) || new Date().toISOString()
+      };
+    })
+    .filter(Boolean);
+
+  return {
+    version: 9,
+    categories,
+    roles,
+    projects,
+    tasks,
+    reports,
+    invitations,
+    notifications
+  };
+}
+
+
+let tigerAdminTablesReady = false;
+
+async function ensureTigerAdminTables() {
+  if (tigerAdminTablesReady) return;
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS tiger_tasks_admin_invites (
+      id SERIAL PRIMARY KEY,
+      project_id VARCHAR(48) NOT NULL,
+      project_name VARCHAR(120) NOT NULL,
+      project_color VARCHAR(7),
+      owner_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      owner_username VARCHAR(60) NOT NULL,
+      invitee_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      invitee_username VARCHAR(60) NOT NULL,
+      role VARCHAR(20) NOT NULL DEFAULT 'member',
+      status VARCHAR(20) NOT NULL DEFAULT 'pending',
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      responded_at TIMESTAMPTZ
+    );
+  `).catch((error) => {
+    console.error('Error creando tiger_tasks_admin_invites:', error.message);
+    throw error;
+  });
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS tiger_tasks_admin_notifications (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      kind VARCHAR(40) NOT NULL,
+      title VARCHAR(140) NOT NULL,
+      message VARCHAR(420),
+      project_id VARCHAR(48),
+      project_name VARCHAR(120),
+      actor_id INTEGER,
+      actor_name VARCHAR(60),
+      invitation_id INTEGER,
+      is_read BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `).catch((error) => {
+    console.error('Error creando tiger_tasks_admin_notifications:', error.message);
+    throw error;
+  });
+
+  await pool.query('ALTER TABLE tiger_tasks_admin_invites ADD COLUMN IF NOT EXISTS role_id VARCHAR(60)').catch(() => {});
+  await pool.query('ALTER TABLE tiger_tasks_admin_invites ADD COLUMN IF NOT EXISTS role_name VARCHAR(32)').catch(() => {});
+  await pool.query('ALTER TABLE tiger_tasks_admin_invites ADD COLUMN IF NOT EXISTS permissions JSONB').catch(() => {});
+
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_tiger_tasks_admin_pending
+    ON tiger_tasks_admin_invites (owner_id, project_id, invitee_id)
+    WHERE status = 'pending'
+  `).catch(() => {});
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_tiger_tasks_admin_invitee ON tiger_tasks_admin_invites (invitee_id, created_at DESC)`).catch(() => {});
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_tiger_tasks_admin_owner ON tiger_tasks_admin_invites (owner_id, created_at DESC)`).catch(() => {});
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_tiger_tasks_admin_notifications_user ON tiger_tasks_admin_notifications (user_id, created_at DESC)`).catch(() => {});
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_tiger_tasks_admin_notifications_unread ON tiger_tasks_admin_notifications (user_id, is_read)`).catch(() => {});
+
+  tigerAdminTablesReady = true;
+}
+
+function tigerAdminInviteJson(row) {
+  return {
+    id: String(row.id),
+    projectId: String(row.project_id || ''),
+    projectName: String(row.project_name || ''),
+    projectColor: row.project_color || null,
+    ownerId: row.owner_id == null ? null : String(row.owner_id),
+    ownerName: String(row.owner_username || '').replace(/^@/, ''),
+    inviteeId: row.invitee_id == null ? null : String(row.invitee_id),
+    inviteeName: String(row.invitee_username || '').replace(/^@/, ''),
+    role: row.role === 'owner' ? 'owner' : 'member',
+    roleId: row.role_id == null ? null : String(row.role_id),
+    roleName: String(row.role_name || ''),
+    permissions: tigerTasksPermissionOverrides(row.permissions),
+    status: String(row.status || 'pending'),
+    createdAt: tigerTasksTimestamp(row.created_at),
+    respondedAt: tigerTasksTimestamp(row.responded_at)
+  };
+}
+
+function tigerAdminNotificationJson(row) {
+  return {
+    id: String(row.id),
+    kind: String(row.kind || 'system'),
+    title: String(row.title || 'Aviso de Tiger Tasks'),
+    message: String(row.message || ''),
+    projectId: row.project_id == null ? null : String(row.project_id),
+    projectName: String(row.project_name || ''),
+    actorId: row.actor_id == null ? null : String(row.actor_id),
+    actorName: String(row.actor_name || '').replace(/^@/, ''),
+    invitationId: row.invitation_id == null ? null : String(row.invitation_id),
+    read: !!row.is_read,
+    createdAt: tigerTasksTimestamp(row.created_at) || new Date().toISOString()
+  };
+}
+
+async function tigerAdminNotify(client, options) {
+  const { rows } = await client.query(
+    `INSERT INTO tiger_tasks_admin_notifications
+      (user_id, kind, title, message, project_id, project_name, actor_id, actor_name, invitation_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+     RETURNING *`,
+    [
+      options.userId,
+      options.kind,
+      options.title,
+      options.message || '',
+      options.projectId || null,
+      options.projectName || '',
+      options.actorId || null,
+      options.actorName || '',
+      options.invitationId || null
+    ]
+  );
+  return rows[0] ? tigerAdminNotificationJson(rows[0]) : null;
+}
+
+async function tigerAdminFindUser(username) {
+  const { rows } = await pool.query(
+    'SELECT id, username FROM ocean_pay_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
+    [String(username || '').trim().replace(/^@/, '')]
+  );
+  return rows[0] || null;
 }
 
 app.get('/tigertasks/state', async (req, res) => {
@@ -1069,7 +1384,7 @@ app.get('/tigertasks/state', async (req, res) => {
     if (!rows.length) {
       return res.json({
         success: true,
-        state: { version: 2, categories: [], tasks: [] },
+        state: { version: 9, categories: [], roles: [], projects: [], tasks: [], reports: [], invitations: [], notifications: [] },
         updatedAt: null
       });
     }
@@ -1104,6 +1419,338 @@ app.put('/tigertasks/state', async (req, res) => {
   }
 });
 
+
+
+app.get('/tigertasks/admin/overview', async (req, res) => {
+  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
+
+  try {
+    await ensureTigerAdminTables();
+    const [received, sent, notifications] = await Promise.all([
+      pool.query('SELECT * FROM tiger_tasks_admin_invites WHERE invitee_id = $1 ORDER BY created_at DESC LIMIT 100', [userId]),
+      pool.query('SELECT * FROM tiger_tasks_admin_invites WHERE owner_id = $1 ORDER BY created_at DESC LIMIT 100', [userId]),
+      pool.query('SELECT * FROM tiger_tasks_admin_notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100', [userId])
+    ]);
+
+    return res.json({
+      success: true,
+      received: received.rows.map(tigerAdminInviteJson),
+      sent: sent.rows.map(tigerAdminInviteJson),
+      notifications: notifications.rows.map(tigerAdminNotificationJson)
+    });
+  } catch (error) {
+    console.error('TigerTasks admin overview error:', error);
+    return res.status(500).json({ error: 'No se pudo cargar Administración' });
+  }
+});
+
+app.post('/tigertasks/admin/invitations', async (req, res) => {
+  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
+
+  const projectId = tigerTasksText(req.body && req.body.projectId, 48);
+  const projectName = tigerTasksText(req.body && req.body.projectName, 120);
+  const username = tigerTasksText(req.body && req.body.username, 60).replace(/^@/, '');
+  const projectColor = /^#[0-9a-f]{6}$/i.test(String(req.body && req.body.projectColor || ''))
+    ? String(req.body.projectColor)
+    : null;
+  const roleId = tigerTasksText(req.body && req.body.roleId, 60) || null;
+  const roleName = tigerTasksText(req.body && req.body.roleName, 32);
+  const permissions = tigerTasksPermissionOverrides(req.body && req.body.permissions);
+
+  if (!projectId || !projectName) return res.status(400).json({ error: 'Proyecto inválido' });
+  if (!username) return res.status(400).json({ error: 'Escribí el usuario de Surface' });
+
+  try {
+    await ensureTigerAdminTables();
+    const { rows: ownerRows } = await pool.query(
+      'SELECT id, username FROM ocean_pay_users WHERE id = $1 LIMIT 1',
+      [userId]
+    );
+    const ownerUser = ownerRows[0];
+    if (!ownerUser) return res.status(401).json({ error: 'Cuenta de Surface no encontrada' });
+
+    const invitee = await tigerAdminFindUser(username);
+    if (!invitee) return res.status(404).json({ error: 'No encontramos una cuenta de Surface con ese usuario' });
+    if (Number(invitee.id) === Number(userId)) {
+      return res.status(400).json({ error: 'No podés invitarte a tu propio proyecto' });
+    }
+
+    const { rows: existing } = await pool.query(
+      `SELECT id, status FROM tiger_tasks_admin_invites
+        WHERE owner_id = $1 AND project_id = $2 AND invitee_id = $3
+          AND status IN ('pending', 'accepted')
+        ORDER BY created_at DESC LIMIT 1`,
+      [userId, projectId, invitee.id]
+    );
+    if (existing.length) {
+      return res.status(409).json({
+        error: existing[0].status === 'accepted'
+          ? 'Esa persona ya colabora en este proyecto'
+          : 'Ya hay una solicitud pendiente para esa persona'
+      });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        `INSERT INTO tiger_tasks_admin_invites
+          (project_id, project_name, project_color, owner_id, owner_username, invitee_id, invitee_username, role_id, role_name, permissions)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)
+         RETURNING *`,
+        [
+          projectId,
+          projectName,
+          projectColor,
+          userId,
+          String(ownerUser.username || '').replace(/^@/, '') || 'Cuenta',
+          invitee.id,
+          String(invitee.username || username).replace(/^@/, ''),
+          roleId,
+          roleName,
+          JSON.stringify(permissions)
+        ]
+      );
+      const invitation = rows[0];
+      const notification = await tigerAdminNotify(client, {
+        userId: invitee.id,
+        kind: 'invite_received',
+        title: 'Nueva solicitud de proyecto',
+        message: '@' + String(ownerUser.username || '').replace(/^@/, '') + ' te invitó a colaborar en ' + projectName + '.',
+        projectId,
+        projectName,
+        actorId: userId,
+        actorName: ownerUser.username,
+        invitationId: invitation.id
+      });
+      await client.query('COMMIT');
+      return res.json({ success: true, invitation: tigerAdminInviteJson(invitation), notification });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (error && error.code === '23505') {
+        return res.status(409).json({ error: 'Ya hay una solicitud pendiente para esa persona' });
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    console.error('TigerTasks admin invite error:', error);
+    return res.status(500).json({ error: 'No se pudo enviar la solicitud' });
+  }
+});
+
+app.post('/tigertasks/admin/invitations/:id/respond', async (req, res) => {
+  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
+
+  const inviteId = Number(req.params.id);
+  const action = String(req.body && req.body.action || '');
+  if (!Number.isInteger(inviteId) || inviteId <= 0) return res.status(400).json({ error: 'Solicitud inválida' });
+  if (action !== 'accept' && action !== 'reject') return res.status(400).json({ error: 'Respuesta inválida' });
+
+  try {
+    await ensureTigerAdminTables();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        `SELECT * FROM tiger_tasks_admin_invites
+          WHERE id = $1 AND invitee_id = $2 AND status = 'pending'
+          FOR UPDATE`,
+        [inviteId, userId]
+      );
+      if (!rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'La solicitud ya no está disponible' });
+      }
+
+      const invitation = rows[0];
+      const status = action === 'accept' ? 'accepted' : 'rejected';
+      const { rows: updatedRows } = await client.query(
+        'UPDATE tiger_tasks_admin_invites SET status = $1, responded_at = NOW() WHERE id = $2 RETURNING *',
+        [status, inviteId]
+      );
+      const updated = updatedRows[0];
+      const notification = await tigerAdminNotify(client, {
+        userId: updated.owner_id,
+        kind: action === 'accept' ? 'invite_accepted' : 'invite_rejected',
+        title: action === 'accept' ? 'Solicitud aceptada' : 'Solicitud rechazada',
+        message: '@' + String(updated.invitee_username || '').replace(/^@/, '') + (action === 'accept'
+          ? ' aceptó tu invitación para '
+          : ' rechazó tu invitación para ') + String(updated.project_name || '') + '.',
+        projectId: updated.project_id,
+        projectName: updated.project_name,
+        actorId: userId,
+        actorName: updated.invitee_username,
+        invitationId: updated.id
+      });
+      await client.query('COMMIT');
+      return res.json({ success: true, invitation: tigerAdminInviteJson(updated), notification });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    console.error('TigerTasks admin respond error:', error);
+    return res.status(500).json({ error: 'No se pudo responder la solicitud' });
+  }
+});
+
+app.delete('/tigertasks/admin/invitations/:id', async (req, res) => {
+  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
+
+  const inviteId = Number(req.params.id);
+  const remove = String(req.query.remove || '') === '1';
+  if (!Number.isInteger(inviteId) || inviteId <= 0) return res.status(400).json({ error: 'Solicitud inválida' });
+
+  try {
+    await ensureTigerAdminTables();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const expected = remove ? 'accepted' : 'pending';
+      const { rows } = await client.query(
+        'SELECT * FROM tiger_tasks_admin_invites WHERE id = $1 AND owner_id = $2 AND status = $3 FOR UPDATE',
+        [inviteId, userId, expected]
+      );
+      if (!rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'No se pudo actualizar la solicitud' });
+      }
+
+      const invitation = rows[0];
+      const status = remove ? 'removed' : 'cancelled';
+      const { rows: updatedRows } = await client.query(
+        'UPDATE tiger_tasks_admin_invites SET status = $1, responded_at = NOW() WHERE id = $2 RETURNING *',
+        [status, inviteId]
+      );
+      const updated = updatedRows[0];
+      const notification = await tigerAdminNotify(client, {
+        userId: updated.invitee_id,
+        kind: remove ? 'member_removed' : 'invite_cancelled',
+        title: remove ? 'Te quitaron de un proyecto' : 'Solicitud cancelada',
+        message: remove
+          ? '@' + String(updated.owner_username || '').replace(/^@/, '') + ' te removió de ' + String(updated.project_name || '') + '.'
+          : '@' + String(updated.owner_username || '').replace(/^@/, '') + ' canceló la solicitud para ' + String(updated.project_name || '') + '.',
+        projectId: updated.project_id,
+        projectName: updated.project_name,
+        actorId: userId,
+        actorName: updated.owner_username,
+        invitationId: updated.id
+      });
+      await client.query('COMMIT');
+      return res.json({ success: true, invitation: tigerAdminInviteJson(updated), notification });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    console.error('TigerTasks admin cancel error:', error);
+    return res.status(500).json({ error: 'No se pudo actualizar la solicitud' });
+  }
+});
+
+app.patch('/tigertasks/admin/invitations/:id/access', async (req, res) => {
+  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
+
+  const inviteId = Number(req.params.id);
+  if (!Number.isInteger(inviteId) || inviteId <= 0) return res.status(400).json({ error: 'Solicitud inválida' });
+
+  const roleId = tigerTasksText(req.body && req.body.roleId, 60) || null;
+  const roleName = tigerTasksText(req.body && req.body.roleName, 32);
+  const permissions = tigerTasksPermissionOverrides(req.body && req.body.permissions);
+
+  try {
+    await ensureTigerAdminTables();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        "SELECT * FROM tiger_tasks_admin_invites " +
+        "WHERE id = $1 AND owner_id = $2 AND status IN ('pending', 'accepted') " +
+        'FOR UPDATE',
+        [inviteId, userId]
+      );
+      if (!rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'No se encontró esa persona en el proyecto' });
+      }
+
+      const { rows: updatedRows } = await client.query(
+        'UPDATE tiger_tasks_admin_invites ' +
+        'SET role_id = $1, role_name = $2, permissions = $3::jsonb ' +
+        'WHERE id = $4 ' +
+        'RETURNING *',
+        [roleId, roleName, JSON.stringify(permissions), inviteId]
+      );
+      const updated = updatedRows[0];
+      const notification = await tigerAdminNotify(client, {
+        userId: updated.invitee_id,
+        kind: 'permissions_updated',
+        title: 'Actualizaron tus permisos',
+        message: '@' + String(updated.owner_username || '').replace(/^@/, '') +
+          ' ajustó tu acceso en ' + String(updated.project_name || '') +
+          (roleName ? ': rol ' + roleName : '') + '.',
+        projectId: updated.project_id,
+        projectName: updated.project_name,
+        actorId: userId,
+        actorName: updated.owner_username,
+        invitationId: updated.id
+      });
+      await client.query('COMMIT');
+      return res.json({ success: true, invitation: tigerAdminInviteJson(updated), notification });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    console.error('TigerTasks admin access error:', error);
+    return res.status(500).json({ error: 'No se pudo actualizar el acceso' });
+  }
+});
+
+app.post('/tigertasks/admin/notifications/read', async (req, res) => {
+  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
+
+  try {
+    await ensureTigerAdminTables();
+    const all = !!(req.body && req.body.all);
+    const ids = (Array.isArray(req.body && req.body.ids) ? req.body.ids : [])
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0)
+      .slice(0, 100);
+
+    if (all) {
+      await pool.query(
+        'UPDATE tiger_tasks_admin_notifications SET is_read = TRUE WHERE user_id = $1 AND is_read = FALSE',
+        [userId]
+      );
+      return res.json({ success: true, updated: 'all' });
+    }
+
+    if (!ids.length) return res.json({ success: true, updated: 0 });
+    await pool.query(
+      'UPDATE tiger_tasks_admin_notifications SET is_read = TRUE WHERE user_id = $1 AND id = ANY($2::int[])',
+      [userId, ids]
+    );
+    return res.json({ success: true, updated: ids.length });
+  } catch (error) {
+    console.error('TigerTasks admin notifications error:', error);
+    return res.status(500).json({ error: 'No se pudieron marcar las notificaciones' });
+  }
+});
 
 // ── Ocean AI: DMs (usuario ↔ usuario) ───────────────────────────────────────
 app.post('/ocean-ai/dm/send', async (req, res) => {
@@ -8227,10 +8874,48 @@ function sanitizeAdminUserRow(r) {
     username,
     is_admin: Boolean(r?.is_admin) || isOwner,
     is_owner: isOwner,
-    created_at: r?.created_at ? new Date(r.created_at).toISOString() : null,
-    aquabux: Number(r?.aquabux ?? 0),
-    ecoxionums: Number(r?.ecoxionums ?? 0),
-    appbux: Number(r?.appbux ?? 0)
+    created_at: r?.created_at ? new Date(r.created_at).toISOString() : null
+  };
+}
+
+// Divisas activas del ecosistema: solo Gambits y Tides.
+const ADMIN_USER_CURRENCIES = ['gambits', 'tides'];
+
+async function getAdminUserBalancesMap(client, userIds) {
+  const ids = (userIds || []).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0);
+  const map = new Map(ids.map((id) => [id, { gambits: 0, tides: 0 }]));
+  if (!ids.length) return map;
+  try {
+    const { rows } = await client.query(
+      `SELECT user_id, currency, amount
+         FROM ocean_pay_wallet
+        WHERE user_id = ANY($1::bigint[])
+          AND currency IN ('gambits', 'tides')`,
+      [ids]
+    );
+    for (const row of rows) {
+      const uid = Number(row.user_id);
+      const currency = String(row.currency || '').toLowerCase();
+      if (!map.has(uid) || !ADMIN_USER_CURRENCIES.includes(currency)) continue;
+      map.get(uid)[currency] = Math.max(0, Math.trunc(Number(row.amount) || 0));
+    }
+  } catch (_) {
+    // Fallback: leer saldo por usuario con los helpers unificados.
+    for (const id of ids) {
+      map.set(id, {
+        gambits: Math.max(0, Math.trunc(Number(await getUnifiedBalance(client, id, 'gambits')) || 0)),
+        tides: Math.max(0, Math.trunc(Number(await getUnifiedBalance(client, id, 'tides')) || 0))
+      });
+    }
+  }
+  return map;
+}
+
+function withAdminUserBalances(row, balances) {
+  return {
+    ...sanitizeAdminUserRow(row),
+    gambits: Number(balances?.gambits || 0),
+    tides: Number(balances?.tides || 0)
   };
 }
 
@@ -8277,7 +8962,7 @@ app.get('/ows-admin-panel/users', async (req, res) => {
     }
     params.push(limit, offset);
     const { rows } = await pool.query(
-      `SELECT id, username, is_admin, created_at, aquabux, ecoxionums, appbux
+      `SELECT id, username, is_admin, created_at
        FROM ocean_pay_users
        ${where}
        ORDER BY id ASC
@@ -8288,10 +8973,11 @@ app.get('/ows-admin-panel/users', async (req, res) => {
       `SELECT COUNT(*)::int AS total FROM ocean_pay_users ${where}`,
       search ? [params[0]] : []
     );
+    const balances = await getAdminUserBalancesMap(pool, rows.map((row) => row.id));
     return res.json({
       success: true,
       total: Number(countRows[0]?.total || 0),
-      users: rows.map(sanitizeAdminUserRow)
+      users: rows.map((row) => withAdminUserBalances(row, balances.get(Number(row.id))))
     });
   } catch (err) {
     console.error('Error en GET /ows-admin-panel/users:', err);
@@ -8305,6 +8991,15 @@ app.post('/ows-admin-panel/users', async (req, res) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '');
   const isAdmin = req.body?.is_admin === true || req.body?.isAdmin === true;
+  const initialBalances = {};
+  for (const key of ADMIN_USER_CURRENCIES) {
+    if (req.body?.[key] === undefined) continue;
+    const n = Number(req.body[key]);
+    if (!Number.isFinite(n) || n < 0 || n > 999999999) {
+      return res.status(400).json({ error: `Saldo inválido para ${key}.` });
+    }
+    initialBalances[key] = Math.trunc(n);
+  }
   if (!username || !password) return res.status(400).json({ error: 'Usuario y contraseña son requeridos.' });
   if (username.length < 3 || username.length > 60) return res.status(400).json({ error: 'El usuario debe tener entre 3 y 60 caracteres.' });
   if (!/^[A-Za-z0-9_.\-]+$/.test(username)) return res.status(400).json({ error: 'El usuario solo puede contener letras, números, punto, guion y guion bajo.' });
@@ -8320,13 +9015,17 @@ app.post('/ows-admin-panel/users', async (req, res) => {
     const pwdHash = await bcrypt.hash(password, 10);
     const uniqueId = generateUserUniqueId();
     const { rows } = await pool.query(
-      `INSERT INTO ocean_pay_users (username, unique_id, pwd_hash, password, aquabux, ecoxionums, appbux, is_admin)
-       VALUES ($1, $2, $3, $3, 0, 0, 0, $4)
-       RETURNING id, username, is_admin, created_at, aquabux, ecoxionums, appbux`,
+      `INSERT INTO ocean_pay_users (username, unique_id, pwd_hash, password, is_admin)
+       VALUES ($1, $2, $3, $3, $4)
+       RETURNING id, username, is_admin, created_at`,
       [username, uniqueId, pwdHash, Boolean(isAdmin)]
     );
+    for (const [currency, amount] of Object.entries(initialBalances)) {
+      await setUnifiedBalance(pool, rows[0].id, currency, amount);
+    }
     console.log(`[OWS ADMIN] Usuario creado por OceanandWild: ${username} (admin=${Boolean(isAdmin)})`);
-    return res.json({ success: true, user: sanitizeAdminUserRow(rows[0]) });
+    const balances = await getAdminUserBalancesMap(pool, [rows[0].id]);
+    return res.json({ success: true, user: withAdminUserBalances(rows[0], balances.get(Number(rows[0].id))) });
   } catch (err) {
     console.error('Error en POST /ows-admin-panel/users:', err);
     return res.status(500).json({ error: 'Error al crear el usuario.' });
@@ -8381,24 +9080,40 @@ app.patch('/ows-admin-panel/users/:id', async (req, res) => {
       addSet('is_admin =', Boolean(wantAdmin));
     }
 
-    for (const key of ['aquabux', 'ecoxionums', 'appbux']) {
+    const balanceUpdates = {};
+    for (const key of ADMIN_USER_CURRENCIES) {
       if (req.body?.[key] !== undefined) {
         const n = Number(req.body[key]);
         if (!Number.isFinite(n) || n < 0 || n > 999999999) {
           return res.status(400).json({ error: `Saldo inválido para ${key}.` });
         }
-        addSet(`${key} =`, Math.trunc(n));
+        balanceUpdates[key] = Math.trunc(n);
       }
     }
 
-    if (!updates.length) return res.status(400).json({ error: 'Nada para actualizar.' });
-    const { rows: updated } = await pool.query(
-      `UPDATE ocean_pay_users SET ${updates.join(', ')} WHERE id = $${params.length + 1}
-       RETURNING id, username, is_admin, created_at, aquabux, ecoxionums, appbux`,
-      [...params, id]
-    );
-    console.log(`[OWS ADMIN] Usuario #${id} modificado por OceanandWild: ${updates.join(', ')}`);
-    return res.json({ success: true, user: sanitizeAdminUserRow(updated[0]) });
+    if (!updates.length && !Object.keys(balanceUpdates).length) {
+      return res.status(400).json({ error: 'Nada para actualizar.' });
+    }
+
+    let updated;
+    if (updates.length) {
+      const { rows } = await pool.query(
+        `UPDATE ocean_pay_users SET ${updates.join(', ')} WHERE id = ${params.length + 1}
+         RETURNING id, username, is_admin, created_at`,
+        [...params, id]
+      );
+      updated = rows[0];
+    } else {
+      updated = target;
+    }
+
+    for (const [currency, amount] of Object.entries(balanceUpdates)) {
+      await setUnifiedBalance(pool, id, currency, amount);
+    }
+
+    console.log(`[OWS ADMIN] Usuario #${id} modificado por OceanandWild.`);
+    const balances = await getAdminUserBalancesMap(pool, [id]);
+    return res.json({ success: true, user: withAdminUserBalances(updated, balances.get(Number(id))) });
   } catch (err) {
     console.error('Error en PATCH /ows-admin-panel/users/:id:', err);
     return res.status(500).json({ error: 'Error al modificar el usuario.' });
@@ -8540,15 +9255,17 @@ app.use('/wild-transfer', express.static(join(__dirname, 'WildTransfer'), { maxA
 
 // ===== RINCÓN TURBOPODER (frontend) =====
 // Se sirve desde el mismo backend para que el sitio y la API compartan origen.
-// En Render la carpeta viaja con el deploy; si falta, el bloque se omite.
+// Local: la carpeta vive fuera del repo (Desktop/web). En Render: viaja con el deploy.
 try {
-  const turboWebDir = join(__dirname, 'web', 'Rincón Turbopoder');
-  if (fs.existsSync(turboWebDir)) {
+  const turboWebDir = [
+    join(__dirname, '..', 'web', 'Rincón Turbopoder'),
+    join(__dirname, 'web', 'Rincón Turbopoder'),
+  ].find((dir) => fs.existsSync(dir));
+  if (turboWebDir) {
     app.use('/rincon-turbopoder', express.static(turboWebDir, {
       maxAge: '1h',
       setHeaders: (res, filePath) => {
-        const name = String(filePath || '');
-        if (/\.html?$/i.test(name) || /(^|[\\/])sw\.js$/i.test(name)) {
+        if (/\.html?$/i.test(String(filePath || ''))) {
           res.setHeader('Cache-Control', 'no-cache');
         }
       }
@@ -15504,66 +16221,11 @@ async function ensureOwsDashboardEventsTable() {
   await pool.query(`
     ALTER TABLE ows_dashboard_events ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ
   `).catch((err) => console.log(' Aviso: migración ows_dashboard_events (expires_at):', err.message));
-  // Evento combinado (formato viejo): otras cosas que llegan junto al evento
-  // principal (DLC, pase de temporada, extras). JSON array de { label, detail?, url? }.
-  // Queda solo para migrar: hoy cada cosa es un evento propio (parent_event_id).
+  // Evento combinado: otras cosas que llegan junto al evento principal (DLC,
+  // pase de temporada, extras). JSON array de { label, detail?, url? }.
   await pool.query(`
     ALTER TABLE ows_dashboard_events ADD COLUMN IF NOT EXISTS bundle_items JSONB NOT NULL DEFAULT '[]'::jsonb
   `).catch((err) => console.log(' Aviso: migración ows_dashboard_events (bundle_items):', err.message));
-  // Eventos combinados como eventos de verdad: cada cosa que viene con un
-  // evento es una fila completa (título, portada, descripción, link) que
-  // cuelga de su padre. Un combinado pertenece a UN padre y nunca es padre
-  // de otro; se borra junto con el padre (ON DELETE CASCADE).
-  await pool.query(`
-    ALTER TABLE ows_dashboard_events ADD COLUMN IF NOT EXISTS parent_event_id BIGINT
-  `).catch((err) => console.log(' Aviso: migración ows_dashboard_events (parent_event_id):', err.message));
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_ows_dashboard_events_parent
-      ON ows_dashboard_events (parent_event_id)
-  `).catch((err) => console.log(' Aviso: índice ows_dashboard_events (parent_event_id):', err.message));
-  await pool.query(`
-    DO $$
-    BEGIN
-      IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint WHERE conname = 'ows_dashboard_events_parent_fk'
-      ) THEN
-        ALTER TABLE ows_dashboard_events
-          ADD CONSTRAINT ows_dashboard_events_parent_fk
-          FOREIGN KEY (parent_event_id)
-          REFERENCES ows_dashboard_events(id) ON DELETE CASCADE;
-      END IF;
-    END $$;
-  `).catch((err) => console.log(' Aviso: FK ows_dashboard_events (parent_event_id):', err.message));
-  // Migración de los combinados viejos: cada label/detail/url pasa a ser un
-  // evento combinado con su propia fila. Idempotente: solo inserta si el padre
-  // todavía no tiene hijos y después vacía la lista vieja.
-  await pool.query(`
-    INSERT INTO ows_dashboard_events
-      (title, description, category, project_name, project_id, link_url,
-       parent_event_id, created_by, is_active, priority)
-    SELECT LEFT(COALESCE(NULLIF(item->>'label', ''), 'Evento combinado'), 80),
-           LEFT(COALESCE(item->>'detail', ''), 280),
-           'update',
-           e.project_name,
-           e.project_id,
-           COALESCE(item->>'url', ''),
-           e.id,
-           e.created_by,
-           TRUE,
-           0
-      FROM ows_dashboard_events e
-      CROSS JOIN LATERAL jsonb_array_elements(e.bundle_items) item
-     WHERE e.parent_event_id IS NULL
-       AND jsonb_array_length(e.bundle_items) > 0
-       AND NOT EXISTS (
-         SELECT 1 FROM ows_dashboard_events c WHERE c.parent_event_id = e.id
-       )
-  `).catch((err) => console.log(' Aviso: migración de bundle_items a eventos combinados:', err.message));
-  await pool.query(`
-    UPDATE ows_dashboard_events
-       SET bundle_items = '[]'::jsonb
-     WHERE jsonb_array_length(bundle_items) > 0
-  `).catch((err) => console.log(' Aviso: limpieza de bundle_items migrados:', err.message));
   // Fecha opcional: un evento puede publicarse sin fecha de inicio ("aún no
   // definida"). Se guarda NULL y la web lo muestra así, sin inventar fechas ni
   // cuentas atrás. Al definirla después, el evento se ordena y cuenta normal.
@@ -15660,16 +16322,6 @@ function mapOwsDashboardEventRow(row) {
     bundleItems,
     bundle_count: bundleItems.length,
     bundleCount: bundleItems.length,
-    // Eventos combinados (modelo nuevo): cada cosa es un evento propio.
-    // El feed los adjunta acá ya mapeados; una fila suelta siempre es padre.
-    parent_event_id: row.parent_event_id != null ? Number(row.parent_event_id) : null,
-    parentEventId: row.parent_event_id != null ? Number(row.parent_event_id) : null,
-    is_combined: row.parent_event_id != null,
-    isCombined: row.parent_event_id != null,
-    combined_events: [],
-    combinedEvents: [],
-    combined_count: 0,
-    combinedCount: 0,
     image_url: sanitizePublicHttpUrl(row.image_url),
     imageUrl: sanitizePublicHttpUrl(row.image_url),
     link_url: sanitizePublicHttpUrl(row.link_url),
@@ -15726,7 +16378,7 @@ async function resolveDashboardEventProject(body, fallbackName = 'OWS') {
 }
 
 const OWS_EVENT_COLUMNS_SELECT = `id, title, description, category, project_name, project_id,
-       image_url, link_url, starts_at, ends_at, starts_expected, expires_at, bundle_items, parent_event_id, is_active, priority, created_by, created_at, updated_at`;
+       image_url, link_url, starts_at, ends_at, starts_expected, expires_at, bundle_items, is_active, priority, created_by, created_at, updated_at`;
 
 // Fechas del evento. `starts_at` es OPCIONAL: sin fecha el evento se publica
 // como "Fecha aún no definida" (no se rellena con una fecha inventada).
@@ -15782,38 +16434,6 @@ function validateEventExpiry(expiresAt, startsAt, endsAt) {
   return '';
 }
 
-// Combinados de uno o varios eventos padres, ya mapeados y agrupados.
-// `includeInactive` lo usa el panel (necesita ver también los ocultos).
-async function fetchOwsDashboardCombinedEvents(parentIds, includeInactive) {
-  const ids = (Array.isArray(parentIds) ? parentIds : [])
-    .map((n) => Number(n))
-    .filter((n) => Number.isFinite(n) && n > 0);
-  const byParent = new Map();
-  if (!ids.length) return byParent;
-  const { rows } = await pool.query(
-    `SELECT e.id, e.title, e.description, e.category, e.project_name, e.project_id,
-            e.image_url, e.link_url, e.starts_at, e.ends_at, e.starts_expected, e.expires_at,
-            e.bundle_items, e.parent_event_id, e.is_active, e.priority,
-            e.created_by, e.created_at, e.updated_at,
-            p.name AS linked_project_name, p.admin_only AS linked_admin_only,
-            p.watermark_enabled, p.watermark_text, p.watermark_position, p.watermark_opacity,
-            p.watermark_image_url
-       FROM ows_dashboard_events e
-       LEFT JOIN ows_launch_projects p ON p.id = e.project_id
-      WHERE e.parent_event_id = ANY($1::bigint[])
-        AND ($2::boolean OR e.is_active = TRUE)
-      ORDER BY e.priority DESC, e.created_at DESC, e.id DESC`,
-    [ids, includeInactive === true]
-  );
-  for (const row of rows) {
-    const mapped = mapOwsDashboardEventRow(row);
-    const pid = mapped.parent_event_id;
-    if (!byParent.has(pid)) byParent.set(pid, []);
-    byParent.get(pid).push(mapped);
-  }
-  return byParent;
-}
-
 // Feed publico de la seccion "Eventos" del dashboard OWS
 app.get('/ows-dashboard/events', async (req, res) => {
   // El feed es público: pedir borradores, finalizados o caducados solo vale
@@ -15829,8 +16449,6 @@ app.get('/ows-dashboard/events', async (req, res) => {
     await ensureOwsDashboardEventsTable();
     const values = [limit];
     const where = [];
-    // Los combinados no salen como eventos sueltos: se ven dentro de su padre.
-    where.push('e.parent_event_id IS NULL');
     // Calificado con el alias: ows_launch_projects también tiene is_active y
     // sin el "e." el WHERE quedaba ambiguo (500 en el feed de Eventos).
     if (!includeInactive) where.push('e.is_active = TRUE');
@@ -15838,7 +16456,7 @@ app.get('/ows-dashboard/events', async (req, res) => {
     if (!includeExpired) where.push('(e.expires_at IS NULL OR e.expires_at > NOW())');
     const { rows } = await pool.query(
       `SELECT e.id, e.title, e.description, e.category, e.project_name, e.project_id,
-              e.image_url, e.link_url, e.starts_at, e.ends_at, e.starts_expected, e.expires_at, e.bundle_items, e.parent_event_id, e.is_active, e.priority,
+              e.image_url, e.link_url, e.starts_at, e.ends_at, e.starts_expected, e.expires_at, e.bundle_items, e.is_active, e.priority,
               e.created_by, e.created_at, e.updated_at,
               p.name AS linked_project_name, p.admin_only AS linked_admin_only,
               p.watermark_enabled, p.watermark_text, p.watermark_position, p.watermark_opacity,
@@ -15850,42 +16468,9 @@ app.get('/ows-dashboard/events', async (req, res) => {
         LIMIT $1`,
       values
     );
-    const events = rows.map(mapOwsDashboardEventRow);
-    // Cada evento lleva sus combinados ya listos para pintar.
-    const combinedByParent = await fetchOwsDashboardCombinedEvents(events.map((ev) => ev.id), adminView);
-    for (const ev of events) {
-      const kids = combinedByParent.get(ev.id) || [];
-      ev.combined_events = kids;
-      ev.combinedEvents = kids;
-      ev.combined_count = kids.length;
-      ev.combinedCount = kids.length;
-    }
-    return res.json({ success: true, events });
+    return res.json({ success: true, events: rows.map(mapOwsDashboardEventRow) });
   } catch (err) {
     console.error('Error en GET /ows-dashboard/events:', err);
-    return res.status(500).json({ error: 'Error interno' });
-  }
-});
-
-// Combinados de un evento (admin): la lista completa, incluso los ocultos.
-app.get('/ows-dashboard/events/:id/combined', async (req, res) => {
-  if (!requireOwsStoreAdmin(req, res)) return;
-  const id = Number(req.params.id || 0);
-  if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'id invalido' });
-  try {
-    await ensureOwsDashboardEventsTable();
-    const { rows: parentRows } = await pool.query(
-      'SELECT id, parent_event_id FROM ows_dashboard_events WHERE id = $1',
-      [id]
-    );
-    if (!parentRows.length) return res.status(404).json({ error: 'Evento no encontrado' });
-    if (parentRows[0].parent_event_id != null) {
-      return res.status(400).json({ error: 'Este evento es combinado: no tiene combinados propios' });
-    }
-    const byParent = await fetchOwsDashboardCombinedEvents([id], true);
-    return res.json({ success: true, events: byParent.get(id) || [] });
-  } catch (err) {
-    console.error('Error en GET /ows-dashboard/events/:id/combined:', err);
     return res.status(500).json({ error: 'Error interno' });
   }
 });
@@ -15903,41 +16488,19 @@ app.post('/ows-dashboard/events', dashboardEventUpload.single('image'), async (r
   const dates = resolveDashboardEventDates(req.body || {});
   if (!title) return res.status(400).json({ error: 'El titulo es obligatorio' });
   if (dates.error) return res.status(400).json({ error: dates.error });
-  // Evento combinado: cuelga de un evento padre existente. Un solo nivel:
-  // un combinado nunca es padre de otro combinado.
-  const rawParentId = req.body?.parent_event_id ?? req.body?.parentEventId ?? '';
-  let parentEventId = null;
-  if (String(rawParentId).trim() !== '') {
-    const pid = Number(rawParentId);
-    if (!Number.isFinite(pid) || pid <= 0) return res.status(400).json({ error: 'parent_event_id invalido' });
-    const { rows: parentRows } = await pool.query(
-      'SELECT id, parent_event_id FROM ows_dashboard_events WHERE id = $1',
-      [pid]
-    );
-    if (!parentRows.length) return res.status(404).json({ error: 'Evento padre no encontrado' });
-    if (parentRows[0].parent_event_id != null) {
-      return res.status(400).json({ error: 'Un evento combinado no puede tener eventos combinados' });
-    }
-    parentEventId = Number(parentRows[0].id);
-  }
-  // Los combinados heredan las fechas del padre: no llevan fechas propias.
-  const startsExpected = (parentEventId || !dates.start)
-    ? false
-    : normalizeNewsBoolean(req.body?.starts_expected ?? req.body?.startsExpected, false);
+  // Inicio tentativo: solo tiene sentido cuando hay una fecha cargada.
+  const startsExpected = dates.start
+    ? normalizeNewsBoolean(req.body?.starts_expected ?? req.body?.startsExpected, false)
+    : false;
   // Desaparición automática (opcional): cuándo se quita solo de OWS.
-  // Un combinado desaparece cuando desaparece el padre.
-  const expiry = parentEventId
-    ? { provided: true, value: null }
-    : resolveDashboardEventExpiry(req.body || {});
+  const expiry = resolveDashboardEventExpiry(req.body || {});
   if (expiry.error) return res.status(400).json({ error: expiry.error });
   const expiryError = validateEventExpiry(expiry.value, dates.start, dates.end);
   if (expiryError) return res.status(400).json({ error: expiryError });
   const finalImageUrl = (req.file && req.file.path) ? sanitizePublicHttpUrl(req.file.path) : imageUrl;
   const adminName = String(req.headers['x-ows-admin-name'] || 'OceanandWild').trim() || 'OceanandWild';
-  // Formato viejo (bundle_items): ya no se carga desde el panel.
-  const bundleItems = parentEventId
-    ? []
-    : normalizeDashboardEventBundleItems(req.body?.bundle_items ?? req.body?.bundleItems ?? '[]');
+  // Evento combinado: otras cosas que vienen junto al evento principal.
+  const bundleItems = normalizeDashboardEventBundleItems(req.body?.bundle_items ?? req.body?.bundleItems ?? '[]');
 
   try {
     await ensureOwsLaunchProjectsTable();
@@ -15946,23 +16509,16 @@ app.post('/ows-dashboard/events', dashboardEventUpload.single('image'), async (r
     if (proj.notFound) return res.status(404).json({ error: 'Proyecto no encontrado' });
     const { rows } = await pool.query(
       `INSERT INTO ows_dashboard_events
-         (title, description, category, project_name, project_id, image_url, link_url, starts_at, ends_at, starts_expected, expires_at, priority, bundle_items, parent_event_id, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)
+         (title, description, category, project_name, project_id, image_url, link_url, starts_at, ends_at, starts_expected, expires_at, priority, bundle_items, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14)
        RETURNING ${OWS_EVENT_COLUMNS_SELECT}`,
-      [title, description, category, proj.name, proj.pid, finalImageUrl, linkUrl,
-        parentEventId ? null : dates.start, parentEventId ? null : dates.end, startsExpected,
-        expiry.value || null, priority, JSON.stringify(bundleItems), parentEventId, adminName]
+      [title, description, category, proj.name, proj.pid, finalImageUrl, linkUrl, dates.start, dates.end, startsExpected, expiry.value || null, priority, JSON.stringify(bundleItems), adminName]
     );
     logAdminActivity({
       action: 'create', entityType: 'dashboard_event', entityId: String(rows[0]?.id || ''),
-      entityName: title, adminName,
-      meta: {
-        category, project_name: proj.name, project_id: proj.pid,
-        expires_at: expiry.value || null, parent_event_id: parentEventId
-      }
+      entityName: title, adminName, meta: { category, project_name: proj.name, project_id: proj.pid, expires_at: expiry.value || null }
     });
-    const created = mapOwsDashboardEventRow(rows[0] || {});
-    return res.status(201).json({ success: true, event: created });
+    return res.status(201).json({ success: true, event: mapOwsDashboardEventRow(rows[0] || {}) });
   } catch (err) {
     console.error('Error en POST /ows-dashboard/events:', err);
     return res.status(500).json({ error: 'Error interno' });
@@ -15977,13 +16533,6 @@ app.patch('/ows-dashboard/events/:id', dashboardEventUpload.single('image'), asy
   try {
     await ensureOwsLaunchProjectsTable();
     await ensureOwsDashboardEventsTable();
-    // Un combinado no maneja fechas ni desaparición: las hereda del padre.
-    const { rows: flagRows } = await pool.query(
-      'SELECT parent_event_id FROM ows_dashboard_events WHERE id = $1',
-      [id]
-    );
-    if (!flagRows.length) return res.status(404).json({ error: 'Evento no encontrado' });
-    const isCombinedEvent = flagRows[0].parent_event_id != null;
     const updates = {};
     if (req.body?.title !== undefined) {
       const title = String(req.body.title).trim();
@@ -16004,10 +16553,16 @@ app.patch('/ows-dashboard/events/:id', dashboardEventUpload.single('image'), asy
     if (req.body?.link_url !== undefined) updates.link_url = sanitizePublicHttpUrl(req.body.link_url);
     if (req.body?.priority !== undefined) updates.priority = Math.trunc(normalizeNewsNumber(req.body.priority, 0));
     if (req.body?.is_active !== undefined) updates.is_active = normalizeNewsBoolean(req.body.is_active, true);
+    // Evento combinado: lista completa (se reemplaza entera). Vacía = sin extras.
+    if (req.body?.bundle_items !== undefined || req.body?.bundleItems !== undefined) {
+      updates.bundle_items = JSON.stringify(
+        normalizeDashboardEventBundleItems(req.body.bundle_items ?? req.body.bundleItems)
+      );
+    }
     // Inicio tentativo ("fecha esperada de inicio"): se puede prender/apagar
     // sin tocar las fechas. Sin una fecha cargada no hay nada que "esperar":
     // se guarda apagado para no dejar estados incoherentes.
-    if (!isCombinedEvent && (req.body?.starts_expected !== undefined || req.body?.startsExpected !== undefined)) {
+    if (req.body?.starts_expected !== undefined || req.body?.startsExpected !== undefined) {
       const wanted = normalizeNewsBoolean(req.body.starts_expected ?? req.body.startsExpected, false);
       let hasStart = updates.starts_at !== undefined ? Boolean(updates.starts_at) : null;
       if (hasStart === null) {
@@ -16017,7 +16572,7 @@ app.patch('/ows-dashboard/events/:id', dashboardEventUpload.single('image'), asy
       }
       updates.starts_expected = wanted && hasStart;
     }
-    if (!isCombinedEvent && (req.body?.starts_at !== undefined || req.body?.ends_at !== undefined)) {
+    if (req.body?.starts_at !== undefined || req.body?.ends_at !== undefined) {
       const { rows: currentRows } = await pool.query('SELECT starts_at, ends_at FROM ows_dashboard_events WHERE id = $1', [id]);
       if (!currentRows.length) return res.status(404).json({ error: 'Evento no encontrado' });
       const rawStart = req.body?.starts_at !== undefined ? req.body.starts_at : currentRows[0].starts_at;
@@ -16037,8 +16592,7 @@ app.patch('/ows-dashboard/events/:id', dashboardEventUpload.single('image'), asy
       }
     }
     // Desaparición automática: se puede fijar, corregir o quitar (cadena vacía).
-    // Un combinado no lleva la suya: desaparece cuando desaparece el padre.
-    const expiry = isCombinedEvent ? { provided: false } : resolveDashboardEventExpiry(req.body || {});
+    const expiry = resolveDashboardEventExpiry(req.body || {});
     if (expiry.provided) {
       if (expiry.error) return res.status(400).json({ error: expiry.error });
       if (expiry.value) {
@@ -16089,10 +16643,6 @@ app.delete('/ows-dashboard/events/:id', async (req, res) => {
   if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'id invalido' });
   try {
     await ensureOwsDashboardEventsTable();
-    // Los combinados cuelgan del padre: se van con él (la FK ya lo hace, pero
-    // se explicita para no depender de que la constraint haya quedado creada).
-    await pool.query('DELETE FROM ows_dashboard_events WHERE parent_event_id = $1', [id])
-      .catch((err) => console.warn('Aviso: no se pudieron borrar los combinados del evento', id, err?.message));
     const { rowCount } = await pool.query('DELETE FROM ows_dashboard_events WHERE id = $1', [id]);
     if (!rowCount) return res.status(404).json({ error: 'Evento no encontrado' });
     logAdminActivity({
@@ -43716,6 +44266,8 @@ async function ensureOceanPayTables() {
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
     );
   `).catch(e => console.log('Error tiger_tasks_state:', e.message));
+
+  await ensureTigerAdminTables().catch(e => console.log('Error tiger_tasks_admin:', e.message));
 }
 await ensureOceanPayTables();
 cancelLegacyWildTransferSubscriptions()
@@ -49772,6 +50324,7 @@ async function ensureOwsAdminNotesTables() {
         checklist JSONB NOT NULL DEFAULT '[]'::jsonb,
         links JSONB NOT NULL DEFAULT '[]'::jsonb,
         due_date DATE,
+        due_time TIME,
         is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
         is_archived BOOLEAN NOT NULL DEFAULT FALSE,
         is_private BOOLEAN NOT NULL DEFAULT FALSE,
@@ -49797,6 +50350,7 @@ async function ensureOwsAdminNotesTables() {
         ADD COLUMN IF NOT EXISTS checklist JSONB NOT NULL DEFAULT '[]'::jsonb,
         ADD COLUMN IF NOT EXISTS links JSONB NOT NULL DEFAULT '[]'::jsonb,
         ADD COLUMN IF NOT EXISTS due_date DATE,
+        ADD COLUMN IF NOT EXISTS due_time TIME,
         ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS is_private BOOLEAN NOT NULL DEFAULT FALSE,
@@ -49961,6 +50515,23 @@ function owsNoteDateValue(value) {
   return iso;
 }
 
+function owsNoteTimeValue(value) {
+  if (value == null || value === '') return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const h = String(value.getHours()).padStart(2, '0');
+    const m = String(value.getMinutes()).padStart(2, '0');
+    return `${h}:${m}`;
+  }
+  const raw = String(value).trim();
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(raw);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = Number(match[3] || 0);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return null;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
 function owsNoteSqlDate(value) {
   return owsNoteDateValue(value);
 }
@@ -50053,6 +50624,7 @@ function mapOwsAdminNoteRow(row) {
     checklist,
     links,
     due_date: row.due_date ? owsNoteDateValue(row.due_date) : null,
+    due_time: row.due_time ? owsNoteTimeValue(row.due_time) : null,
     is_pinned: row.is_pinned === true,
     is_archived: row.is_archived === true,
     is_private: row.is_private === true,
@@ -50257,6 +50829,10 @@ async function normalizeOwsNotePayload(input, options = {}) {
   const dueDate = dueRaw === null || dueRaw === undefined || dueRaw === ''
     ? null
     : owsNoteSqlDate(dueRaw);
+  const dueTimeRaw = pick('due_time', current.due_time);
+  const dueTime = dueTimeRaw === null || dueTimeRaw === undefined || dueTimeRaw === ''
+    ? null
+    : owsNoteTimeValue(dueTimeRaw);
 
   return {
     title,
@@ -50277,6 +50853,7 @@ async function normalizeOwsNotePayload(input, options = {}) {
     checklist: owsNoteChecklist(pick('checklist', current.checklist)),
     links: owsNoteLinks(pick('links', current.links)),
     due_date: dueDate,
+    due_time: dueDate ? dueTime : null,
     is_pinned: normalizeNewsBoolean(pick('is_pinned', current.is_pinned), false),
     is_archived: normalizeNewsBoolean(pick('is_archived', current.is_archived), false),
     is_private: normalizeNewsBoolean(pick('is_private', current.is_private), false)
@@ -50554,7 +51131,7 @@ app.get('/ows-admin/notes', async (req, res) => {
       updated: 'n.updated_at DESC, n.id DESC',
       created: 'n.created_at DESC, n.id DESC',
       title: 'LOWER(n.title) ASC, n.id DESC',
-      due: 'n.due_date ASC NULLS LAST, n.updated_at DESC',
+      due: 'n.due_date ASC NULLS LAST, n.due_time ASC NULLS LAST, n.updated_at DESC',
       priority: `CASE n.priority
                    WHEN 'urgent' THEN 0
                    WHEN 'high' THEN 1
@@ -50627,16 +51204,16 @@ app.post('/ows-admin/notes', async (req, res) => {
          title, body, note_type, status, priority,
          category_id, list_id, project_slug, project_name,
          story_mode, season_number, episode_number, chapter_number, chapter_title,
-         tags, checklist, links, due_date,
+         tags, checklist, links, due_date, due_time,
          is_pinned, is_archived, is_private,
          created_by, updated_by, completed_at
        ) VALUES (
          $1, $2, $3, $4, $5,
          $6, $7, $8, $9,
          $10, $11, $12, $13, $14,
-         $15::jsonb, $16::jsonb, $17::jsonb, $18,
-         $19, $20, $21,
-         $22, $23, $24
+         $15::jsonb, $16::jsonb, $17::jsonb, $18, $19,
+         $20, $21, $22,
+         $23, $24, $25
        )
        RETURNING id`,
       [
@@ -50658,6 +51235,7 @@ app.post('/ows-admin/notes', async (req, res) => {
         JSON.stringify(payload.checklist),
         JSON.stringify(payload.links),
         payload.due_date,
+        payload.due_time,
         payload.is_pinned,
         payload.is_archived,
         payload.is_private,
@@ -50730,13 +51308,14 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
          checklist = $16::jsonb,
          links = $17::jsonb,
          due_date = $18,
-         is_pinned = $19,
-         is_archived = $20,
-         is_private = $21,
-         updated_by = $22,
-         completed_at = $23,
+         due_time = $19,
+         is_pinned = $20,
+         is_archived = $21,
+         is_private = $22,
+         updated_by = $23,
+         completed_at = $24,
          updated_at = NOW()
-       WHERE id = $24`,
+       WHERE id = $25`,
       [
         payload.title,
         payload.body,
@@ -50756,6 +51335,7 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
         JSON.stringify(payload.checklist),
         JSON.stringify(payload.links),
         payload.due_date,
+        payload.due_time,
         payload.is_pinned,
         payload.is_archived,
         payload.is_private,
@@ -54545,7 +55125,6 @@ async function ensureWaverNoteTables() {
       title      TEXT NOT NULL,
       artist     TEXT NOT NULL DEFAULT '',
       album      TEXT NOT NULL DEFAULT '',
-      genre      TEXT NOT NULL DEFAULT '',
       duration   DOUBLE PRECISION NOT NULL DEFAULT 0,
       cover_url  TEXT,
       isrc       TEXT NOT NULL DEFAULT '',
@@ -54553,10 +55132,6 @@ async function ensureWaverNoteTables() {
       match_key  TEXT NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
-  `);
-  await pool.query(`
-    ALTER TABLE wavernote_pending_tracks
-      ADD COLUMN IF NOT EXISTS genre TEXT NOT NULL DEFAULT ''
   `);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_wavernote_pending_user
@@ -55309,7 +55884,6 @@ function mapWaverNotePendingTrack(row) {
     title: row.title,
     artist: row.artist || '',
     album: row.album || '',
-    genre: row.genre || '',
     duration: Number(row.duration) || 0,
     coverUrl: row.cover_url || null,
     isrc: row.isrc || '',
@@ -55658,7 +56232,6 @@ app.post('/wavernote/pending/import', wavernoteAuth, async (req, res) => {
       title,
       artist,
       album: wavernoteText(item?.album, 120),
-      genre: wavernoteText(item?.genre, 60),
       duration: Math.min(Math.max(Number(item?.duration) || 0, 0), 6 * 60 * 60),
       coverUrl: wavernotePendingCover(item?.coverUrl),
       isrc: wavernoteText(item?.isrc, 32).toUpperCase(),
@@ -55711,13 +56284,12 @@ app.post('/wavernote/pending/import', wavernoteAuth, async (req, res) => {
         const base = params.length;
         values.push(
           `($1, $${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, ` +
-            `$${base + 6}, $${base + 7}, $${base + 8}, $${base + 9})`
+            `$${base + 6}, $${base + 7}, $${base + 8})`
         );
         params.push(
           row.title,
           row.artist,
           row.album,
-          row.genre,
           row.duration,
           row.coverUrl,
           row.isrc,
@@ -55728,7 +56300,7 @@ app.post('/wavernote/pending/import', wavernoteAuth, async (req, res) => {
 
       const { rows: inserted } = await pool.query(
         `INSERT INTO wavernote_pending_tracks
-           (user_id, title, artist, album, genre, duration, cover_url, isrc, source, match_key)
+           (user_id, title, artist, album, duration, cover_url, isrc, source, match_key)
          VALUES ${values.join(', ')}
          ON CONFLICT (user_id, match_key) DO NOTHING
          RETURNING *`,

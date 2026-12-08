@@ -17760,6 +17760,58 @@ function toPlainDateString(v) {
   return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
+const MAX_PROJECT_BANNERS = 10;
+// Banners del proyecto: metadata.banners (array) es la lista completa y
+// metadata.banner_url sigue siendo el principal (primero del array). Las
+// claves banner_url_2/3 viejas se pliegan al array al normalizar.
+function normalizeProjectBannerUrls(meta) {
+  const m = (meta && typeof meta === 'object' && !Array.isArray(meta)) ? meta : {};
+  const out = [];
+  const seen = new Set();
+  const push = (v) => {
+    const u = sanitizePublicHttpUrl(v || '');
+    if (u && !seen.has(u) && out.length < MAX_PROJECT_BANNERS) { seen.add(u); out.push(u); }
+  };
+  push(m.banner_url);
+  if (Array.isArray(m.banners)) m.banners.forEach(push);
+  push(m.banner_url_2);
+  push(m.banner_url_3);
+  return out;
+}
+
+function normalizeProjectBannerMetadata(meta, incoming) {
+  const m = (meta && typeof meta === 'object' && !Array.isArray(meta)) ? { ...meta } : {};
+  const inc = (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) ? incoming : null;
+  let banners;
+  if (inc && Array.isArray(inc.banners)) {
+    // El array entrante manda: su orden es el de la ficha y el primero
+    // queda como banner_url. Si viene vacio, solo vale un banner_url
+    // explicito en el mismo cuerpo.
+    banners = [];
+    const seen = new Set();
+    const push = (v) => {
+      const u = sanitizePublicHttpUrl(v || '');
+      if (u && !seen.has(u) && banners.length < MAX_PROJECT_BANNERS) { seen.add(u); banners.push(u); }
+    };
+    inc.banners.forEach(push);
+    push(inc.banner_url_2);
+    push(inc.banner_url_3);
+    if (!banners.length) push(inc.banner_url);
+  } else {
+    banners = normalizeProjectBannerUrls(m);
+  }
+  delete m.banner_url_2;
+  delete m.banner_url_3;
+  if (banners.length) {
+    m.banners = banners;
+    m.banner_url = banners[0];
+  } else {
+    delete m.banners;
+    m.banner_url = sanitizePublicHttpUrl(m.banner_url || '');
+  }
+  return m;
+}
+
 function mapOwsLaunchProjectRow(row, latestRelease, opts = {}) {
   const adminOnly = row.admin_only === true || String(row.admin_only || '').toLowerCase() === 'true' || Number(row.admin_only) === 1;
   // Permanencia del estado: true = permanente, false = temporal, null = no aplica
@@ -17771,6 +17823,7 @@ function mapOwsLaunchProjectRow(row, latestRelease, opts = {}) {
   const _meta = (row.metadata && typeof row.metadata === 'object') ? row.metadata : {};
   const _itch = (_meta.itch && typeof _meta.itch === 'object') ? _meta.itch : {};
   const _itchUrl = String(_itch.url || row.link_url || '').trim();
+  const _banners = normalizeProjectBannerUrls(_meta);
   // Checklist de publicación editable desde el Admin Panel. Se guarda en
   // metadata: overrides de los 9 puntos automáticos + requisitos propios.
   const _pubCheck = (_meta.publication_checklist && typeof _meta.publication_checklist === 'object' && !Array.isArray(_meta.publication_checklist))
@@ -17798,8 +17851,10 @@ function mapOwsLaunchProjectRow(row, latestRelease, opts = {}) {
     confirmedDate: row.confirmed_date || null,
     link_url: sanitizePublicHttpUrl(row.link_url),
     linkUrl: sanitizePublicHttpUrl(row.link_url),
-    banner_url: sanitizePublicHttpUrl((row.metadata && typeof row.metadata === 'object' ? row.metadata.banner_url : '') || ''),
-    bannerUrl: sanitizePublicHttpUrl((row.metadata && typeof row.metadata === 'object' ? row.metadata.banner_url : '') || ''),
+    banner_url: _banners[0] || '',
+    bannerUrl: _banners[0] || '',
+    banners: _banners,
+    bannerUrls: _banners,
     // ── Marca de agua (eventos y noticias del proyecto) ──
     watermark_enabled: buildProjectWatermark(row) !== null,
     watermarkEnabled: buildProjectWatermark(row) !== null,
@@ -19079,6 +19134,7 @@ app.get('/ows-hub/project-changelogs', async (req, res) => {
           genre: mapped.genre,
           icon_url: mapped.icon_url,
           banner_url: mapped.banner_url,
+          banners: mapped.banners || [],
           platforms: mapped.platforms,
           status: mapped.status,
           link_url: mapped.link_url,
@@ -19152,7 +19208,7 @@ app.post('/ows-launch-projects', async (req, res) => {
                  expected_date, confirmed_date, link_url, priority, is_active, admin_only, status_feedback, status_permanent, metadata,
                  watermark_enabled, watermark_text, watermark_position, watermark_opacity, watermark_image_url, created_at, updated_at`,
       [slug, name, description, status, iconUrl, genre, platforms, expectedDate, confirmedDate, linkUrl, priority, adminOnly, statusFeedback, statusPermanent,
-       (req.body?.metadata && typeof req.body.metadata === 'object') ? req.body.metadata : {},
+       normalizeProjectBannerMetadata(req.body?.metadata, req.body?.metadata),
        watermarkEnabled, watermarkText, watermarkPosition, watermarkOpacity, watermarkImageUrl, createdAt]
     );
     logAdminActivity({
@@ -19273,7 +19329,7 @@ app.patch('/ows-launch-projects/:id', async (req, res) => {
       // merge sobre el metadata existente (permite setear banner_url sin pisar lo demas)
       const { rows: curRows } = await pool.query('SELECT metadata FROM ows_launch_projects WHERE id = $1', [id]);
       if (!curRows.length) return res.status(404).json({ error: 'Proyecto no encontrado' });
-      updates.metadata = { ...(curRows[0]?.metadata || {}), ...req.body.metadata };
+      updates.metadata = normalizeProjectBannerMetadata({ ...(curRows[0]?.metadata || {}), ...req.body.metadata }, req.body.metadata);
     }
 
     const keys = Object.keys(updates);

@@ -1479,8 +1479,14 @@
             <div class="field-group">
               <label for="proj-banner">Banner — pega una URL o sube un archivo (se sube a Cloudinary)</label>
               <input type="text" id="proj-banner" placeholder="https://…" />
-              <input type="file" id="proj-banner-file" accept="image/png,image/jpeg,image/webp,image/gif" />
+              <input type="file" id="proj-banner-file" accept="image/png,image/jpeg,image/webp,image/gif" multiple />
               <div id="proj-banner-preview" class="img-preview hidden"></div>
+              <div id="proj-banners-list" class="proj-banners-list hidden"></div>
+              <div class="proj-banner-addrow">
+                <input type="text" id="proj-banner-add-url" placeholder="URL de otro banner (opcional)" autocomplete="off" />
+                <button type="button" class="btn btn-ghost btn-sm" data-adm-ev="click" data-adm="addProjectBannerUrl" data-adm-a0="s:proj">+ Agregar banner</button>
+              </div>
+              <p class="form-hint">El campo Banner es el principal; los agregados rotan en la ficha del Hub como galería.</p>
             </div>
             <div class="field-group">
               <label for="proj-link">Link oficial (opcional)</label>
@@ -1744,8 +1750,14 @@
             <div class="field-group">
               <label for="mproj-banner">Banner — pega una URL o sube un archivo</label>
               <input type="text" id="mproj-banner" placeholder="https://…" />
-              <input type="file" id="mproj-banner-file" accept="image/png,image/jpeg,image/webp,image/gif" />
+              <input type="file" id="mproj-banner-file" accept="image/png,image/jpeg,image/webp,image/gif" multiple />
               <div id="mproj-banner-preview" class="img-preview hidden"></div>
+              <div id="mproj-banners-list" class="proj-banners-list hidden"></div>
+              <div class="proj-banner-addrow">
+                <input type="text" id="mproj-banner-add-url" placeholder="URL de otro banner (opcional)" autocomplete="off" />
+                <button type="button" class="btn btn-ghost btn-sm" data-adm-ev="click" data-adm="addProjectBannerUrl" data-adm-a0="s:mproj">+ Agregar banner</button>
+              </div>
+              <p class="form-hint">El campo Banner es el principal; los agregados rotan en la ficha del Hub como galería.</p>
             </div>
             <div class="field-group">
               <label for="mproj-link">Link oficial (opcional)</label>

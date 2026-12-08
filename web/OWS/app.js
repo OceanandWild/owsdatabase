@@ -2929,6 +2929,65 @@ function safeHttpUrl(value) {
   } catch (_) { return ''; }
 }
 
+// Banners de un proyecto: el array (banners/bannerUrls/metadata.banners)
+// manda y banner_url queda como principal. Sin array se usa el banner de
+// siempre, asi los proyectos con uno solo se ven igual que antes.
+function projectBanners(p) {
+  const out = [];
+  const seen = new Set();
+  const push = (v) => {
+    const u = safeHttpUrl(v || '');
+    if (u && !seen.has(u) && out.length < 10) { seen.add(u); out.push(u); }
+  };
+  if (!p) return out;
+  push(p.banner_url || p.bannerUrl || '');
+  const list = Array.isArray(p.banners) ? p.banners : (Array.isArray(p.bannerUrls) ? p.bannerUrls : []);
+  list.forEach(push);
+  if (p.metadata && Array.isArray(p.metadata.banners)) p.metadata.banners.forEach(push);
+  if (p.metadata) { push(p.metadata.banner_url_2); push(p.metadata.banner_url_3); }
+  return out;
+}
+
+// Carrusel simple de banners: transiciona solo cuando hay mas de uno,
+// avanza cada 5s, se pausa con el mouse encima o con movimiento reducido
+// y muere solo si el contenedor sale del DOM (la ficha se repinta entera).
+function bindProjectBannerCarousel(scope) {
+  (scope || document).querySelectorAll('[data-banner-carousel]').forEach((box) => {
+    if (!box || box.dataset.bannerCarouselBound === '1') return;
+    box.dataset.bannerCarouselBound = '1';
+    const slides = Array.from(box.querySelectorAll('[data-banner-slide]'));
+    const dots = Array.from(box.querySelectorAll('[data-banner-dot]'));
+    if (slides.length < 2) return;
+    let idx = 0;
+    let timer = 0;
+    const show = (n) => {
+      idx = ((n % slides.length) + slides.length) % slides.length;
+      slides.forEach((s, i) => s.classList.toggle('is-active', i === idx));
+      dots.forEach((d, i) => {
+        d.classList.toggle('is-active', i === idx);
+        d.setAttribute('aria-current', i === idx ? 'true' : 'false');
+      });
+    };
+    const stop = () => { if (timer) { clearInterval(timer); timer = 0; } };
+    const restart = () => {
+      stop();
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      timer = setInterval(() => {
+        if (!box.isConnected) { stop(); return; }
+        show(idx + 1);
+      }, 5000);
+    };
+    const manual = (n) => (e) => { e.preventDefault(); e.stopPropagation(); show(n); restart(); };
+    box.querySelectorAll('[data-banner-prev]').forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); show(idx - 1); restart(); }));
+    box.querySelectorAll('[data-banner-next]').forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); show(idx + 1); restart(); }));
+    dots.forEach((d, i) => d.addEventListener('click', manual(i)));
+    box.addEventListener('pointerenter', stop);
+    box.addEventListener('pointerleave', restart);
+    show(0);
+    restart();
+  });
+}
+
 function safeCssColor(value, fallback = '#f59e0b') {
   const raw = String(value || '').trim();
   return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw) ? raw : fallback;
@@ -3384,15 +3443,18 @@ const RELEASE_STATUS_META = {
 };
 
 function releaseMediaMarkup(p) {
-  const banner = p.banner_url || '';
+  const banners = projectBanners(p);
+  const banner = banners[0] || '';
   const icon = p.icon_url || '';
   const alt = `${p.name} — Banner`;
   // Sin banner propio, el icono hace de portada; encuadre bajo para mostrar
   // la zona del titulo del arte (el icono es 1:1, el recorte es inevitable).
   const hero = banner ? '' : ' release-banner-hero';
   if (banner) {
+    const count = banners.length > 1 ? `<span class="release-banner-count" title="${banners.length} banners">${banners.length}</span>` : '';
     return `<div class="release-media">
       <img src="${escapeHtml(banner)}" alt="${escapeHtml(alt)}" class="release-banner" loading="lazy" data-blurup />
+      ${count}
     </div>`;
   }
   if (icon) {
@@ -4216,15 +4278,19 @@ function bindTrailerPlayers() {
 // El banner no flota: es un hijo del póster, no una capa suelta sobre la
 // tarjeta.
 function featuredReleaseHtml(p) {
-  const banner = p.banner_url || p.bannerUrl || '';
+  const banners = projectBanners(p);
+  const banner = banners[0] || '';
   const icon = p.icon_url || p.iconUrl || '';
   const version = releaseEffectiveVersion(p);
   const itchUrl = p.itch_url || p.itchUrl || p.link_url || p.linkUrl || '';
   const toggleLabel = releasesHeroCollapsed ? 'Expandir ficha destacada' : 'Contraer ficha destacada';
   return `
-  <article class="rel-hero${banner ? '' : ' rel-hero-fallback'}${releasesHeroCollapsed ? ' is-collapsed' : ''}" data-slug="${escapeHtml(p.slug)}">
-    ${banner
-      ? `<div class="rel-hero-banner" aria-hidden="true"><div class="rel-hero-banner-layer" data-parallax="1.6"><img src="${escapeHtml(banner)}" alt="" loading="lazy" data-blurup /></div></div>`
+  <article class="rel-hero${banner ? '' : ' rel-hero-fallback'}${releasesHeroCollapsed ? ' is-collapsed' : ''}" data-slug="${escapeHtml(p.slug)}"${banners.length > 1 ? ' data-banner-carousel' : ''}>
+    ${banners.length
+      ? `<div class="rel-hero-banner" aria-hidden="true"><div class="rel-hero-banner-layer" data-parallax="1.6">${banners.map((b, i) => `<img src="${escapeHtml(b)}" alt="" loading="lazy" class="rel-hero-slide${i === 0 ? ' is-active' : ''}" data-banner-slide${i === 0 ? ' data-blurup' : ''} />`).join('')}</div></div>`
+      : ''}
+    ${banners.length > 1
+      ? `<div class="rel-hero-banner-dots">${banners.map((b, i) => `<button type="button" class="rel-hero-banner-dot${i === 0 ? ' is-active' : ''}" data-banner-dot aria-label="Banner ${i + 1} de ${banners.length}" aria-current="${i === 0 ? 'true' : 'false'}"></button>`).join('')}</div>`
       : ''}
     <button type="button" class="rel-hero-toggle" data-rel-hero-toggle aria-expanded="${releasesHeroCollapsed ? 'false' : 'true'}" aria-label="${toggleLabel}" title="${toggleLabel}">
       <span class="rel-hero-toggle-txt">${releasesHeroCollapsed ? 'Expandir' : 'Contraer'}</span>
@@ -4325,6 +4391,7 @@ function renderReleasesChrome(items) {
     if (featured) {
       sweepBlurUp(heroBox);
       bindHeroParallax(heroBox.querySelector('.rel-hero'));
+      bindProjectBannerCarousel(heroBox);
       applyReleasesHeroCollapsed();
     }
   }
@@ -4663,7 +4730,8 @@ function openReleaseModal(project, originEl) {
   const p = releasesCache.find((x) => String(x.slug) === String(project.slug)) || project;
   const slug = String(p.slug || '').trim();
   const meta = releaseStatusMetaForProject(p);
-  const banner = p.banner_url || p.bannerUrl || '';
+  const banners = projectBanners(p);
+  const banner = banners[0] || '';
   const icon = p.icon_url || p.iconUrl || '';
   const token = slug + '_' + Date.now().toString(36);
   body.dataset.rmSlug = slug;
@@ -4671,11 +4739,12 @@ function openReleaseModal(project, originEl) {
   releaseModalEvents = [];
 
   body.innerHTML = `
-    <header class="rd-hero">
+    <header class="rd-hero"${banners.length > 1 ? ' data-banner-carousel' : ''}>
       ${banner
-        ? `<div class="rd-hero-flip"><img src="${escapeHtml(banner)}" alt="${escapeHtml(p.name)} — Banner" class="rd-hero-img" /></div>`
+        ? `<div class="rd-hero-flip">${banners.map((b, i) => `<img src="${escapeHtml(b)}" alt="${escapeHtml(p.name)} - Banner ${i + 1}" class="rd-hero-img rd-hero-slide${i === 0 ? ' is-active' : ''}" data-banner-slide />`).join('')}</div>`
         : `<div class="rm-notice" style="position:absolute;inset:auto 26px 90px;max-width:520px"><span class="rm-notice-ico">🎮</span><div class="rm-notice-main"><b>${escapeHtml(p.name)}</b><p>Vista previa del lanzamiento.</p></div></div>`}
       <div class="rd-hero-shade" aria-hidden="true"></div>
+      ${banners.length > 1 ? `<button type="button" class="rd-hero-arrow rd-hero-prev" data-banner-prev aria-label="Banner anterior">&#8249;</button><button type="button" class="rd-hero-arrow rd-hero-next" data-banner-next aria-label="Banner siguiente">&#8250;</button><div class="rd-hero-dots">${banners.map((b, i) => `<button type="button" class="rd-hero-dot${i === 0 ? ' is-active' : ''}" data-banner-dot aria-label="Banner ${i + 1} de ${banners.length}" aria-current="${i === 0 ? 'true' : 'false'}"></button>`).join('')}</div>` : ''}
       <div class="rd-hero-inner">
         ${icon ? `<img src="${escapeHtml(icon)}" alt="${escapeHtml(p.name)}" class="rd-hero-icon" />` : ''}
         <div class="rd-hero-titles">
@@ -4753,6 +4822,7 @@ function openReleaseModal(project, originEl) {
     </div>
   `;
   bindReleaseModalActions(body);
+  bindProjectBannerCarousel(body);
   if (rdCloseTimer) { clearTimeout(rdCloseTimer); rdCloseTimer = 0; }
   modal.classList.remove('is-closing', 'hidden');
   const rdc = modal.querySelector('.release-modal-card');

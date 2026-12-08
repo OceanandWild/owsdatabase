@@ -583,6 +583,22 @@ body {
   border: 1px solid var(--gold-border);
 }
 
+/* Banners extra del proyecto: lista de miniaturas con URL y quitar. */
+.proj-banners-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.proj-banners-list.hidden { display: none; }
+.proj-banner-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 6px; border-radius: var(--radius-sm);
+  border: 1px solid var(--gold-border); background: rgba(255, 255, 255, 0.03);
+}
+.proj-banner-row img { width: 64px; height: 36px; object-fit: cover; border-radius: 6px; flex-shrink: 0; }
+.proj-banner-row span {
+  flex: 1; min-width: 0; font-size: 0.72rem; opacity: 0.75;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.proj-banner-addrow { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+.proj-banner-addrow input[type="text"] { flex: 1; min-width: 0; }
+
 /* â”€â”€ % de desarrollo dentro de la lista de Proyectos â”€â”€
    Un proyecto anunciado puede seguir en desarrollo: la barra deja claro
    que "visible en el catÃ¡logo" no es lo mismo que "terminado". */

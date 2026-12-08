@@ -58,7 +58,8 @@ let editingEventId = null;
 let editingProjectId = null;
 let eventImageFile = null;
 let projIconFile = null;
-let projBannerFile = null;
+let projBannerFiles = [];
+let projExtraBanners = []; // banners 2..n del form de proyecto (el principal va en el campo Banner)
 let projWatermarkImageFile = null;
 let projectsCache = [];
 // Cuántos proyectos solo-admin hay (solo para el aviso de la lista pública).
@@ -75,7 +76,8 @@ let manageLoadedAt = '';
 let devFilter = 'all';            // all | admin | tracking | done
 let editingManageId = null;
 let manageIconFile = null;
-let manageBannerFile = null;
+let manageBannerFiles = [];
+let manageExtraBanners = []; // banners 2..n del form de Gestion (el principal va en el campo Banner)
 
 // Cloudinary unsigned preset para subir iconos/banners de proyectos directo
 // desde el navegador (sin pasar por el servidor). La carpeta y los formatos
@@ -911,7 +913,7 @@ function writeManagePlatformChecks(platforms) {
 
 function clearManageImageFiles() {
   manageIconFile = null;
-  manageBannerFile = null;
+  manageBannerFiles = [];
   ['mproj-icon-file', 'mproj-banner-file'].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.value = '';
@@ -1199,12 +1201,10 @@ async function saveManageProject(e) {
       manageIconFile = null;
       document.getElementById('mproj-icon-file').value = '';
     }
-    if (manageBannerFile) {
-      btn.textContent = '⏳ Subiendo banner…';
-      document.getElementById('mproj-banner').value = await uploadProjectImage(manageBannerFile, 'banner');
-      manageBannerFile = null;
-      document.getElementById('mproj-banner-file').value = '';
-    }
+    const manageBanners = await collectProjectBanners('mproj', manageBannerFiles, btn);
+    manageBannerFiles = [];
+    document.getElementById('mproj-banner-file').value = '';
+
 
     const payload = {
       slug,
@@ -1231,8 +1231,7 @@ async function saveManageProject(e) {
       const origDay = orig && orig.created_at ? String(orig.created_at).slice(0, 10) : '';
       if (!editingManageId || createdVal !== origDay) payload.created_at = createdVal;
     }
-    const bannerUrl = document.getElementById('mproj-banner').value.trim();
-    if (bannerUrl) payload.metadata = { banner_url: bannerUrl };
+    payload.metadata = projectBannerMetadata(manageBanners) || { banner_url: '', banners: [] };
 
     btn.textContent = '💾 Guardando…';
     let res;
@@ -1295,12 +1294,15 @@ function editManageProject(id) {
   updateManagePermanenceField(false);
   writeManagePlatformChecks(p.platforms);
   document.getElementById('mproj-icon').value = p.icon_url || '';
-  document.getElementById('mproj-banner').value = (p.metadata && p.metadata.banner_url) || p.banner_url || '';
+  const mprojBannersInit = adminProjectBanners(p);
+  document.getElementById('mproj-banner').value = mprojBannersInit[0] || '';
   document.getElementById('mproj-link').value = p.link_url || '';
   document.getElementById('mproj-expected').value = p.expected_date ? String(p.expected_date).slice(0, 10) : '';
   document.getElementById('mproj-confirmed').value = p.confirmed_date ? String(p.confirmed_date).slice(0, 10) : '';
   document.getElementById('mproj-created').value = p.created_at ? String(p.created_at).slice(0, 10) : '';
   clearManageImageFiles();
+  manageExtraBanners = mprojBannersInit.slice(1);
+  renderProjectBannersList('mproj');
   document.getElementById('manage-form-title').textContent = `Editando solo-admin: ${p.name}`;
   document.getElementById('btn-cancel-manage').classList.remove('hidden');
   document.getElementById('btn-save-manage').textContent = '💾 Guardar cambios';
@@ -1325,6 +1327,10 @@ function resetManageProjectForm() {
   updateManagePermanenceField(false);
   writeManagePlatformChecks(['windows']);
   clearManageImageFiles();
+  manageExtraBanners = [];
+  renderProjectBannersList('mproj');
+  const mAdd = document.getElementById('mproj-banner-add-url');
+  if (mAdd) mAdd.value = '';
   const title = document.getElementById('manage-form-title');
   if (title) title.textContent = 'Nuevo proyecto solo-admin';
   const cancel = document.getElementById('btn-cancel-manage');
@@ -10261,6 +10267,101 @@ async function uploadProjectImage(file, kind) {
   return data.secure_url;
 }
 
+function wireProjectMultiImageInput(inputId, previewId, setFiles) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  input.addEventListener('change', () => {
+    const files = input.files ? Array.from(input.files) : [];
+    setFiles(files);
+    const preview = document.getElementById(previewId);
+    if (files.length) {
+      preview.innerHTML = files.slice(0, 4).map((f) => `<img src="${URL.createObjectURL(f)}" alt="preview" />`).join('');
+      preview.classList.remove('hidden');
+    } else {
+      preview.innerHTML = '';
+      preview.classList.add('hidden');
+    }
+  });
+}
+
+// Banners de un proyecto segun el panel: principal primero y el resto en
+// orden (metadata.banners, con banner_url_2/3 viejas plegadas al final).
+function adminProjectBanners(p) {
+  const out = [];
+  const seen = new Set();
+  const pushUrl = (v) => {
+    const s = String(v || '').trim();
+    if (s && !seen.has(s)) { seen.add(s); out.push(s); }
+  };
+  if (!p) return out;
+  pushUrl(p.banner_url || p.bannerUrl || (p.metadata && p.metadata.banner_url) || '');
+  if (Array.isArray(p.banners)) p.banners.forEach(pushUrl);
+  else if (Array.isArray(p.bannerUrls)) p.bannerUrls.forEach(pushUrl);
+  if (p.metadata && Array.isArray(p.metadata.banners)) p.metadata.banners.forEach(pushUrl);
+  if (p.metadata) { pushUrl(p.metadata.banner_url_2); pushUrl(p.metadata.banner_url_3); }
+  return out;
+}
+
+function projectExtraBannerList(prefix) {
+  return prefix === 'mproj' ? manageExtraBanners : projExtraBanners;
+}
+
+function renderProjectBannersList(prefix) {
+  const pfx = prefix === 'mproj' ? 'mproj' : 'proj';
+  const box = document.getElementById(pfx + '-banners-list');
+  if (!box) return;
+  const list = projectExtraBannerList(pfx);
+  box.innerHTML = list.map((u, i) => `<div class="proj-banner-row"><img src="${escapeHtml(u)}" alt="" data-adm-err="rm" /><span title="${escapeHtml(u)}">${escapeHtml(u)}</span><button type="button" class="btn btn-danger btn-mini" data-adm-ev="click" data-adm="removeProjectBanner" data-adm-a0="s:${escapeHtml(pfx)}" data-adm-a1="r:${i}" title="Quitar banner">X</button></div>`).join('');
+  box.classList.toggle('hidden', !list.length);
+}
+
+function addProjectBannerUrl(prefix) {
+  const pfx = prefix === 'mproj' ? 'mproj' : 'proj';
+  const input = document.getElementById(pfx + '-banner-add-url');
+  const url = input ? input.value.trim() : '';
+  if (!url) { showToast('Pega la URL del banner'); if (input) input.focus(); return; }
+  if (!/^https?:\/\//i.test(url)) { showToast('La URL tiene que empezar con http:// o https://'); if (input) input.focus(); return; }
+  const list = projectExtraBannerList(pfx);
+  if (!list.includes(url)) list.push(url);
+  if (input) input.value = '';
+  renderProjectBannersList(pfx);
+}
+
+function removeProjectBanner(prefix, idx) {
+  const pfx = prefix === 'mproj' ? 'mproj' : 'proj';
+  const list = projectExtraBannerList(pfx);
+  const i = Number(idx);
+  if (Number.isFinite(i) && i >= 0 && i < list.length) list.splice(i, 1);
+  renderProjectBannersList(pfx);
+}
+
+// Sube los archivos elegidos y arma la lista final: campo principal,
+// extras ya listados y recien subidos, sin duplicados (maximo 10).
+async function collectProjectBanners(prefix, files, btn) {
+  const pfx = prefix === 'mproj' ? 'mproj' : 'proj';
+  const mainEl = document.getElementById(pfx + '-banner');
+  const main = mainEl ? mainEl.value.trim() : '';
+  const extras = projectExtraBannerList(pfx);
+  const uploaded = [];
+  const sel = Array.isArray(files) ? files : [];
+  for (let i = 0; i < sel.length; i++) {
+    if (btn) btn.textContent = `Subiendo banner ${i + 1}/${sel.length}...`;
+    uploaded.push(await uploadProjectImage(sel[i], 'banner'));
+  }
+  const out = [];
+  const seen = new Set();
+  [main, ...extras, ...uploaded].forEach((u) => {
+    const s = String(u || '').trim();
+    if (s && !seen.has(s) && out.length < 10) { seen.add(s); out.push(s); }
+  });
+  return out;
+}
+
+function projectBannerMetadata(banners) {
+  const list = Array.isArray(banners) ? banners.filter(Boolean) : [];
+  return list.length ? { banner_url: list[0], banners: list } : null;
+}
+
 function wireProjectImageInput(inputId, previewId, setFile) {
   const input = document.getElementById(inputId);
   if (!input) return;
@@ -10281,7 +10382,7 @@ function wireProjectImageInput(inputId, previewId, setFile) {
 
 function clearProjectImageFiles() {
   projIconFile = null;
-  projBannerFile = null;
+  projBannerFiles = [];
   projWatermarkImageFile = null;
   ['proj-icon-file', 'proj-banner-file', 'proj-watermark-image-file'].forEach((id) => {
     const el = document.getElementById(id);
@@ -10295,10 +10396,10 @@ function clearProjectImageFiles() {
 
 function setupProjectImageInputs() {
   wireProjectImageInput('proj-icon-file', 'proj-icon-preview', (f) => { projIconFile = f; });
-  wireProjectImageInput('proj-banner-file', 'proj-banner-preview', (f) => { projBannerFile = f; });
+  wireProjectMultiImageInput('proj-banner-file', 'proj-banner-preview', (fs) => { projBannerFiles = fs; });
   wireProjectImageInput('proj-watermark-image-file', 'proj-watermark-image-preview', (f) => { projWatermarkImageFile = f; });
   wireProjectImageInput('mproj-icon-file', 'mproj-icon-preview', (f) => { manageIconFile = f; });
-  wireProjectImageInput('mproj-banner-file', 'mproj-banner-preview', (f) => { manageBannerFile = f; });
+  wireProjectMultiImageInput('mproj-banner-file', 'mproj-banner-preview', (fs) => { manageBannerFiles = fs; });
 }
 
 function writePlatformChecks(platforms) {
@@ -11381,12 +11482,10 @@ async function saveProject(e) {
       projIconFile = null;
       document.getElementById('proj-icon-file').value = '';
     }
-    if (projBannerFile) {
-      btn.textContent = '⏳ Subiendo banner…';
-      document.getElementById('proj-banner').value = await uploadProjectImage(projBannerFile, 'banner');
-      projBannerFile = null;
-      document.getElementById('proj-banner-file').value = '';
-    }
+    const projBanners = await collectProjectBanners('proj', projBannerFiles, btn);
+    projBannerFiles = [];
+    document.getElementById('proj-banner-file').value = '';
+
     if (projWatermarkImageFile) {
       btn.textContent = '⏳ Subiendo sello…';
       document.getElementById('proj-watermark-image').value = await uploadProjectImage(projWatermarkImageFile, 'watermark');
@@ -11416,9 +11515,9 @@ async function saveProject(e) {
       const origDay = orig && orig.created_at ? String(orig.created_at).slice(0, 10) : '';
       if (!editingProjectId || projCreatedVal !== origDay) payload.created_at = projCreatedVal;
     }
-    // banner_url vive en metadata (merge en el servidor)
-    const bannerUrl = document.getElementById('proj-banner').value.trim();
-    if (bannerUrl) payload.metadata = { banner_url: bannerUrl };
+    // Los banners viven en metadata (merge en el servidor): banner_url es
+    // el principal y banners la lista completa, en ese orden.
+    payload.metadata = projectBannerMetadata(projBanners) || { banner_url: '', banners: [] };
     // Marca de agua del proyecto (eventos y noticias)
     const wm = readProjectWatermarkFields();
     payload.watermark_enabled = wm.enabled;
@@ -11476,7 +11575,8 @@ async function editProject(id) {
   document.getElementById('proj-genre').value = p.genre || '';
   writePlatformChecks(p.platforms);
   document.getElementById('proj-icon').value = p.icon_url || '';
-  document.getElementById('proj-banner').value = (p.metadata && p.metadata.banner_url) || p.banner_url || '';
+  const projBannersInit = adminProjectBanners(p);
+  document.getElementById('proj-banner').value = projBannersInit[0] || '';
   document.getElementById('proj-link').value = p.link_url || '';
   document.getElementById('proj-expected').value = p.expected_date ? String(p.expected_date).slice(0, 10) : '';
   document.getElementById('proj-confirmed').value = p.confirmed_date ? String(p.confirmed_date).slice(0, 10) : '';
@@ -11491,6 +11591,8 @@ async function editProject(id) {
   if (wmEls.opacity) wmEls.opacity.value = String(Number(p.watermark_opacity || p.watermarkOpacity || wmSource.opacity || 35));
   onProjectWatermarkToggle();
   clearProjectImageFiles();
+  projExtraBanners = projBannersInit.slice(1);
+  renderProjectBannersList('proj');
   const title = document.querySelector('[data-mform="project"] > h3.form-title');
   if (title) title.textContent = `Editando proyecto: ${p.name}`;
   document.getElementById('btn-cancel-project').classList.remove('hidden');
@@ -11523,6 +11625,10 @@ function resetProjectForm() {
   if (wmEls.opacity) wmEls.opacity.value = '35';
   onProjectWatermarkToggle();
   clearProjectImageFiles();
+  projExtraBanners = [];
+  renderProjectBannersList('proj');
+  const pAdd = document.getElementById('proj-banner-add-url');
+  if (pAdd) pAdd.value = '';
   const btn = document.querySelector('[data-mform="project"] > h3.form-title');
   if (btn) btn.textContent = 'Nuevo proyecto OWS';
   const cancel = document.getElementById('btn-cancel-project');

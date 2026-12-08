@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-06T04:45:33Z",
+  "updated_at": "2026-12-08T19:51:19Z",
   "apps": [
     {
       "slug": "wavernote",
@@ -7,10 +7,10 @@
       "category": "Música",
       "tagline": "Tu biblioteca musical, en Windows y Android.",
       "description": "Subí tus propias canciones, importá tus listas de Spotify y escuchá todo desde la app. WaverNote guarda el audio en la nube y sincroniza tu cuenta de Surface entre dispositivos.",
-      "version": "1.4.1",
+      "version": "1.4.2",
       "icon_url": "img/wavernote-icon.png",
       "accent": "#2dd4bf",
-      "release_url": "https://github.com/OceanandWild/owsdatabase/releases/tag/wavernote-v1.4.1",
+      "release_url": "https://github.com/OceanandWild/owsdatabase/releases/tag/wavernote-v1.4.2",
       "features": [
         "Importá listas de Spotify en CSV o JSON y completá los archivos cuando quieras",
         "Interfaz móvil propia con navegación inferior y reproductor a pantalla completa",
@@ -24,20 +24,20 @@
         "windows": {
           "label": "Windows 10 / 11",
           "detail": "Instalador NSIS · x64",
-          "version": "1.4.1",
-          "file": "WaverNote_1.4.1_x64-setup.exe",
-          "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.1/WaverNote_1.4.1_x64-setup.exe",
+          "version": "1.4.2",
+          "file": "WaverNote_1.4.2_x64-setup.exe",
+          "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.2/WaverNote_1.4.2_x64-setup.exe",
           "size": "9,58 MB",
-          "size_bytes": 10043221
+          "size_bytes": 10048169
         },
         "android": {
           "label": "Android 7.0+",
           "detail": "APK universal firmado",
-          "version": "1.4.1",
-          "file": "WaverNote_1.4.1_universal.apk",
-          "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.1/WaverNote_1.4.1_universal.apk",
-          "size": "60,88 MB",
-          "size_bytes": 63835690
+          "version": "1.4.2",
+          "file": "WaverNote_1.4.2_universal.apk",
+          "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.2/WaverNote_1.4.2_universal.apk",
+          "size": "60,92 MB",
+          "size_bytes": 63875786
         }
       }
     }

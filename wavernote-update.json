@@ -1,11 +1,11 @@
 {
-  "version": "1.4.1",
-  "notes": "Notificaciones móviles: en Android la campana vuelve a abrir el panel. Tendencias: cuando una canción toma el primer puesto de un sector, llega un aviso con la canción que reemplazó, la nueva líder, el sector y el motivo. Windows: instalador NSIS x64 firmado. Android: APK universal firmado.",
-  "pub_date": "2026-12-06T04:45:33Z",
+  "version": "1.4.2",
+  "notes": "Edición en lote de canciones desde la selección múltiple. Tendencias: el podio de la semana reproduce la canción tocada. Nuevo recap semanal de 15 capítulos, listo cada domingo. Arranque más rápido con la sesión guardada. Windows: instalador NSIS x64 firmado. Android: APK universal firmado.",
+  "pub_date": "2026-12-08T19:51:19Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.1/WaverNote_1.4.1_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaXFwSjJSVzVBQXRtZVdXajVvMllzOTVGUmxWRzVGMHNveFpkQklZOGN4eXZqbG9vakd6K0lEWmRIbExwb0tGTmdPOGsvbzhBV0tVdndybWwxcnV1NDM1MzBhUkF1eWdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTMyMDAzCWZpbGU6V2F2ZXJOb3RlXzEuNC4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjQuMQp2bDhGS3BjcjlKNFdHbjdZekdNVk1ib0QvNEYrME8xQ0VkQ2RXbUg3YXhyekYxR1gvSU1wRGlpN0lZOWJuTjJ4TWtrRFMwdXJNM0hUVEZ2Y0xkQjlCdz09Cg=="
+      "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.2/WaverNote_1.4.2_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaXFwSjJSVzVBQWhtK3VFdE8yUTI5K05XVTEwdFNhRWlWUCt6SWpTdHBaUEI2ajZ3aytxZk1aOE5OQW9BSzRIVlpjOTNGZithd1pSNHNnZURXY1NKZkV0UzkzMXArUVFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzU5Mjc2CWZpbGU6V2F2ZXJOb3RlXzEuNC4yX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjQuMgpBcWdJZWtMM2JERkZVZmx6aWFkYVhPbFMxTjhielJsSXQrbEJaOUFOTEhrNTV1WXRpR1dHYWhLYW02dXVQcWg4cmpFdVYwSk0vU3JpRmVEVHNoK2lCUT09Cg=="
     }
   }
 }

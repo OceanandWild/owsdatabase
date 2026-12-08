@@ -1,11 +1,11 @@
 {
   "project_slug": "wavernote",
   "package_id": "com.oceanwildstudios.wavernote",
-  "version_name": "1.4.1",
-  "version_code": 1004001,
-  "apk_url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.1/WaverNote_1.4.1_universal.apk",
-  "sha256": "7579a64b4e1ba5d73f08bacc0558388d61aa66de1dd4a246635dc5651e54d78c",
-  "size_bytes": 63835690,
-  "release_notes": "Notificaciones móviles: en Android la campana vuelve a abrir el panel. Tendencias: cuando una canción toma el primer puesto de un sector, llega un aviso con la canción que reemplazó, la nueva líder, el sector y el motivo. Windows: instalador NSIS x64 firmado. Android: APK universal firmado.",
-  "published_at": "2026-12-06T04:45:33Z"
+  "version_name": "1.4.2",
+  "version_code": 1004002,
+  "apk_url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.2/WaverNote_1.4.2_universal.apk",
+  "sha256": "f3a1fd83c0ed3c269f35ece6e2665ac269cf4c749f8982336d99bd87c3824403",
+  "size_bytes": 63875786,
+  "release_notes": "Edición en lote de canciones desde la selección múltiple. Tendencias: el podio de la semana reproduce la canción tocada. Nuevo recap semanal de 15 capítulos, listo cada domingo. Arranque más rápido con la sesión guardada. Windows: instalador NSIS x64 firmado. Android: APK universal firmado.",
+  "published_at": "2026-12-08T19:51:19Z"
 }

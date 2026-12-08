@@ -341,3 +341,72 @@ test("marca, elimina y conserva el estado", () => {
   assert.equal(core.removeItem(state, "a"), false);
   assert.deepEqual(Array.from(state.items, (item) => item.id), ["b"]);
 });
+
+const week = (start, extra = {}) => ({
+  key: "week-" + start,
+  weekStart: start,
+  start,
+  end: start + 7 * 86400000,
+  label: "11 de enero al 17 de enero",
+  plays: 12,
+  listenedMs: 2 * 3600000,
+  topArtist: "Artista de la semana",
+  seen: false,
+  ...extra
+});
+
+test("recap semanal: normaliza, avisa al abrir el domingo y no repite", () => {
+  const jan4 = new Date(2027, 0, 4).getTime();
+  const jan11 = new Date(2027, 0, 11).getTime();
+  const state = core.normalizeState({
+    items: [
+      { id: "recap-week-2027-01-11", kind: "recap-week", weekStart: jan11, title: "Recap semanal" },
+      { id: "bad", kind: "recap-week", title: "Sin fecha" }
+    ],
+    bootstrapped: true
+  });
+  assert.equal(state.items.length, 1);
+  assert.equal(state.items[0].kind, "recap-week");
+  assert.equal(state.items[0].weekStart, jan11);
+
+  const plan = core.planRecaps({
+    state: { ...state, recapKnown: [], items: state.items },
+    availability: { months: [], years: [], weeks: [week(jan4), week(jan11)] },
+    now: new Date(2027, 0, 17, 12).getTime(),
+    firstRun: false
+  });
+  assert.deepEqual(Array.from(plan.entries, (entry) => entry.id), [
+    "recap-week-2027-01-11",
+    "recap-week-2027-01-04"
+  ]);
+  assert.ok(plan.known.includes("week-" + jan4));
+  assert.ok(plan.known.includes("week-" + jan11));
+  assert.equal(plan.entries[0].title.includes("11 de enero"), true);
+
+  const again = core.planRecaps({
+    state: { bootstrapped: true, recapKnown: plan.known },
+    availability: { months: [], years: [], weeks: [week(jan4), week(jan11)] },
+    now: new Date(2027, 0, 17, 12).getTime(),
+    firstRun: false
+  });
+  assert.equal(again.entries.length, 0);
+});
+
+test("recap semanal: el primer arranque solo anuncia la semana reciente", () => {
+  const jan11 = new Date(2027, 0, 11).getTime();
+  const fresh = core.planRecaps({
+    state: core.emptyState(),
+    availability: { months: [], years: [], weeks: [week(jan11)] },
+    now: new Date(2027, 0, 20).getTime(),
+    firstRun: true
+  });
+  assert.deepEqual(Array.from(fresh.entries, (entry) => entry.id), ["recap-week-2027-01-11"]);
+
+  const stale = core.planRecaps({
+    state: core.emptyState(),
+    availability: { months: [], years: [], weeks: [week(jan11)] },
+    now: new Date(2027, 2, 10).getTime(),
+    firstRun: true
+  });
+  assert.equal(stale.entries.length, 0);
+});

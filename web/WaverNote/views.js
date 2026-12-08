@@ -1196,7 +1196,7 @@ const trendRankRow = (entry, frame, color = "") => `
       <small>${escapeHTML(entry.track.artist || "Artista desconocido")}</small>
     </span>
     <span class="trend-rank__count">${plural(entry.count, "reproducción", "reproducciones")}</span>
-    <button class="trend-rank__play" type="button" data-action="play-trend" data-id="${entry.track.id}" aria-label="Reproducir ${escapeHTML(entry.track.title)}">${icon("play", "icon--fill")}</button>
+    <button class="trend-rank__play" type="button" data-action="play-trend" data-trend-queue="ranking" data-id="${entry.track.id}" aria-label="Reproducir ${escapeHTML(entry.track.title)}">${icon("play", "icon--fill")}</button>
   </li>`;
 
 const viewTrends = () => {

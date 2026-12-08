@@ -13,6 +13,7 @@ const api = vm.runInContext(`({
   RECAP_START_YEAR,
   RECAP_YEAR_CHAPTERS,
   RECAP_MONTH_CHAPTERS,
+  RECAP_WEEK_CHAPTERS,
   RECAP_FLAGS,
   recapEmptyLog,
   recapAppendEvent,
@@ -32,6 +33,13 @@ const api = vm.runInContext(`({
   recapYearOverview,
   recapMonthRange,
   recapYearRange,
+  recapWeekStart,
+  recapWeekRange,
+  recapWeekReady,
+  recapWeekKey,
+  recapBuildWeekDeck,
+  recapWeekHistory,
+  recapWeekOverview,
   recapDayKey,
   recapArtistsOf,
   recapTrimLog
@@ -465,4 +473,65 @@ test("historial real: no reimporta lo que ya registró el reproductor", () => {
   assert.equal(api.recapImportPlays(log, latePlays, TRACKS, { now: now + 60000 }), 0);
   assert.equal(log.events.filter((event) => event[1] === 1).length, 2);
   assert.equal(log.events.at(-1)[0], liveAt);
+});
+
+test("semana: lunes a domingo y se abre el domingo", () => {
+  const monday = new Date(2027, 0, 4).getTime();
+  assert.equal(new Date(monday).getDay(), 1);
+  assert.equal(api.recapWeekStart(new Date(2027, 0, 10, 15).getTime()), monday);
+  assert.equal(api.recapWeekStart(monday + 3600000), monday);
+  assert.equal(api.recapWeekKey(new Date(2027, 0, 17).getTime()), "2027-01-11");
+  const range = api.recapWeekRange(monday);
+  assert.equal(range.sunday, new Date(2027, 0, 10).getTime());
+  assert.equal(range.end, new Date(2027, 0, 11).getTime());
+  assert.equal(api.recapWeekReady(monday, new Date(2027, 0, 9, 23, 59).getTime()), false);
+  assert.equal(api.recapWeekReady(monday, new Date(2027, 0, 10).getTime()), true);
+  assert.equal(api.recapWeekReady(monday, new Date(2027, 5, 1).getTime()), true);
+});
+
+test("mazo semanal: siempre 15 capítulos, con comparación contra la semana anterior", () => {
+  const weekStart = new Date(2027, 0, 11).getTime();
+  const deck = api.recapDeckFor(log, { kind: "week", weekStart, now: NOW });
+  assert.equal(api.RECAP_WEEK_CHAPTERS, 15);
+  assert.equal(deck.length, 15);
+  assert.deepEqual(Array.from(deck, (chapter) => chapter.no), Array.from({ length: 15 }, (_, index) => index + 1));
+  assert.equal(deck.every((chapter) => chapter.total === 15), true);
+  assert.equal(deck[0].kind, "week-cover");
+  assert.equal(deck[14].kind, "week-finale");
+  assert.equal(deck[0].data.plays, 5);
+  assert.equal(deck[2].data.track.id, 1);
+  assert.equal(deck[2].data.plays, 5);
+  const compare = deck[13];
+  assert.equal(compare.kind, "week-compare");
+  assert.equal(compare.data.previous.plays, 1);
+  assert.equal(compare.data.current.plays, 5);
+  assert.equal(compare.data.weeks.at(-1).current, true);
+});
+
+test("mazo semanal: sin datos igual tiene los 15 capítulos", () => {
+  const empty = api.recapEmptyLog();
+  const deck = api.recapDeckFor(empty, { kind: "week", weekStart: new Date(2027, 0, 11).getTime(), now: NOW });
+  assert.equal(deck.length, 15);
+  assert.equal(deck[0].data.plays, 0);
+  assert.equal(deck[13].data.previous, null);
+});
+
+test("semana: el hub lista semanas con datos, la actual cerrada hasta el domingo", () => {
+  const saturday = new Date(2027, 0, 16, 12).getTime();
+  const overview = api.recapWeekOverview(log, saturday);
+  assert.equal(overview[0].start, new Date(2027, 0, 11).getTime());
+  assert.equal(overview[0].isCurrent, true);
+  assert.equal(overview[0].ready, false);
+  assert.equal(overview[0].plays, 5);
+  assert.equal(overview[0].hasData, true);
+
+  const sunday = api.recapWeekOverview(log, new Date(2027, 0, 17).getTime());
+  assert.equal(sunday[0].ready, true);
+
+  const history = api.recapWeekHistory(log, new Date(2027, 0, 18).getTime());
+  assert.deepEqual(Array.from(history, (week) => week.plays), [1, 5]);
+
+  const limited = api.recapWeekOverview(log, NOW, { limit: 3 });
+  assert.equal(limited.length, 3);
+  assert.equal(limited.every((week) => new Date(week.start).getDay() === 1), true);
 });

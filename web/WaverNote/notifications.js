@@ -124,7 +124,9 @@
     if (entry.topArtist) {
       return entry.kind === "recap-year"
         ? "Tu artista del año: " + entry.topArtist
-        : "Tu artista del mes: " + entry.topArtist;
+        : entry.kind === "recap-week"
+          ? "Tu artista de la semana: " + entry.topArtist
+          : "Tu artista del mes: " + entry.topArtist;
     }
     if (!entry.listenedMs && entry.plays) {
       return plural(entry.plays, "reproducción", "reproducciones");
@@ -138,13 +140,15 @@
   const notificationItemHTML = (entry) => {
     const isYear = entry.kind === "recap-year";
     const isMonth = entry.kind === "recap-month";
-    const isRecap = isYear || isMonth;
+    const isWeek = entry.kind === "recap-week";
+    const isRecap = isYear || isMonth || isWeek;
     const isTrend = entry.kind === "trend";
     const classes = [
       "notif__item",
       entry.read ? "" : "is-unread",
       isRecap ? "notif__item--recap" : "",
       isYear ? "notif__item--year" : "",
+      isWeek ? "notif__item--week" : "",
       isTrend ? "notif__item--trend" : ""
     ]
       .filter(Boolean)
@@ -173,7 +177,7 @@
     const meta = isRecap
       ? icon(isYear ? "sparkles" : "clock") +
         " " +
-        (isYear ? "Recap anual" : "Recap mensual") +
+        (isYear ? "Recap anual" : isWeek ? "Recap semanal" : "Recap mensual") +
         " · " +
         escapeHTML(timeAgo(entry.at) || "recién")
       : isTrend
@@ -437,6 +441,10 @@
     markRead(id);
     close();
 
+    if (entry.kind === "recap-week") {
+      window.WNRecap?.openWeek(entry.weekStart);
+      return;
+    }
     if (entry.kind === "recap-month") {
       window.WNRecap?.openMonth(entry.year, entry.month);
       return;
@@ -527,9 +535,10 @@
     }
 
     const isYear = entry.kind === "recap-year";
+    const isWeek = entry.kind === "recap-week";
     const node = document.createElement("div");
     node.className =
-      "toast toast--recap " + (isYear ? "toast--recap-year" : "toast--recap-month");
+      "toast toast--recap " + (isYear ? "toast--recap-year" : isWeek ? "toast--recap-week" : "toast--recap-month");
     node.innerHTML =
       '<span class="toast__icon">' + icon(isYear ? "crown" : "wave") + "</span>" +
       '<span class="toast__copy">' +
@@ -551,7 +560,9 @@
     const ordered = entries
       .slice()
       .sort((a, b) => {
-        if (a.kind !== b.kind) return a.kind === "recap-month" ? -1 : 1;
+        const rank = (kind) => (kind === "recap-week" ? 0 : kind === "recap-month" ? 1 : 2);
+        if (a.kind !== b.kind) return rank(a.kind) - rank(b.kind);
+        if (a.kind === "recap-week") return (a.weekStart || 0) - (b.weekStart || 0);
         if (a.kind === "recap-month") return a.year - b.year || a.month - b.month;
         return a.year - b.year;
       });
@@ -587,6 +598,15 @@
       });
       (Array.isArray(availability.years) ? availability.years : []).forEach((item) => {
         if (item?.seen) seenIds.add("recap-year-" + item.year);
+      });
+      (Array.isArray(availability.weeks) ? availability.weeks : []).forEach((item) => {
+        if (!item?.seen) return;
+        if (item.key) seenIds.add("recap-" + item.key);
+        else if (item.weekStart) {
+          const date = new Date(item.weekStart);
+          const pad = (value) => String(value).padStart(2, "0");
+          seenIds.add("recap-week-" + date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()));
+        }
       });
       let readChanged = false;
       if (seenIds.size) {

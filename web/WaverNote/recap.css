@@ -365,6 +365,15 @@
   }
 }
 
+/* Sección semanal del hub: misma grilla que los meses, sin el marco del año. */
+.recap-weeks-section {
+  margin-bottom: 26px;
+}
+
+.recap-weeks {
+  padding: 0;
+}
+
 .recap-month {
   position: relative;
   display: flex;
@@ -3482,6 +3491,64 @@ body.recap-open {
 .recap-calendar__foot span {
   color: var(--faint);
   font-size: 8.5px;
+}
+
+/* Semana: los siete días como columnas (lunes a domingo). */
+.recap-week-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: clamp(8px, 1.6vw, 18px);
+  align-items: end;
+  flex: 1;
+  padding-top: 18px;
+}
+
+.recap-week-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  animation: recapRise 0.5s var(--ease) both;
+  animation-delay: var(--d, 0ms);
+}
+
+.recap-week-day__bar {
+  display: flex;
+  align-items: flex-end;
+  width: min(44px, 70%);
+  height: clamp(90px, 22vh, 170px);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  overflow: hidden;
+}
+
+.recap-week-day__bar i {
+  display: block;
+  width: 100%;
+  height: var(--v, 0%);
+  min-height: 3px;
+  border-radius: 10px 10px 0 0;
+  background: linear-gradient(180deg, var(--accent-2), var(--accent));
+}
+
+.recap-week-day.level-0 .recap-week-day__bar i {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.recap-week-day strong {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.recap-week-day small {
+  color: var(--faint);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
 }
 
 /* ---------- Sonido del mes ---------- */

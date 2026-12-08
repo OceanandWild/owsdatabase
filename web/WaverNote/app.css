@@ -326,6 +326,40 @@
   line-height: 1.6;
 }
 
+/* Edición en lote: cada dato se activa con su interruptor. */
+.bulk-edit-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bulk-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.bulk-field__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.bulk-field__toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 /* ------------------------------------------------------------
    Botones extra
    ------------------------------------------------------------ */

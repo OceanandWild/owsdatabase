@@ -239,6 +239,15 @@ const userIdFromToken = (token) => {
 const resolveUserId = (user, token = getToken()) =>
   Number(user?.id ?? user?.userId ?? user?.uid) || userIdFromToken(token);
 
+// Un token vencido no sirve ni para entrar con la copia local: el arranque
+// optimista lo salta y pide el acceso de nuevo. Sin `exp` no se puede saber,
+// así que se lo deja pasar y la validación en segundo plano decide.
+const tokenHasExpired = (token = getToken()) => {
+  const payload = decodeTokenPayload(token);
+  const exp = Number(payload?.exp);
+  return Number.isFinite(exp) && exp > 0 ? exp * 1000 <= Date.now() : false;
+};
+
 const getStoredUser = () => readJSON(USER_KEY, null);
 
 const saveSession = (token, user) => {
@@ -290,7 +299,8 @@ const api = async (path, options = {}) => {
     signal,
     keepalive = false,
     headers: extraHeaders = null,
-    accept304 = false
+    accept304 = false,
+    timeoutMs = 0
   } = options;
   const headers = { ...(extraHeaders || {}) };
 
@@ -305,7 +315,22 @@ const api = async (path, options = {}) => {
     payload = JSON.stringify(body);
   }
 
-  const response = await fetch(`${API_BASE}${path}`, { method, headers, body: payload, signal, keepalive });
+  // Sin límite, un servidor dormido (Render) deja la solicitud esperando
+  // minutos. Con timeoutMs la llamada se corta y quien llama decide si
+  // sigue con la copia local o muestra el error.
+  let requestSignal = signal;
+  let timeoutTimer = 0;
+  if (!requestSignal && Number(timeoutMs) > 0 && typeof AbortController !== "undefined") {
+    const controller = new AbortController();
+    requestSignal = controller.signal;
+    timeoutTimer = window.setTimeout(() => controller.abort(), Number(timeoutMs));
+  }
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, { method, headers, body: payload, signal: requestSignal, keepalive });
+  } finally {
+    if (timeoutTimer) window.clearTimeout(timeoutTimer);
+  }
   if (accept304 && response.status === 304) {
     return { __notModified: true, __etag: response.headers.get("etag") || "" };
   }
@@ -354,8 +379,9 @@ const registerInSurface = async (username, password) => {
   return { token: data.token, user: data.user || { username } };
 };
 
-const validateSurfaceSession = async () => {
-  const data = await api("/surface/me");
+const validateSurfaceSession = async (options = {}) => {
+  const timeoutMs = typeof options === "number" ? options : Number(options?.timeoutMs) || 0;
+  const data = await api("/surface/me", timeoutMs > 0 ? { timeoutMs } : {});
   return {
     token: data?.token || getToken(),
     user: { id: Number(data?.id) || 0, username: data?.username || "" }
@@ -1360,6 +1386,41 @@ const updateTrackDetails = async ({ trackId, fields, cover = null, removeCover =
   }
 
   return data;
+};
+
+/* ------------------------------------------------------------
+   Edición en lote
+   ------------------------------------------------------------ */
+
+// Datos que se pueden aplicar igual a muchas canciones. El título, la
+// letra y el número de pista quedan fuera: son de cada canción.
+const BULK_EDIT_TEXT_FIELDS = ["artist", "album", "genre", "albumArtist"];
+
+// Solo entran los campos marcados; uno marcado y vacío se manda vacío
+// para poder limpiar el dato en todas. El año viaja como texto, igual
+// que en la edición de una sola canción.
+const bulkEditPayload = (values = {}, enabled = {}) => {
+  const fields = {};
+  BULK_EDIT_TEXT_FIELDS.forEach((name) => {
+    if (enabled[name]) fields[name] = String(values[name] ?? "").trim();
+  });
+  if (enabled.year) fields.year = String(values.year ?? "").trim();
+  return fields;
+};
+
+// La cola sin conexión guarda el año como número (o null al limpiarlo),
+// como hace la edición individual.
+const bulkEditOfflineFields = (fields = {}) => {
+  const offline = { ...fields };
+  if ("year" in offline) offline.year = offline.year ? Number(offline.year) || null : null;
+  return offline;
+};
+
+const bulkEditYearValid = (value) => {
+  const raw = String(value ?? "").trim();
+  if (!raw) return true;
+  const year = Number(raw);
+  return Number.isInteger(year) && year >= 1000 && year <= 2999;
 };
 
 /* ------------------------------------------------------------

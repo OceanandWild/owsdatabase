@@ -430,6 +430,34 @@ const trendTrackIds = () => {
     });
 };
 
+// Canciones del podio semanal (Top 5), en orden de puesto.
+const trendRankingTrackIds = (limit = 5) =>
+  trendTrackRanking(limit)
+    .map((entry) => Number(entry.track?.id))
+    .filter((id) => Number.isFinite(id) && id > 0);
+
+// Cola para reproducir una canción tocada en Tendencias. El podio y el set
+// son listas distintas: una canción del Top 5 puede no estar en el set, y
+// caer al primer puesto del set (el comportamiento anterior) reproducía
+// otra canción. Si no está en ninguna de las dos listas, suena sola.
+const trendQueueForTrack = (targetId, hint = "") => {
+  const target = Number(targetId);
+  if (!target || !trackById(target)) return null;
+  const pick = (ids) => {
+    const index = (ids || []).indexOf(target);
+    return index >= 0 ? { ids, startIndex: index } : null;
+  };
+  if (hint === "ranking") {
+    const fromRanking = pick(trendRankingTrackIds(5));
+    if (fromRanking) return fromRanking;
+  }
+  return (
+    pick(trendTrackIds()) ||
+    pick(trendRankingTrackIds(5)) ||
+    { ids: [target], startIndex: 0 }
+  );
+};
+
 const trendSummary = (range = trendWeekRange()) => {
   const events = trendEventsInRange(range);
   const days = new Set(events.map(({ at }) => trendDateKey(at)));

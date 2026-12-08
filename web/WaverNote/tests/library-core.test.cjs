@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const source =
   fs.readFileSync(path.join(__dirname, "..", "core.js"), "utf8") +
-  "\n;globalThis.__core = { allAlbums, albumTracks, sortLibraryTracks, shuffleTracksByArtist, state, rebuildIndexes, albumIdOfKey, albumKeyFromParts };";
+  "\n;globalThis.__core = { allAlbums, albumTracks, sortLibraryTracks, shuffleTracksByArtist, state, rebuildIndexes, albumIdOfKey, albumKeyFromParts, bulkEditPayload, bulkEditOfflineFields, bulkEditYearValid };";
 
 const store = new Map();
 const noop = () => {};
@@ -115,4 +115,24 @@ test("el aleatorio evita dos canciones seguidas del mismo artista cuando puede",
   assert.equal(shuffled.length, 3);
   assert.deepEqual(new Set(shuffled), new Set([1, 2, 3]));
   assert.notEqual(shuffled[0], shuffled[1]);
+});
+
+test("edición en lote: solo viajan los campos marcados y el vacío limpia", () => {
+  assert.deepEqual(
+    { ...core.bulkEditPayload(
+      { artist: "  Nueva artista ", album: "", genre: "Rock", year: "2024" },
+      { artist: true, album: true, year: true }
+    ) },
+    { artist: "Nueva artista", album: "", year: "2024" }
+  );
+  assert.deepEqual({ ...core.bulkEditPayload({ artist: "X" }, {}) }, {});
+  assert.deepEqual(
+    { ...core.bulkEditOfflineFields({ artist: "X", year: "" }) },
+    { artist: "X", year: null }
+  );
+  assert.deepEqual({ ...core.bulkEditOfflineFields({ genre: "Pop" }) }, { genre: "Pop" });
+  assert.equal(core.bulkEditYearValid(""), true);
+  assert.equal(core.bulkEditYearValid("1999"), true);
+  assert.equal(core.bulkEditYearValid("99"), false);
+  assert.equal(core.bulkEditYearValid("3000"), false);
 });

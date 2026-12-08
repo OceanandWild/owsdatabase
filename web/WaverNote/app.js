@@ -454,6 +454,43 @@ const bootAuth = async () => {
       : "Buscando tu cuenta de Surface."
   );
 
+  // Arranque optimista: con una sesión guardada y vigente no se espera la
+  // red para entrar. El servidor puede estar dormido (Render) y tardar
+  // minutos en despertar, y ese tiempo no debería quedar en la pantalla
+  // de carga: enterApp abre con la biblioteca guardada y syncAfterBoot
+  // revalida en segundo plano. La sesión se valida igual, sin bloquear.
+  const storedSessionUsable =
+    storedUser.id && (typeof tokenHasExpired !== "function" || !tokenHasExpired(token));
+  if (storedSessionUsable) {
+    try {
+      await enterApp(storedUser);
+    } catch (err) {
+      // La apertura local falló: se sigue por la validación normal de abajo.
+    }
+    if (state.ready) {
+      void validateSurfaceSession({ timeoutMs: 20000 })
+        .then((session) => {
+          if (!state.ready || !state.user) return;
+          const checked = saveSession(session.token, session.user);
+          if (Number(checked.id) !== Number(state.user.id)) return;
+          state.user = checked;
+          renderUserUI();
+        })
+        .catch((err) => {
+          // Un 401 real sí cierra la sesión; un fallo de red no: la app ya
+          // está abierta con la copia local y syncAfterBoot reintenta.
+          if (err?.status !== 401 || !state.ready) return;
+          clearSession();
+          state.ready = false;
+          window.WaverNoteWatched?.stop();
+          engine.pause();
+          showAuth("login");
+          setAuthError("Tu sesión expiró. Entrá de nuevo con tu cuenta Surface.");
+        });
+      return;
+    }
+  }
+
   try {
     const session = await validateSurfaceSession();
     saveSession(session.token, session.user);
@@ -3238,6 +3275,139 @@ const openTrackEdit = async (trackId, { focusLyrics = false } = {}) => {
   });
 };
 
+// Edición en lote: los datos marcados se aplican a todas las canciones
+// seleccionadas, una por una. Lo que no se marca no se toca; un campo
+// marcado y vacío limpia ese dato en todas.
+const openBulkTrackEdit = () => {
+  const tracks = selectedTracks();
+  if (!tracks.length) return;
+
+  const fields = [
+    { name: "artist", label: "Artista", max: 120 },
+    { name: "album", label: "Álbum", max: 120 },
+    { name: "genre", label: "Género", max: 60 },
+    { name: "albumArtist", label: "Artista del álbum", max: 120 },
+    { name: "year", label: "Año", type: "number", placeholder: "Vacío: sin año" }
+  ];
+
+  const rows = fields
+    .map((field) => {
+      const inputAttrs =
+        field.type === "number"
+          ? `name="${field.name}" type="number" inputmode="numeric" min="1000" max="2999" placeholder="${field.placeholder}" disabled`
+          : `name="${field.name}" maxlength="${field.max}" disabled`;
+      return `<div class="bulk-field">
+        <label class="bulk-field__toggle"><input type="checkbox" data-bulk-toggle="${field.name}" /> <span>Cambiar ${field.label.toLowerCase()}</span></label>
+        <label class="field"><span>${field.label}</span><input ${inputAttrs} /></label>
+      </div>`;
+    })
+    .join("");
+
+  const preview = tracks.slice(0, 5).map((track) => escapeHTML(track.title)).join(" · ");
+  const extra = tracks.length > 5 ? ` y ${tracks.length - 5} más` : "";
+
+  openModal({
+    title: `Editar ${tracks.length} ${tracks.length === 1 ? "canción" : "canciones"}`,
+    eyebrow: "Edición en lote",
+    body: `<form class="form" id="bulkEditForm">
+        <p class="modal__text">${preview}${extra}</p>
+        <p class="form__hint">Marcá los datos que querés cambiar. Lo que no marques queda como está; un campo marcado y vacío se borra.</p>
+        <div class="bulk-edit-fields">${rows}</div>
+        <div class="modal__actions">
+          <button type="button" class="btn btn--ghost" data-action="close-modal">Cancelar</button>
+          <button type="submit" class="btn btn--primary">${icon("check")} Aplicar</button>
+        </div>
+      </form>`
+  });
+
+  const form = $("#bulkEditForm");
+  if (!form) return;
+
+  form.querySelectorAll("[data-bulk-toggle]").forEach((toggle) => {
+    toggle.addEventListener("change", () => {
+      const input = form.elements[toggle.dataset.bulkToggle];
+      if (!input) return;
+      input.disabled = !toggle.checked;
+      if (toggle.checked) input.focus({ preventScroll: true });
+    });
+  });
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const enabled = {};
+    fields.forEach((field) => {
+      enabled[field.name] = Boolean(form.querySelector(`[data-bulk-toggle="${field.name}"]`)?.checked);
+    });
+    const values = {};
+    fields.forEach((field) => {
+      values[field.name] = form.elements[field.name]?.value ?? "";
+    });
+    const changes = bulkEditPayload(values, enabled);
+    if (!Object.keys(changes).length) {
+      toast("Marcá al menos un dato para cambiar.", "error");
+      return;
+    }
+    if ("year" in changes && !bulkEditYearValid(changes.year)) {
+      toast("El año tiene que estar entre 1000 y 2999, o quedar vacío.", "error");
+      return;
+    }
+
+    const submit = form.querySelector("button[type=submit]");
+    if (submit) submit.disabled = true;
+
+    let saved = 0;
+    let queued = 0;
+    let failed = 0;
+
+    for (let index = 0; index < tracks.length; index += 1) {
+      const track = tracks[index];
+      if (submit) {
+        submit.innerHTML = icon("check") + " " + (index + 1) + " de " + tracks.length;
+      }
+      try {
+        await updateTrackDetails({ trackId: track.id, fields: changes });
+        saved += 1;
+      } catch (err) {
+        if (isOfflineError(err)) {
+          const offline = bulkEditOfflineFields(changes);
+          Object.assign(track, offline);
+          if ("year" in offline) track.year = offline.year || 0;
+          queueMutation({ type: "track-update", trackId: track.id, fields: offline });
+          queued += 1;
+        } else {
+          failed += 1;
+        }
+      }
+    }
+
+    if (saved) {
+      try {
+        await refreshLibrary();
+      } catch (err) {
+        /* los cambios ya quedaron guardados; la lista se actualiza sola */
+      }
+    } else if (queued) {
+      persistLibraryCache();
+    }
+
+    setSelectionMode(false);
+    renderSidebarPlaylists();
+    renderView({ resetScroll: false });
+    updateNowPlaying();
+    closeModal(true);
+
+    const applied = saved + queued;
+    toast(
+      failed
+        ? applied + " actualizadas, " + failed + " sin cambios."
+        : applied === 1
+          ? "Canción actualizada."
+          : applied + " canciones actualizadas." + (queued ? " Se sincronizan al volver la conexión." : ""),
+      failed ? "error" : "ok"
+    );
+  });
+};
+
 // Lista de lo que todavía no llegó a la cuenta. Cada fila es un cambio
 // concreto: una subida, un "me gusta", una edición o un orden de playlist.
 const syncMutationRow = (mutation) => {
@@ -4231,7 +4401,7 @@ const syncSelectionUI = () => {
   }
   if (bar) {
     bar.hidden = !selection.active;
-    bar.querySelectorAll('[data-action="select-playlist"], [data-action="select-offline"], [data-action="select-delete"]').forEach((button) => {
+    bar.querySelectorAll('[data-action="select-playlist"], [data-action="select-edit"], [data-action="select-offline"], [data-action="select-delete"]').forEach((button) => {
       button.disabled = count === 0;
     });
     bar.querySelector('[data-action="select-all"]')?.toggleAttribute("disabled", !total);
@@ -4646,6 +4816,9 @@ const handleAction = async (actionEl) => {
     case "select-playlist":
       openSelectionPlaylists();
       break;
+    case "select-edit":
+      openBulkTrackEdit();
+      break;
     case "bulk-add-playlist":
       await addSelectionToPlaylist(playlistId);
       break;
@@ -4858,11 +5031,10 @@ const handleAction = async (actionEl) => {
       break;
     }
     case "play-trend": {
-      const ids = trendTrackIds();
-      const target = Number(actionEl.dataset.id);
-      const index = ids.indexOf(target);
-      if (!ids.length) return;
-      startQueue(ids, { startIndex: index < 0 ? 0 : index });
+      const queue = typeof trendQueueForTrack === "function"
+        ? trendQueueForTrack(actionEl.dataset.id, actionEl.dataset.trendQueue || "")
+        : null;
+      if (queue?.ids?.length) startQueue(queue.ids, { startIndex: queue.startIndex });
       break;
     }
     case "play-album": {

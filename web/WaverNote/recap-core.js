@@ -11,6 +11,11 @@ const RECAP_MAX_EVENTS = 30000;
 const RECAP_KEEP_YEARS = 6;
 const RECAP_YEAR_CHAPTERS = 21;
 const RECAP_MONTH_CHAPTERS = 10;
+// El recap semanal tiene siempre 15 capítulos, haya o no semana anterior
+// para comparar: la comparación se muestra igual, contra lo que haya.
+const RECAP_WEEK_CHAPTERS = 15;
+const RECAP_WEEK_COMPARE_WEEKS = 4;
+const RECAP_WEEK_COMPARE_LOOKBACK = 16;
 // La comparación con los meses anteriores suma un capítulo cuando hay datos.
 const RECAP_MONTH_COMPARE_MONTHS = 5;
 const RECAP_MONTH_COMPARE_LOOKBACK = 12;
@@ -102,6 +107,45 @@ const recapMonthReady = (year, month, now = Date.now()) => {
   if (now >= recapMonthRange(year, month).end) return true;
   const date = new Date(now);
   return date.getFullYear() === year && date.getMonth() === 11 && date.getDate() === 31 && month === 11;
+};
+
+// La semana del recap arranca el lunes, como la de Tendencias. Se abre el
+// domingo (su último día), igual que diciembre se adelanta al 31: para
+// entonces la semana ya tiene seis días completos de datos.
+const recapWeekStart = (time = Date.now()) => {
+  const date = new Date(time);
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
+  return date.getTime();
+};
+
+const recapWeekRange = (time = Date.now()) => {
+  const start = recapWeekStart(time);
+  const endDate = new Date(start);
+  endDate.setDate(endDate.getDate() + 7);
+  const sundayDate = new Date(start);
+  sundayDate.setDate(sundayDate.getDate() + 6);
+  return { start, end: endDate.getTime(), sunday: sundayDate.getTime() };
+};
+
+const recapWeekPreviousRange = (time = Date.now()) =>
+  recapWeekRange(recapWeekStart(time) - 1);
+
+// Cada resumen semanal se abre el domingo de su propia semana; después
+// queda disponible siempre, como los meses ya cerrados.
+const recapWeekReady = (weekTime, now = Date.now()) =>
+  Number(now) >= recapWeekRange(weekTime).sunday;
+
+const recapWeekKey = (time = Date.now()) => recapDayKey(recapWeekStart(time));
+
+const recapWeekLabel = (time = Date.now()) => {
+  const range = time && typeof time === "object" && "start" in time ? time : recapWeekRange(time);
+  return recapRangeLabel(range.start, range.end);
+};
+
+const recapWeekShortLabel = (time = Date.now()) => {
+  const date = new Date(recapWeekStart(time));
+  return date.getDate() + " " + RECAP_MONTH_NAMES[date.getMonth()].slice(0, 3);
 };
 
 const recapMonthLabel = (month, year = 0) =>
@@ -605,7 +649,11 @@ const recapPersonOf = (stats) => {
   return {
     name: "Coleccionista",
     line: stats.tracksPlayed + " canciones y " + stats.artistsPlayed + " artistas en " + stats.daysActive + " días.",
-    detail: "Con " + stats.plays + " reproducciones repartidas " + (stats.isYear ? "en el año." : "en el mes.")
+    detail:
+      "Con " +
+      stats.plays +
+      " reproducciones repartidas " +
+      (stats.isYear ? "en el año." : stats.isWeek ? "en la semana." : "en el mes.")
   };
 };
 
@@ -628,8 +676,19 @@ const recapAnalyze = (log, options = {}) => {
   // Diciembre termina justo cuando termina el año: sin comparar también el
   // inicio, el mes se confundía con un análisis anual y perdía su nombre.
   const isYear = rangeStart === yearRange.start && rangeEnd === yearRange.end;
+  const isWeek = options.kind === "week" && !isYear;
   const year = from.getFullYear();
-  const month = isYear ? -1 : from.getMonth();
+  const month = isYear || isWeek ? -1 : from.getMonth();
+  const week = isWeek
+    ? {
+        start: rangeStart,
+        end: rangeEnd,
+        sunday: recapWeekRange(rangeStart).sunday,
+        key: recapDayKey(rangeStart),
+        label: recapRangeLabel(rangeStart, rangeEnd),
+        short: recapWeekShortLabel(rangeStart)
+      }
+    : null;
 
   const tracksMap = new Map();
   const artistsMap = new Map();
@@ -1004,14 +1063,16 @@ const cadence = listenedMs > 0 ? significant.length / (listenedMs / 3600000) : 0
   }
 
   const stats = {
-    kind: isYear ? "year" : "month",
+    kind: isYear ? "year" : isWeek ? "week" : "month",
     year,
     month,
     isYear,
+    isWeek,
+    week,
     range: {
       start: rangeStart,
       end: rangeEnd,
-      label: isYear ? String(year) : recapMonthLabel(month, year),
+      label: isYear ? String(year) : isWeek ? recapRangeLabel(rangeStart, rangeEnd) : recapMonthLabel(month, year),
       fromLabel: recapRangeLabel(rangeStart, rangeEnd),
       days: Math.max(1, Math.round((rangeEnd - rangeStart) / 86400000))
     },
@@ -1711,6 +1772,319 @@ const recapBuildMonthDeck = (stats, options = {}) => {
   ];
 };
 
+const recapBuildWeekDeck = (stats, options = {}) => {
+  const previous = options.previous || null;
+  const history = (Array.isArray(options.weeks) ? options.weeks : [])
+    .map((week) => {
+      const start = Number(week?.start);
+      if (!Number.isFinite(start)) return null;
+      const range = recapWeekRange(start);
+      return {
+        key: week.key || recapDayKey(range.start),
+        start: range.start,
+        end: range.end,
+        label: week.label || recapRangeLabel(range.start, range.end),
+        short: week.short || recapWeekShortLabel(range.start),
+        plays: Number(week.plays) || 0,
+        ms: Number(week.ms ?? week.listenedMs) || 0,
+        listenedMs: Number(week.listenedMs ?? week.ms) || 0,
+        daysActive: Number(week.daysActive ?? week.days) || 0,
+        topArtist: typeof week.topArtist === "string" ? week.topArtist : week.topArtist?.name || "",
+        current: false
+      };
+    })
+    .filter((week) => week && week.plays > 0)
+    .sort((a, b) => a.start - b.start)
+    .slice(-RECAP_WEEK_COMPARE_WEEKS);
+  const total = RECAP_WEEK_CHAPTERS;
+  const top = stats.topTracks;
+  const topTrack = top[0] || null;
+  const topArtist = stats.topArtists[0] || null;
+  const topAlbum = stats.topAlbums[0] || null;
+  const topGenre = stats.topGenres[0] || null;
+  const peakBlock = Object.values(stats.blocks).slice().sort((a, b) => b.plays - a.plays)[0];
+  const label = stats.week?.label || stats.range.label;
+  const shortLabel = stats.week?.short || recapWeekShortLabel(stats.range.start);
+  const maxDay = Math.max(1, stats.maxDayPlays);
+  const level = (plays) => (plays ? Math.max(1, Math.min(4, Math.ceil((plays / maxDay) * 4))) : 0);
+  const dayByKey = new Map(stats.days.map((day) => [day.key, day]));
+  const weekDays = [];
+  for (let offset = 0; offset < 7; offset += 1) {
+    const date = new Date(stats.range.start);
+    date.setDate(date.getDate() + offset);
+    const entry = dayByKey.get(recapDayKey(date.getTime()));
+    weekDays.push({
+      label: RECAP_WEEKDAY_SHORT[date.getDay()],
+      full: RECAP_WEEKDAY_NAMES[date.getDay()],
+      day: date.getDate(),
+      dateLabel: recapDayLabel(date.getTime()),
+      plays: entry?.plays || 0,
+      ms: entry?.ms || 0,
+      level: level(entry?.plays || 0)
+    });
+  }
+  const previousItem = previous && previous.plays
+    ? {
+        key: previous.week?.key || recapDayKey(previous.range.start),
+        start: previous.range.start,
+        label: previous.week?.label || previous.range.label,
+        short: previous.week?.short || recapWeekShortLabel(previous.range.start),
+        plays: previous.plays,
+        ms: previous.listenedMs,
+        listenedMs: previous.listenedMs
+      }
+    : null;
+  const currentItem = {
+    key: stats.week?.key || recapDayKey(stats.range.start),
+    start: stats.range.start,
+    label,
+    short: shortLabel,
+    plays: stats.plays,
+    ms: stats.listenedMs,
+    listenedMs: stats.listenedMs,
+    daysActive: stats.daysActive,
+    topArtist: topArtist?.name || "",
+    current: true
+  };
+
+  return [
+    recapChapter(1, total, "week-cover", "Resumen semanal", label, "Del lunes al domingo: " + label + ".", {
+      year: stats.year,
+      label,
+      shortLabel,
+      weekStart: stats.range.start,
+      weekEnd: stats.range.end,
+      plays: stats.plays,
+      listenedMs: stats.listenedMs,
+      daysActive: stats.daysActive,
+      covers: top.slice(0, 3).map(recapDeckTrack),
+      topTrack: recapDeckTrack(topTrack),
+      topArtist: topArtist?.name || ""
+    }),
+    recapChapter(2, total, "week-time", "Tiempo", "La semana en horas", label + " en números.", {
+      listenedMs: stats.listenedMs,
+      plays: stats.plays,
+      daysActive: stats.daysActive,
+      totalDays: 7,
+      avgDailyMs: stats.avgDailyMs,
+      previous: previousItem ? { listenedMs: previousItem.ms, plays: previousItem.plays } : null,
+      longestSessionMs: stats.longestSessionMs
+    }),
+    recapChapter(3, total, "week-track", "Canción de la semana", "La que sonó más", "Tu canción más escuchada de la semana.", {
+      track: recapDeckTrack(topTrack),
+      plays: topTrack?.plays || 0,
+      ms: topTrack?.ms || 0,
+      share: recapPercent(topTrack?.plays || 0, stats.chartPlays),
+      days: topTrack?.days || 0,
+      rest: top.slice(1, 5).map(recapDeckTrack)
+    }),
+    recapChapter(4, total, "week-top-tracks", "Top 5", "Las que no salieron de tu cabeza", "Tus cinco canciones más escuchadas de la semana.", {
+      items: top.slice(0, 5).map((track, index) => ({
+        rank: index + 1,
+        ...recapDeckTrack(track),
+        plays: track.plays,
+        ms: track.ms,
+        share: recapPercent(track.plays, stats.chartPlays)
+      })),
+      total: stats.chartPlays
+    }),
+    recapChapter(5, total, "week-artists", "Artistas", "Los que marcaron la semana", "Los artistas que más escuchaste.", {
+      items: stats.topArtists.slice(0, 5).map((artist, index) => ({
+        rank: index + 1,
+        name: artist.name,
+        plays: artist.plays,
+        ms: artist.ms,
+        share: artist.share,
+        trackCount: artist.trackCount
+      })),
+      artist: topArtist?.name || "",
+      total: stats.artistsPlayed
+    }),
+    recapChapter(6, total, "week-sound", "Sonido", "Con qué sabor sonó", "El álbum, el género y el pulso de la semana.", {
+      album: topAlbum ? { name: topAlbum.name, artist: topAlbum.artist, plays: topAlbum.plays } : null,
+      genre: topGenre ? { name: topGenre.name, share: topGenre.share, plays: topGenre.plays } : null,
+      genres: stats.topGenres.slice(0, 3).map((genre) => ({ name: genre.name, share: genre.share })),
+      avgBpm: Math.round(stats.avgBpm),
+      bands: stats.bpmBands.map((band) => ({ label: band.label, share: band.share })),
+      cadence: stats.cadence
+    }),
+    recapChapter(7, total, "week-days", "Día por día", "Los siete días", "La semana, lunes a domingo.", {
+      label,
+      days: weekDays,
+      peakDay: stats.peakDay ? { label: recapDayLabel(stats.peakDay.at), plays: stats.peakDay.plays } : null,
+      daysActive: stats.daysActive,
+      longestStreak: stats.longestStreak
+    }),
+    recapChapter(8, total, "week-clock", "Semana y horas", "Cuándo sonó", "Tus días y horarios de la semana.", {
+      weekdays: stats.weekdays.map((day) => ({ label: day.label, full: day.full, plays: day.plays, level: level(day.plays) })),
+      hours: stats.hours.map((hour) => ({ hour: hour.hour, plays: hour.plays, level: level(hour.plays) })),
+      peakHour: stats.peakHour,
+      peakWeekday: { label: stats.peakWeekday.label, full: stats.peakWeekday.full, plays: stats.peakWeekday.plays },
+      block: peakBlock ? { label: peakBlock.label, share: peakBlock.share } : null
+    }),
+    recapChapter(9, total, "week-habits", "Hábitos", "Cómo escuchaste", "Completas, saltos y sesiones de la semana.", {
+      completed: stats.completed,
+      skipped: stats.skipped,
+      skipRate: stats.skipRate,
+      avgCompletion: Math.round(stats.avgCompletion * 100),
+      sessions: stats.sessions,
+      longestSessionMs: stats.longestSessionMs,
+      averageSessionMs: stats.averageSessionMs,
+      shuffleShare: stats.shuffleShare,
+      likedShare: stats.likedShare
+    }),
+    recapChapter(10, total, "week-playlists", "Playlists", "Las que armaron la semana", "Las playlists desde las que más música arrancaste.", {
+      items: stats.topPlaylists.slice(0, 5).map((playlist, index) => ({
+        rank: index + 1,
+        name: playlist.name,
+        plays: playlist.plays,
+        ms: playlist.ms,
+        share: playlist.share
+      })),
+      fromPlaylists: recapPercent(stats.topPlaylists.reduce((sum, playlist) => sum + playlist.plays, 0), stats.chartPlays),
+      total: stats.topPlaylists.length
+    }),
+    recapChapter(11, total, "week-discovery", "Descubrimientos", stats.discoveries.artistCount + stats.discoveries.trackCount > 0 ? "Algo nuevo en la semana" : "La semana de lo conocido", stats.discoveries.artistCount + stats.discoveries.trackCount > 0 ? "Lo que entró por primera vez y desde dónde lo escuchaste." : "No hubo nombres nuevos: la semana giró alrededor de lo que ya tenías.", {
+      artists: stats.discoveries.artists.filter((artist) => artist && artist.name).slice(0, 3).map((artist) => ({ name: artist.name, plays: artist.plays })),
+      tracks: stats.discoveries.tracks.filter((track) => track && track.id).slice(0, 3).map(recapDeckTrack),
+      count: stats.discoveries.artistCount,
+      trackCount: stats.discoveries.trackCount,
+      playlist: stats.topPlaylists[0] ? { name: stats.topPlaylists[0].name, plays: stats.topPlaylists[0].plays, share: stats.topPlaylists[0].share } : null,
+      topGenre: topGenre ? { name: topGenre.name, share: topGenre.share } : null,
+      topArtist: topArtist?.name || "",
+      topArtistPlays: topArtist?.plays || 0,
+      topTrack: recapDeckTrack(topTrack),
+      topTrackPlays: topTrack?.plays || 0,
+      plays: stats.plays,
+      daysActive: stats.daysActive
+    }),
+    recapChapter(12, total, "week-obsession", "Obsesión", "La que pusiste en bucle", "El tema que más se repitió en un mismo día.", {
+      track: stats.obsessions ? recapDeckTrack(stats.obsessions) : null,
+      plays: stats.obsessions?.plays || 0,
+      dayLabel: stats.obsessions?.dayLabel || ""
+    }),
+    recapChapter(13, total, "week-gems", "Joyas", "Las que casi nadie escuchó", "Canciones que sonaron poco y completaste de punta a punta.", {
+      items: stats.gems.slice(0, 3).map((track, index) => ({
+        rank: index + 1,
+        ...recapDeckTrack(track),
+        plays: track.plays,
+        ms: track.ms,
+        completion: track.completion != null ? Math.round(track.completion * 100) : 0
+      }))
+    }),
+    recapChapter(14, total, "week-compare", "Comparación", "Contra la semana anterior", "Lo que sonó antes, al lado de esta semana.", {
+      label,
+      shortLabel,
+      year: new Date(stats.range.start).getFullYear(),
+      weeks: [...history, currentItem],
+      weekCount: history.length,
+      previous: previousItem,
+      current: currentItem
+    }),
+    recapChapter(total, total, "week-finale", "Cierre", label + " en una frase", "Lo que dejó la semana.", {
+      persona: stats.persona,
+      label,
+      shortLabel,
+      year: new Date(stats.range.start).getFullYear(),
+      plays: stats.plays,
+      listenedMs: stats.listenedMs,
+      tracksPlayed: stats.tracksPlayed,
+      artistsPlayed: stats.artistsPlayed,
+      topTrack: recapDeckTrack(topTrack),
+      topArtist: topArtist?.name || "",
+      covers: top.slice(0, 3).map(recapDeckTrack)
+    })
+  ];
+};
+
+// Todas las escuchas significativas agrupadas por semana (lunes a domingo),
+// en una sola pasada: sirve al historial de comparación y al hub semanal.
+const recapWeekBuckets = (log) => {
+  const buckets = new Map();
+  recapEventsInRange(log, 0, Number.MAX_SAFE_INTEGER)
+    .filter(recapSignificant)
+    .forEach((event) => {
+      const start = recapWeekStart(event.at);
+      let bucket = buckets.get(start);
+      if (!bucket) {
+        bucket = { start, plays: 0, listenedMs: 0, days: new Set(), tracks: new Map(), artists: new Map() };
+        buckets.set(start, bucket);
+      }
+      bucket.plays += 1;
+      bucket.listenedMs += event.listenedMs;
+      bucket.days.add(recapDayKey(event.at));
+      const info = recapTrackInfo(event);
+      const track = bucket.tracks.get(event.trackId) || { ...info, plays: 0, ms: 0 };
+      track.plays += 1;
+      track.ms += event.listenedMs;
+      bucket.tracks.set(event.trackId, track);
+      event.artists.forEach((name) => {
+        const artist = bucket.artists.get(name) || { name, plays: 0 };
+        artist.plays += 1;
+        bucket.artists.set(name, artist);
+      });
+    });
+  return buckets;
+};
+
+const recapWeekBucketTopTrack = (bucket) =>
+  Array.from(bucket.tracks.values()).sort(
+    (a, b) => b.plays - a.plays || b.ms - a.ms || a.title.localeCompare(b.title, "es")
+  )[0] || null;
+
+const recapWeekBucketSummary = (bucket) => {
+  const range = recapWeekRange(bucket.start);
+  const topTrack = recapWeekBucketTopTrack(bucket);
+  const topArtist = Array.from(bucket.artists.values()).sort((a, b) => b.plays - a.plays)[0] || null;
+  return {
+    key: recapDayKey(range.start),
+    start: range.start,
+    end: range.end,
+    sunday: range.sunday,
+    label: recapRangeLabel(range.start, range.end),
+    short: recapWeekShortLabel(range.start),
+    year: new Date(range.start).getFullYear(),
+    plays: bucket.plays,
+    listenedMs: bucket.listenedMs,
+    ms: bucket.listenedMs,
+    daysActive: bucket.days.size,
+    topTrack: recapDeckTrack(topTrack),
+    topArtist: topArtist?.name || ""
+  };
+};
+
+const recapWeekHistory = (log, weekStart, options = {}) => {
+  const currentStart = recapWeekStart(weekStart);
+  const limit = Math.max(1, Number(options.limit) || RECAP_WEEK_COMPARE_WEEKS);
+  return Array.from(recapWeekBuckets(log).values())
+    .filter((bucket) => bucket.start < currentStart)
+    .sort((a, b) => a.start - b.start)
+    .slice(-limit)
+    .map((bucket) => ({ ...recapWeekBucketSummary(bucket), current: false }));
+};
+
+// Semanas para el hub, de la más reciente a la más antigua. Incluye la
+// semana en curso (cerrada hasta el domingo) y solo semanas con escucha.
+const recapWeekOverview = (log, now = Date.now(), options = {}) => {
+  const buckets = recapWeekBuckets(log);
+  if (!buckets.size) return [];
+  const limit = Math.max(1, Number(options.limit) || 12);
+  const currentStart = recapWeekStart(now);
+  const starts = [currentStart, ...Array.from(buckets.keys()).filter((start) => start !== currentStart).sort((a, b) => b - a)];
+  return starts.slice(0, limit).map((start) => {
+    const range = recapWeekRange(start);
+    const bucket = buckets.get(start) || { start, plays: 0, listenedMs: 0, days: new Set(), tracks: new Map(), artists: new Map() };
+    const summary = recapWeekBucketSummary(bucket);
+    return {
+      ...summary,
+      weekStart: range.start,
+      isCurrent: start === currentStart,
+      ready: recapWeekReady(start, now) && summary.plays > 0,
+      hasData: summary.plays > 0
+    };
+  });
+};
+
 /* ------------------------------------------------------------
    Vista general para el hub
    ------------------------------------------------------------ */
@@ -1765,8 +2139,16 @@ const recapYearOverview = (log, now = Date.now()) => {
 
 const recapDeckFor = (log, options = {}) => {
   const now = Number(options.now) || Date.now();
-  const kind = options.kind === "month" ? "month" : "year";
+  const kind = options.kind === "month" ? "month" : options.kind === "week" ? "week" : "year";
   const year = Number(options.year) || new Date(now).getFullYear();
+  if (kind === "week") {
+    const range = recapWeekRange(Number(options.weekStart ?? options.week) || now);
+    const stats = recapAnalyze(log, { start: range.start, end: range.end, now, kind: "week" });
+    const previousRange = recapWeekPreviousRange(range.start);
+    const previous = recapAnalyze(log, { start: previousRange.start, end: previousRange.end, now, kind: "week" });
+    const weeks = stats.plays > 0 ? recapWeekHistory(log, range.start, { now }) : [];
+    return recapBuildWeekDeck(stats, { previous, weeks });
+  }
   if (kind === "month") {
     const month = Math.max(0, Math.min(11, Number(options.month) || 0));
     const range = recapMonthRange(year, month);
@@ -1784,8 +2166,10 @@ const recapDeckFor = (log, options = {}) => {
 };
 
 const recapDeckForStats = (stats, options = {}) =>
-  stats.kind === "month"
-    ? recapBuildMonthDeck(stats, { previous: options.previous || null, months: options.months || [] })
-    : recapBuildYearDeck(stats, { previous: options.previous || null, years: options.years || [] });
+  stats.kind === "week"
+    ? recapBuildWeekDeck(stats, { previous: options.previous || null, weeks: options.weeks || [] })
+    : stats.kind === "month"
+      ? recapBuildMonthDeck(stats, { previous: options.previous || null, months: options.months || [] })
+      : recapBuildYearDeck(stats, { previous: options.previous || null, years: options.years || [] });
 
 const recapTotalListenedMs = (log) => (log?.events || []).reduce((sum, event) => sum + Math.max(0, Number(event?.[2]) || 0), 0);

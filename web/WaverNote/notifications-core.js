@@ -14,6 +14,8 @@
   // El anual es el aviso grande, así que se mantiene vigente más tiempo.
   const DAY_MS = 24 * 60 * 60 * 1000;
   const FIRST_RUN_MONTH_WINDOW_MS = 45 * DAY_MS;
+  const FIRST_RUN_WEEK_WINDOW_MS = 21 * DAY_MS;
+  const MAX_NEW_WEEKS = 2;
   const FIRST_RUN_YEAR_WINDOW_MS = 120 * DAY_MS;
 
   const TREND_NOTICE_COOLDOWN_MS = 20 * 60 * 1000;
@@ -32,7 +34,7 @@
     if (!id) return null;
 
     const kind =
-      raw.kind === "recap-month" || raw.kind === "recap-year" || raw.kind === "trend"
+      raw.kind === "recap-month" || raw.kind === "recap-year" || raw.kind === "recap-week" || raw.kind === "trend"
         ? raw.kind
         : "upload";
     const base = {
@@ -77,6 +79,22 @@
         year,
         month,
         title: String(raw.title || "").slice(0, 120),
+        plays: Math.max(0, Number(raw.plays) || 0),
+        listenedMs: Math.max(0, Number(raw.listenedMs) || 0),
+        topArtist: String(raw.topArtist || "").slice(0, 120)
+      };
+    }
+
+    if (kind === "recap-week") {
+      const weekStart = Number(raw.weekStart ?? raw.start);
+      if (!Number.isInteger(weekStart) || weekStart <= 0) return null;
+      return {
+        ...base,
+        year: Number.isInteger(Number(raw.year)) ? Number(raw.year) : new Date(weekStart).getFullYear(),
+        weekStart,
+        start: weekStart,
+        end: Number(raw.end) || 0,
+        title: String(raw.title || "").slice(0, 160),
         plays: Math.max(0, Number(raw.plays) || 0),
         listenedMs: Math.max(0, Number(raw.listenedMs) || 0),
         topArtist: String(raw.topArtist || "").slice(0, 120)
@@ -213,11 +231,18 @@
 
   const monthSort = (a, b) => a.year - b.year || a.month - b.month;
   const monthKey = (item) => item.year + "-" + item.month;
+  const weekKey = (item) => "week-" + item.weekStart;
   const yearKey = (item) => String(item.year);
 
   // Cuándo quedó disponible un recap: el mensual al terminar el mes
   // (diciembre se adelanta al 31) y el anual el 31 de diciembre.
   const availableSince = (item) => {
+    const weekStart = Number(item.weekStart ?? item.start);
+    if (item.kind === "recap-week" || (item.month === undefined && weekStart > 0)) {
+      const sunday = new Date(weekStart);
+      sunday.setDate(sunday.getDate() + 6);
+      return sunday.getTime();
+    }
     if (item.month === undefined) return new Date(item.year, 11, 31).getTime();
     if (item.month === 11) return new Date(item.year, 11, 31).getTime();
     return new Date(item.year, item.month + 1, 1).getTime();
@@ -236,6 +261,27 @@
     year: source.year,
     month: source.month,
     title: "Recap de " + (source.label || "este mes").toLowerCase(),
+    plays: Math.max(0, Number(source.plays) || 0),
+    listenedMs: Math.max(0, Number(source.listenedMs) || 0),
+    topArtist: String(source.topArtist || "").slice(0, 120)
+  });
+
+  const weekDayKey = (time) => {
+    const date = new Date(time);
+    const pad = (value) => String(value).padStart(2, "0");
+    return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+  };
+
+  const recapWeekItem = (source, at) => ({
+    id: "recap-week-" + weekDayKey(source.weekStart),
+    kind: "recap-week",
+    at,
+    read: false,
+    year: new Date(source.weekStart).getFullYear(),
+    weekStart: source.weekStart,
+    start: source.weekStart,
+    end: Number(source.end) || 0,
+    title: "Recap semanal del " + (source.label || weekDayKey(source.weekStart)),
     plays: Math.max(0, Number(source.plays) || 0),
     listenedMs: Math.max(0, Number(source.listenedMs) || 0),
     topArtist: String(source.topArtist || "").slice(0, 120)
@@ -267,15 +313,24 @@
       .map((item) => ({ ...item, year: Number(item.year), month: Number(item.month) }))
       .filter((item) => item.month >= 0 && item.month <= 11)
       .sort(monthSort);
+    const weeks = (Array.isArray(availability.weeks) ? availability.weeks : [])
+      .filter((item) => item && Number.isInteger(Number(item.weekStart ?? item.start)))
+      .map((item) => ({
+        ...item,
+        weekStart: Number(item.weekStart ?? item.start),
+        start: Number(item.start ?? item.weekStart)
+      }))
+      .sort((a, b) => a.weekStart - b.weekStart);
     const years = (Array.isArray(availability.years) ? availability.years : [])
       .filter((item) => item && Number.isInteger(Number(item.year)))
       .map((item) => ({ ...item, year: Number(item.year) }))
       .sort((a, b) => a.year - b.year);
 
     const known = new Set(Array.isArray(state.recapKnown) ? state.recapKnown : []);
-    const availableKeys = [...months.map(monthKey), ...years.map(yearKey)];
+    const availableKeys = [...months.map(monthKey), ...weeks.map(weekKey), ...years.map(yearKey)];
 
     let selectedMonths = [];
+    let selectedWeeks = [];
     let selectedYears = [];
 
     if (firstRun) {
@@ -289,11 +344,17 @@
         .reverse()
         .find((item) => !item.seen && isRecent(item, now, FIRST_RUN_YEAR_WINDOW_MS));
       if (latestYear) selectedYears = [latestYear];
+      const latestWeek = weeks
+        .slice()
+        .reverse()
+        .find((item) => !item.seen && isRecent(item, now, FIRST_RUN_WEEK_WINDOW_MS));
+      if (latestWeek) selectedWeeks = [latestWeek];
     } else {
       selectedMonths = months
         .filter((item) => !known.has(monthKey(item)) && !item.seen)
         .slice(-MAX_NEW_MONTHS);
       selectedYears = years.filter((item) => !known.has(yearKey(item)) && !item.seen).slice(-1);
+      selectedWeeks = weeks.filter((item) => !known.has(weekKey(item)) && !item.seen).slice(-MAX_NEW_WEEKS);
     }
 
     // El anual va primero en la lista para que quede arriba y destacado.
@@ -303,7 +364,11 @@
         .slice()
         .sort(monthSort)
         .reverse()
-        .map((item) => recapMonthItem(item, now))
+        .map((item) => recapMonthItem(item, now)),
+      ...selectedWeeks
+        .slice()
+        .reverse()
+        .map((item) => recapWeekItem(item, now))
     ];
 
     return {

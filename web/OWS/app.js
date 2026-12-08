@@ -9810,9 +9810,7 @@ async function doHubInstall() {
   const { rid, bytesRid, version } = hubPendingInstall;
   hubPendingInstall = null;
   closeHubRestartModal();
-  // Al volver a arrancar (proceso nuevo) el Hub se abre en pantalla completa.
-  // Se marca acá y se lee apenas arranca: si la instalación falla, se desmarca.
-  try { localStorage.setItem(HUB_FULLSCREEN_KEY, '1'); } catch (_) {}
+  // Sin marca de pantalla completa: ver hubFullscreenAfterUpdate (hotfix 3.6.1).
   try {
     await tauriUpdaterCall('plugin:updater|install', {
       updateRid: rid,
@@ -9861,27 +9859,23 @@ function hubMaximizeWindow() {
   return false;
 }
 
-// Se ejecuta una sola vez, en el arranque posterior a la actualización.
+// Hotfix 3.6.1: al arrancar ya NO se entra en pantalla completa. La marca
+// se escribia justo antes de instalar y, si el instalador fallaba, el
+// proceso ya habia salido y nadie la limpiaba: al reabrir la version
+// anterior el Hub arrancaba a pantalla completa atrapando el mouse
+// (escritorio y barra de tareas inalcanzables con la app en foco).
+// Ahora solo se limpia cualquier marca residual de aquella epoca y se
+// enlazan las teclas de salida para quien ya este en pantalla completa.
 function hubFullscreenAfterUpdate() {
   if (window.__hubFsBoot) return;
   window.__hubFsBoot = '1';
-  let flag = null;
-  try {
-    flag = localStorage.getItem(HUB_FULLSCREEN_KEY);
-    localStorage.removeItem(HUB_FULLSCREEN_KEY);
-  } catch (_) {}
-  if (flag !== '1') { bindHubFullscreenKeys(); return; }
-  // Espera un instante a que la ventana termine de mostrarse.
-  setTimeout(() => {
-    hubSetFullscreen(true).then((ok) => {
-      if (ok) showToast('Pantalla completa · F11 o Esc para salir');
-      else if (hubMaximizeWindow()) showToast('Ventana maximizada');
-    });
-  }, 450);
+  try { localStorage.removeItem(HUB_FULLSCREEN_KEY); } catch (_) {}
   bindHubFullscreenKeys();
 }
 
-// Salir de la pantalla completa: F11 siempre; Esc solo si no hay modal abierto.
+// Salir de la pantalla completa: F11 o Esc, siempre. Sin excepcion por modales:
+// con un modal abierto Esc no salia (guard modalOpen) y la ventana quedaba
+// atrapada a pantalla completa tapando el escritorio.
 function bindHubFullscreenKeys() {
   if (window.__hubFsKeys) return;
   window.__hubFsKeys = '1';
@@ -9889,8 +9883,6 @@ function bindHubFullscreenKeys() {
     const k = String((e && e.key) || '');
     if (k === 'F11') { e.preventDefault(); hubSetFullscreen(false); return; }
     if (k !== 'Escape') return;
-    const modalOpen = !!document.querySelector('.modal-overlay:not(.hidden), .release-overlay:not(.hidden), .news-modal-overlay:not(.hidden)');
-    if (modalOpen) return;
     hubSetFullscreen(false);
   });
 }

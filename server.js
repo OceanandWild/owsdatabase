@@ -8428,11 +8428,7 @@ app.post('/ows-admin-panel/login', checkAdminLockout, async (req, res) => {
   }
 
   const creds = getAdminCredentials();
-  if (!creds.username || (!creds.password && !creds.passwordHash)) {
-    return res.status(503).json({
-      error: 'El panel de administración no está configurado en este servidor. Faltan OWS_ADMIN_USERNAME y OWS_ADMIN_PASSWORD (u OWS_ADMIN_PASSWORD_SHA256).'
-    });
-  }
+  const panelConfigured = Boolean(creds.username && (creds.password || creds.passwordHash));
 
   try {
     const userLower = username.trim().toLowerCase();
@@ -8469,14 +8465,57 @@ app.post('/ows-admin-panel/login', checkAdminLockout, async (req, res) => {
       }
     }
 
-    // Comprobar si es un usuario común de Ocean Pay
+    // Cuentas administradoras de Ocean Pay: entran al panel con su propia
+    // contraseña (la misma tabla que valida el desbloqueo del CLI). El Paso 1
+    // (secreto administrativo) y el Paso 2 (desafío) siguen igual para todos.
     const { rows } = await pool.query('SELECT * FROM ocean_pay_users WHERE LOWER(username) = LOWER($1)', [username.trim()]);
-    if (rows.length > 0) {
+    const account = rows[0];
+    const accountIsAdmin = Boolean(account && (account.is_admin === true || userLower === 'oceanandwild'));
+    if (account && accountIsAdmin) {
+      let passwordOk = false;
+      try {
+        passwordOk = await bcrypt.compare(String(password), String(account.pwd_hash || account.password || ''));
+      } catch (_) {
+        passwordOk = false;
+      }
+      if (passwordOk) {
+        const sessionId = crypto.randomUUID();
+        const verifyCode = String(crypto.randomInt(100000, 1000000));
+        adminSessions.set(sessionId, {
+          ip,
+          username: String(account.username || username.trim()),
+          userId: Number(account.id || 0) || 0,
+          step1Passed: false,
+          step2Passed: false,
+          verifyCode,
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 30 * 60 * 1000
+        });
+        adminFailedAttempts.delete(ip);
+        return res.json({
+          success: true,
+          message: 'Credenciales válidas. Iniciando verificación administrativa estricta.',
+          sessionId,
+          expiresIn: 1800
+        });
+      }
+      const bannedWrong = recordAdminFailure(req);
+      return res.status(401).json({
+        error: bannedWrong ? 'Demasiados intentos fallidos. Has sido bloqueado por 15 minutos.' : 'Contraseña de administrador incorrecta.',
+        attemptsLeft: MAX_ADMIN_FAILURES - (adminFailedAttempts.get(ip) || 0)
+      });
+    }
+    if (account) {
       const isBanned = recordAdminFailure(req);
       return res.status(403).json({
         error: isBanned ? 'Demasiados intentos fallidos. Has sido bloqueado por 15 minutos.' : 'ACCESO DENEGADO. Esta es una cuenta normal de Ocean Pay. El Panel de Administración de OWS está reservado para las cuentas administradoras.',
         isOceanPayUser: true,
         attemptsLeft: MAX_ADMIN_FAILURES - (adminFailedAttempts.get(ip) || 0)
+      });
+    }
+    if (!panelConfigured) {
+      return res.status(503).json({
+        error: 'El panel de administración no está configurado en este servidor. Faltan OWS_ADMIN_USERNAME y OWS_ADMIN_PASSWORD (u OWS_ADMIN_PASSWORD_SHA256), y la cuenta no es administradora.'
       });
     }
 
@@ -8563,7 +8602,7 @@ app.post('/ows-admin-panel/verify-step2', checkAdminLockout, (req, res) => {
       
       const secret = getStudioSecret();
       const adminToken = jwt.sign({
-        id: 0,
+        id: Number(session.userId || 0) || 0,
         username: session.username || 'admin',
         role: 'superadmin',
         scope: 'ows-admin-panel'

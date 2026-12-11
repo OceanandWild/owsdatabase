@@ -52895,6 +52895,296 @@ app.delete('/ows-admin/note-lists/:id', async (req, res) => {
   }
 });
 
+/* Colaboradores: proyectos, sesiones, notas y demas entidades.
+   Una sola tabla generica: (entity_type, entity_id) identifica a la entidad
+   duena y cada fila es un colaborador por nombre libre (el mismo criterio
+   que created_by y la opcion name del CLI en el resto del panel; no exige
+   que exista un usuario con ese nombre). El entity_id es el id de la entidad
+   como texto (en proyectos, el id del proyecto en el catalogo del Hub).
+   Tipos: project, session, note, decision, devlog, news, quick_news, event,
+   incident, report, category, note_list. Alias: task/idea/reference -> note,
+   quick-news -> quick_news, note-list -> note_list.
+   Solo-admin: lectura y escritura requieren token admin, igual que el resto
+   de /ows-admin/* y los endpoints que consume el CLI.
+*/
+const OWS_COLLABORATOR_ENTITY_TYPES = new Set([
+  'project', 'session', 'note', 'decision', 'devlog', 'news', 'quick_news',
+  'event', 'incident', 'report', 'category', 'note_list'
+]);
+const OWS_COLLABORATOR_ENTITY_ALIASES = {
+  task: 'note',
+  idea: 'note',
+  reference: 'note',
+  'quick-news': 'quick_news',
+  quicknews: 'quick_news',
+  'note-list': 'note_list',
+  notelist: 'note_list',
+  projects: 'project',
+  sessions: 'session',
+  decisions: 'decision',
+  devlogs: 'devlog',
+  incidents: 'incident',
+  reports: 'report',
+  categories: 'category',
+  events: 'event'
+};
+
+let owsAdminCollaboratorsReady = false;
+let owsAdminCollaboratorsPromise = null;
+
+async function ensureOwsAdminCollaboratorsTable() {
+  if (owsAdminCollaboratorsReady) return;
+  if (owsAdminCollaboratorsPromise) return owsAdminCollaboratorsPromise;
+
+  owsAdminCollaboratorsPromise = (async () => {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS ows_admin_collaborators (
+        id           BIGSERIAL PRIMARY KEY,
+        entity_type  VARCHAR(40) NOT NULL,
+        entity_id    TEXT NOT NULL,
+        collaborator TEXT NOT NULL,
+        added_by     TEXT NOT NULL DEFAULT 'OceanandWild',
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await pool.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_ows_admin_collaborators_entity_name
+      ON ows_admin_collaborators (entity_type, entity_id, LOWER(collaborator))
+    `).catch(() => {});
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_ows_admin_collaborators_entity
+      ON ows_admin_collaborators (entity_type, entity_id, created_at, id)
+    `).catch(() => {});
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_ows_admin_collaborators_name
+      ON ows_admin_collaborators (LOWER(collaborator))
+    `).catch(() => {});
+    owsAdminCollaboratorsReady = true;
+  })().catch((err) => {
+    owsAdminCollaboratorsPromise = null;
+    throw err;
+  });
+
+  return owsAdminCollaboratorsPromise;
+}
+
+function owsCollaboratorEntityType(value) {
+  const raw = String(value == null ? '' : value).trim().toLowerCase();
+  if (!raw) return '';
+  if (OWS_COLLABORATOR_ENTITY_TYPES.has(raw)) return raw;
+  return OWS_COLLABORATOR_ENTITY_ALIASES[raw] || '';
+}
+
+function owsCollaboratorNames(value) {
+  const raw = Array.isArray(value) ? value : (value === undefined || value === null ? [] : [value]);
+  const seen = new Set();
+  const names = [];
+  for (const item of raw) {
+    const parts = String(item === undefined || item === null ? '' : item).split(/[,;]/);
+    for (const part of parts) {
+      const name = owsNoteText(part, 80);
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      names.push(name);
+      if (names.length >= 50) return names;
+    }
+  }
+  return names;
+}
+
+function mapOwsAdminCollaboratorRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id || 0),
+    entity_type: String(row.entity_type || ''),
+    entity_id: String(row.entity_id || ''),
+    collaborator: String(row.collaborator || ''),
+    added_by: String(row.added_by || ''),
+    created_at: row.created_at || null
+  };
+}
+
+async function owsCollaboratorsFor(entityType, entityId) {
+  const { rows } = await pool.query(
+    `SELECT * FROM ows_admin_collaborators
+      WHERE entity_type = $1 AND entity_id = $2
+      ORDER BY created_at ASC, id ASC`,
+    [entityType, entityId]
+  );
+  return rows.map(mapOwsAdminCollaboratorRow);
+}
+
+async function owsLogCollaboratorActivity(req, action, entityType, entityId, names, removed) {
+  try {
+    await logAdminActivity({
+      action,
+      entityType,
+      entityId: String(entityId),
+      entityName: (names || []).join(', '),
+      adminName: owsNoteActor(req),
+      meta: removed ? { removed: removed } : { added: names || [] }
+    });
+  } catch (_) {
+    // El registro de actividad nunca debe tumbar la operación.
+  }
+}
+
+app.get('/ows-admin/collaborators', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  try {
+    await ensureOwsAdminCollaboratorsTable();
+    const typeRaw = String(req.query.entity_type || '').trim();
+    const entityType = typeRaw ? owsCollaboratorEntityType(typeRaw) : '';
+    if (typeRaw && !entityType) {
+      return res.status(400).json({ error: 'Tipo de entidad inválido: ' + typeRaw + '. Válidos: ' + [...OWS_COLLABORATOR_ENTITY_TYPES].join(', ') + '.' });
+    }
+    const entityId = owsNoteText(req.query.entity_id, 80);
+    if (entityId && !entityType) {
+      return res.status(400).json({ error: 'entity_id requiere entity_type.' });
+    }
+
+    const params = [];
+    const where = [];
+    if (entityType) { params.push(entityType); where.push('entity_type = $' + params.length); }
+    if (entityId) { params.push(entityId); where.push('entity_id = $' + params.length); }
+    const collaborator = owsNoteText(req.query.collaborator, 80);
+    if (collaborator) { params.push(collaborator.toLowerCase()); where.push('LOWER(collaborator) = $' + params.length); }
+
+    const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
+    const { rows } = await pool.query(
+      'SELECT * FROM ows_admin_collaborators ' + whereSql +
+        ' ORDER BY entity_type ASC, entity_id ASC, created_at ASC, id ASC' +
+        ' LIMIT 5000',
+      params
+    );
+    const collaborators = rows.map(mapOwsAdminCollaboratorRow);
+    return res.json({
+      success: true,
+      entity_type: entityType || null,
+      entity_id: entityId || null,
+      collaborators,
+      total: collaborators.length
+    });
+  } catch (err) {
+    console.error('Error en GET /ows-admin/collaborators:', err);
+    return res.status(500).json({ error: 'No se pudieron cargar los colaboradores.' });
+  }
+});
+
+app.post('/ows-admin/collaborators', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  try {
+    await ensureOwsAdminCollaboratorsTable();
+    const body = req.body || {};
+    const entityType = owsCollaboratorEntityType(body.entity_type);
+    if (!entityType) {
+      return res.status(400).json({ error: 'Tipo de entidad inválido. Válidos: ' + [...OWS_COLLABORATOR_ENTITY_TYPES].join(', ') + '.' });
+    }
+    const entityId = owsNoteText(body.entity_id, 80);
+    if (!entityId) return res.status(400).json({ error: 'Falta entity_id.' });
+    const names = owsCollaboratorNames(body.collaborators !== undefined ? body.collaborators : body.collaborator);
+    if (!names.length) return res.status(400).json({ error: 'Falta el colaborador (collaborator o collaborators).' });
+
+    const actor = owsNoteActor(req);
+    const added = [];
+    const skipped = [];
+    for (const name of names) {
+      try {
+        await pool.query(
+          'INSERT INTO ows_admin_collaborators (entity_type, entity_id, collaborator, added_by) VALUES ($1, $2, $3, $4)',
+          [entityType, entityId, name, actor]
+        );
+        added.push(name);
+      } catch (err) {
+        if (owsNoteUniqueViolation(err)) skipped.push(name);
+        else throw err;
+      }
+    }
+
+    const collaborators = await owsCollaboratorsFor(entityType, entityId);
+    if (added.length) await owsLogCollaboratorActivity(req, 'add-collaborator', entityType, entityId, added, null);
+    return res.json({
+      success: true,
+      entity_type: entityType,
+      entity_id: entityId,
+      added,
+      skipped,
+      collaborators,
+      total: collaborators.length
+    });
+  } catch (err) {
+    console.error('Error en POST /ows-admin/collaborators:', err);
+    return res.status(500).json({ error: 'No se pudieron guardar los colaboradores.' });
+  }
+});
+
+app.post('/ows-admin/collaborators/remove', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  try {
+    await ensureOwsAdminCollaboratorsTable();
+    const body = req.body || {};
+    const entityType = owsCollaboratorEntityType(body.entity_type);
+    if (!entityType) {
+      return res.status(400).json({ error: 'Tipo de entidad inválido. Válidos: ' + [...OWS_COLLABORATOR_ENTITY_TYPES].join(', ') + '.' });
+    }
+    const entityId = owsNoteText(body.entity_id, 80);
+    if (!entityId) return res.status(400).json({ error: 'Falta entity_id.' });
+    const names = owsCollaboratorNames(body.collaborators !== undefined ? body.collaborators : body.collaborator);
+    if (!names.length) return res.status(400).json({ error: 'Falta el colaborador (collaborator o collaborators).' });
+
+    const removed = [];
+    for (const name of names) {
+      const result = await pool.query(
+        'DELETE FROM ows_admin_collaborators' +
+          ' WHERE entity_type = $1 AND entity_id = $2 AND LOWER(collaborator) = $3',
+        [entityType, entityId, name.toLowerCase()]
+      );
+      if (result.rowCount) removed.push(name);
+    }
+
+    const collaborators = await owsCollaboratorsFor(entityType, entityId);
+    if (removed.length) await owsLogCollaboratorActivity(req, 'remove-collaborator', entityType, entityId, removed, true);
+    return res.json({
+      success: true,
+      entity_type: entityType,
+      entity_id: entityId,
+      removed,
+      collaborators,
+      total: collaborators.length
+    });
+  } catch (err) {
+    console.error('Error en POST /ows-admin/collaborators/remove:', err);
+    return res.status(500).json({ error: 'No se pudieron quitar los colaboradores.' });
+  }
+});
+
+app.delete('/ows-admin/collaborators/:id', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const id = owsNoteIdParam(req);
+  if (!id) return res.status(400).json({ error: 'Colaborador inválido.' });
+  try {
+    await ensureOwsAdminCollaboratorsTable();
+    const existingResult = await pool.query('SELECT * FROM ows_admin_collaborators WHERE id = $1 LIMIT 1', [id]);
+    if (!existingResult.rows.length) return res.status(404).json({ error: 'Colaborador no encontrado.' });
+    const row = mapOwsAdminCollaboratorRow(existingResult.rows[0]);
+    await pool.query('DELETE FROM ows_admin_collaborators WHERE id = $1', [id]);
+    await owsLogCollaboratorActivity(req, 'remove-collaborator', row.entity_type, row.entity_id, [row.collaborator], true);
+    const collaborators = await owsCollaboratorsFor(row.entity_type, row.entity_id);
+    return res.json({
+      success: true,
+      deleted: true,
+      collaborator: row,
+      collaborators,
+      total: collaborators.length
+    });
+  } catch (err) {
+    console.error('Error en DELETE /ows-admin/collaborators/:id:', err);
+    return res.status(500).json({ error: 'No se pudo quitar el colaborador.' });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Ã°Ã…Â¸Ã…Â¡Ã¢â€šÂ¬ API corriendo en https://owsdatabase.onrender.com/`);

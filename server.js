@@ -51943,6 +51943,16 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
     const actor = owsNoteActor(req);
     const payload = await normalizeOwsNotePayload(req.body || {}, { current: existing });
     if (!payload.title) return res.status(400).json({ error: 'El título es obligatorio.' });
+    // Autor original: al crear lo fija el JWT, así que una cuenta compartida
+    // (por ejemplo el usuario admin del CLI) deja las notas a su nombre.
+    // El admin puede corregirlo mandando created_by/original_author.
+    const requestedAuthor = owsNoteText(
+      (req.body && (req.body.created_by ?? req.body.original_author)) ?? '',
+      80
+    );
+    const authorOverride = requestedAuthor && requestedAuthor !== String(existing.created_by || '')
+      ? requestedAuthor
+      : '';
     if (payload.start_date && payload.due_date
       && `${payload.start_date} ${payload.start_time || '00:00'}` > `${payload.due_date} ${payload.due_time || '23:59'}`) {
       return res.status(400).json({ error: 'El inicio no puede ser posterior al vencimiento.' });
@@ -51990,6 +52000,7 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
          updated_by = $26,
          completed_at = $27,
          work_started_at = $28,
+         created_by = $30,
          updated_at = NOW()
        WHERE id = $29`,
       [
@@ -52021,7 +52032,8 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
         actor,
         completedAt,
         workStartedAt,
-        id
+        id,
+        authorOverride || existing.created_by || actor
       ]
     );
 
@@ -52035,7 +52047,8 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
       meta: {
         fields: Object.keys(req.body || {}).slice(0, 30),
         status: payload.status,
-        archived: payload.is_archived
+        archived: payload.is_archived,
+        author_override: authorOverride || undefined
       }
     });
     return res.json({ success: true, note });

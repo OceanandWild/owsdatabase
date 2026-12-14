@@ -19320,6 +19320,21 @@ app.patch('/ows-launch-projects/:id', async (req, res) => {
       if (!name) return res.status(400).json({ error: 'name no puede estar vacio' });
       updates.name = name;
     }
+    // El slug es la URL publica del proyecto en el Hub. Se puede corregir con
+    // el mismo formato y las mismas reglas que al crear: no vacio y unico.
+    if (req.body?.slug !== undefined) {
+      const slug = normalizeProjectSlug(req.body.slug);
+      if (!slug) return res.status(400).json({ error: 'slug invalido' });
+      if (!prevRow) return res.status(404).json({ error: 'Proyecto no encontrado' });
+      if (slug !== prevRow.slug) {
+        const { rows: taken } = await pool.query(
+          'SELECT id FROM ows_launch_projects WHERE slug = $1 AND id <> $2 LIMIT 1',
+          [slug, id]
+        );
+        if (taken.length) return res.status(409).json({ error: 'Ya existe un proyecto OWS con ese slug' });
+        updates.slug = slug;
+      }
+    }
     if (req.body?.description !== undefined) updates.description = String(req.body.description).trim();
     if (req.body?.status !== undefined) updates.status = normalizeLaunchProjectStatus(req.body.status);
     if (req.body?.icon_url !== undefined) updates.icon_url = String(req.body.icon_url).trim();
@@ -19384,6 +19399,15 @@ app.patch('/ows-launch-projects/:id', async (req, res) => {
       [id, ...keys.map((k) => updates[k])]
     );
     if (!rows.length) return res.status(404).json({ error: 'Proyecto no encontrado' });
+    // Las celebraciones guardan el slug como copia: se arrastran al nuevo para
+    // que el proyecto no pierda su historial en el Hub.
+    if (updates.slug && prevRow && prevRow.slug !== updates.slug) {
+      try {
+        await pool.query('UPDATE ows_celebrations SET project_slug = $1 WHERE project_slug = $2', [updates.slug, prevRow.slug]);
+      } catch (e) {
+        console.error('[slug] no se pudieron arrastrar las celebraciones:', e?.message || e);
+      }
+    }
     logAdminActivity({
       action: 'edit', entityType: 'launch_project', entityId: String(rows[0]?.slug || id),
       entityName: String(rows[0]?.name || ''), adminName: String(req.headers['x-ows-admin-name'] || 'OceanandWild').trim(),
@@ -19437,6 +19461,9 @@ app.patch('/ows-launch-projects/:id', async (req, res) => {
       release_banner: releaseBanner
     });
   } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Ya existe un proyecto OWS con ese slug' });
+    }
     console.error('Error en PATCH /ows-launch-projects/:id:', err);
     return res.status(500).json({ error: 'Error interno' });
   }

@@ -12334,6 +12334,222 @@ app.post('/ocean-pay/wilder-gambit/season-pass/purchase', async (req, res) => {
   }
 });
 
+/* ============================================================
+   WILDER GAMBIT — ANUNCIOS
+   Novedades y Noticias del juego servidas desde la base.
+   El cliente no guarda contenido: solo pinta lo que llega.
+   - GET    /wilder-gambit/announcements        (publico)
+   - POST   /wilder-gambit/announcements        (admin)
+   - PATCH  /wilder-gambit/announcements/:id    (admin)
+   - DELETE /wilder-gambit/announcements/:id    (admin)
+   ============================================================ */
+
+let wilderGambitAnnouncementsTableReady = false;
+
+async function ensureWilderGambitAnnouncementsTable() {
+  if (wilderGambitAnnouncementsTableReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS wilder_gambit_announcements (
+      id           BIGSERIAL PRIMARY KEY,
+      kind         TEXT NOT NULL DEFAULT 'news',
+      title        TEXT NOT NULL,
+      body         TEXT NOT NULL DEFAULT '',
+      version      TEXT NOT NULL DEFAULT '',
+      is_active    BOOLEAN NOT NULL DEFAULT TRUE,
+      sort_order   INTEGER NOT NULL DEFAULT 0,
+      published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_wilder_gambit_announcements_order
+      ON wilder_gambit_announcements (kind, is_active, sort_order DESC, published_at DESC)
+  `);
+  wilderGambitAnnouncementsTableReady = true;
+}
+
+function wilderGambitAnnouncementKind(value) {
+  const raw = String(value || '').trim().toLowerCase();
+  return raw === 'news' || raw === 'update' ? raw : '';
+}
+
+function wilderGambitAnnouncementBool(value, fallback) {
+  if (value === undefined || value === null || value === '') return Boolean(fallback);
+  const raw = String(value).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'y', 'on'].includes(raw)) return true;
+  if (['0', 'false', 'no', 'n', 'off'].includes(raw)) return false;
+  return Boolean(fallback);
+}
+
+function wilderGambitAnnouncementDate(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function wilderGambitAnnouncementOrder(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.trunc(n) : 0;
+}
+
+function mapWilderGambitAnnouncement(row) {
+  return {
+    id: Number(row.id) || 0,
+    kind: row.kind === 'update' ? 'update' : 'news',
+    title: String(row.title || ''),
+    body: String(row.body || ''),
+    version: String(row.version || ''),
+    isActive: row.is_active !== false,
+    sortOrder: Number(row.sort_order) || 0,
+    publishedAt: row.published_at ? new Date(row.published_at).toISOString() : '',
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : ''
+  };
+}
+
+app.get('/wilder-gambit/announcements', async (req, res) => {
+  try {
+    await ensureWilderGambitAnnouncementsTable();
+
+    const rawKind = String(req.query.kind || '').trim();
+    const kind = wilderGambitAnnouncementKind(rawKind);
+    if (rawKind && !kind) {
+      return res.status(400).json({ error: 'kind invalido: usa news o update' });
+    }
+
+    const includeInactive = isOwsStoreAdminRequest(req)
+      && ['1', 'true', 'yes'].includes(String(req.query.all || '').trim().toLowerCase());
+
+    const where = [];
+    const params = [];
+    if (kind) {
+      params.push(kind);
+      where.push(`kind = $${params.length}`);
+    }
+    if (!includeInactive) where.push('is_active = TRUE');
+
+    const sql = `
+      SELECT id, kind, title, body, version, is_active, sort_order, published_at, updated_at
+        FROM wilder_gambit_announcements
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY sort_order DESC, published_at DESC, id DESC
+       LIMIT 200
+    `;
+    const result = await pool.query(sql, params);
+    return res.json({ success: true, announcements: result.rows.map(mapWilderGambitAnnouncement) });
+  } catch (err) {
+    console.error('Error en GET /wilder-gambit/announcements:', err);
+    return res.status(500).json({ error: 'No se pudieron cargar los anuncios' });
+  }
+});
+
+app.post('/wilder-gambit/announcements', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+
+  const body = req.body || {};
+  const kind = wilderGambitAnnouncementKind(body.kind);
+  const title = String(body.title || '').trim();
+  const text = String(body.body == null ? (body.description || '') : body.body).trim();
+  const version = String(body.version || '').trim();
+
+  if (!kind) return res.status(400).json({ error: 'kind invalido: usa news o update' });
+  if (!title) return res.status(400).json({ error: 'title es obligatorio' });
+
+  const isActive = wilderGambitAnnouncementBool(body.isActive == null ? body.is_active : body.isActive, true);
+  const sortOrder = wilderGambitAnnouncementOrder(body.sortOrder == null ? body.sort_order : body.sortOrder);
+  const publishedAt = wilderGambitAnnouncementDate(body.publishedAt == null ? body.published_at : body.publishedAt)
+    || new Date().toISOString();
+
+  try {
+    await ensureWilderGambitAnnouncementsTable();
+    const result = await pool.query(
+      `INSERT INTO wilder_gambit_announcements
+         (kind, title, body, version, is_active, sort_order, published_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, kind, title, body, version, is_active, sort_order, published_at, updated_at`,
+      [kind, title.slice(0, 220), text.slice(0, 20000), version.slice(0, 40), isActive, sortOrder, publishedAt]
+    );
+    const announcement = mapWilderGambitAnnouncement(result.rows[0]);
+    console.log(`[WilderGambit] Anuncio creado: ${kind} #${announcement.id} "${announcement.title}".`);
+    return res.status(201).json({ success: true, announcement });
+  } catch (err) {
+    console.error('Error en POST /wilder-gambit/announcements:', err);
+    return res.status(500).json({ error: 'No se pudo crear el anuncio' });
+  }
+});
+
+app.patch('/wilder-gambit/announcements/:id', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'id invalido' });
+
+  const body = req.body || {};
+  try {
+    await ensureWilderGambitAnnouncementsTable();
+    const currentResult = await pool.query(
+      `SELECT id, kind, title, body, version, is_active, sort_order, published_at
+         FROM wilder_gambit_announcements WHERE id = $1`,
+      [id]
+    );
+    if (!currentResult.rows.length) return res.status(404).json({ error: 'Anuncio no encontrado' });
+    const current = currentResult.rows[0];
+
+    const kind = body.kind === undefined ? current.kind : wilderGambitAnnouncementKind(body.kind);
+    if (!kind) return res.status(400).json({ error: 'kind invalido: usa news o update' });
+
+    const title = body.title === undefined ? current.title : String(body.title || '').trim();
+    if (!title) return res.status(400).json({ error: 'title no puede quedar vacio' });
+
+    const text = body.body === undefined && body.description === undefined
+      ? current.body
+      : String(body.body == null ? (body.description || '') : body.body).trim();
+    const version = body.version === undefined ? current.version : String(body.version || '').trim();
+    const isActive = body.isActive === undefined && body.is_active === undefined
+      ? current.is_active
+      : wilderGambitAnnouncementBool(body.isActive == null ? body.is_active : body.isActive, current.is_active);
+    const sortOrder = body.sortOrder === undefined && body.sort_order === undefined
+      ? current.sort_order
+      : wilderGambitAnnouncementOrder(body.sortOrder == null ? body.sort_order : body.sortOrder);
+
+    const rawPublished = body.publishedAt === undefined ? body.published_at : body.publishedAt;
+    const publishedAt = rawPublished === undefined
+      ? current.published_at
+      : (wilderGambitAnnouncementDate(rawPublished) || current.published_at);
+
+    const result = await pool.query(
+      `UPDATE wilder_gambit_announcements
+          SET kind = $2, title = $3, body = $4, version = $5,
+              is_active = $6, sort_order = $7, published_at = $8, updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, kind, title, body, version, is_active, sort_order, published_at, updated_at`,
+      [id, kind, title.slice(0, 220), text.slice(0, 20000), version.slice(0, 40), isActive, sortOrder, publishedAt]
+    );
+    return res.json({ success: true, announcement: mapWilderGambitAnnouncement(result.rows[0]) });
+  } catch (err) {
+    console.error('Error en PATCH /wilder-gambit/announcements/:id:', err);
+    return res.status(500).json({ error: 'No se pudo actualizar el anuncio' });
+  }
+});
+
+app.delete('/wilder-gambit/announcements/:id', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'id invalido' });
+
+  try {
+    await ensureWilderGambitAnnouncementsTable();
+    const result = await pool.query('DELETE FROM wilder_gambit_announcements WHERE id = $1 RETURNING id', [id]);
+    if (!result.rows.length) return res.status(404).json({ error: 'Anuncio no encontrado' });
+    console.log(`[WilderGambit] Anuncio eliminado: #${id}.`);
+    return res.json({ success: true, deleted: id });
+  } catch (err) {
+    console.error('Error en DELETE /wilder-gambit/announcements/:id:', err);
+    return res.status(500).json({ error: 'No se pudo eliminar el anuncio' });
+  }
+});
+
 app.post(['/ocean-pay/cards/change-balance', '/ocean-pay/currency/change'], async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) {

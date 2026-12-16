@@ -12338,7 +12338,8 @@ app.post('/ocean-pay/wilder-gambit/season-pass/purchase', async (req, res) => {
    WILDER GAMBIT — ANUNCIOS
    Novedades y Noticias del juego servidas desde la base.
    El cliente no guarda contenido: solo pinta lo que llega.
-   Cada anuncio puede llevar una portada opcional (Cloudinary).
+   Cada anuncio puede llevar una portada opcional (Cloudinary) y una
+   presentación propia: badge, rareza canónica y color de acento.
    - GET    /wilder-gambit/announcements        (publico)
    - POST   /wilder-gambit/announcements        (admin, multipart: image)
    - PATCH  /wilder-gambit/announcements/:id    (admin, multipart: image)
@@ -12371,6 +12372,9 @@ async function ensureWilderGambitAnnouncementsTable() {
       body         TEXT NOT NULL DEFAULT '',
       version      TEXT NOT NULL DEFAULT '',
       image_url    TEXT NOT NULL DEFAULT '',
+      badge        TEXT NOT NULL DEFAULT '',
+      rarity       TEXT NOT NULL DEFAULT '',
+      accent       TEXT NOT NULL DEFAULT '',
       is_active    BOOLEAN NOT NULL DEFAULT TRUE,
       sort_order   INTEGER NOT NULL DEFAULT 0,
       published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -12379,6 +12383,9 @@ async function ensureWilderGambitAnnouncementsTable() {
     )
   `);
   await pool.query(`ALTER TABLE wilder_gambit_announcements ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT ''`);
+  await pool.query(`ALTER TABLE wilder_gambit_announcements ADD COLUMN IF NOT EXISTS badge TEXT NOT NULL DEFAULT ''`);
+  await pool.query(`ALTER TABLE wilder_gambit_announcements ADD COLUMN IF NOT EXISTS rarity TEXT NOT NULL DEFAULT ''`);
+  await pool.query(`ALTER TABLE wilder_gambit_announcements ADD COLUMN IF NOT EXISTS accent TEXT NOT NULL DEFAULT ''`);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_wilder_gambit_announcements_order
       ON wilder_gambit_announcements (kind, is_active, sort_order DESC, published_at DESC)
@@ -12410,6 +12417,15 @@ function wilderGambitAnnouncementOrder(value) {
   return Number.isFinite(n) ? Math.trunc(n) : 0;
 }
 
+function wilderGambitAnnouncementShort(value, max) {
+  return String(value || '').trim().slice(0, max);
+}
+
+function wilderGambitAnnouncementAccent(value) {
+  const match = String(value || '').trim().match(/^#?([0-9a-f]{6})$/i);
+  return match ? `#${match[1].toUpperCase()}` : '';
+}
+
 function mapWilderGambitAnnouncement(row) {
   return {
     id: Number(row.id) || 0,
@@ -12418,6 +12434,9 @@ function mapWilderGambitAnnouncement(row) {
     body: String(row.body || ''),
     version: String(row.version || ''),
     imageUrl: sanitizePublicHttpUrl(row.image_url || ''),
+    badge: String(row.badge || ''),
+    rarity: String(row.rarity || ''),
+    accentColor: String(row.accent || ''),
     isActive: row.is_active !== false,
     sortOrder: Number(row.sort_order) || 0,
     publishedAt: row.published_at ? new Date(row.published_at).toISOString() : '',
@@ -12447,7 +12466,7 @@ app.get('/wilder-gambit/announcements', async (req, res) => {
     if (!includeInactive) where.push('is_active = TRUE');
 
     const sql = `
-      SELECT id, kind, title, body, version, image_url, is_active, sort_order, published_at, updated_at
+      SELECT id, kind, title, body, version, image_url, badge, rarity, accent, is_active, sort_order, published_at, updated_at
         FROM wilder_gambit_announcements
        ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
        ORDER BY sort_order DESC, published_at DESC, id DESC
@@ -12472,6 +12491,9 @@ app.post('/wilder-gambit/announcements', wilderGambitAnnouncementImage, async (r
   const imageUrl = sanitizePublicHttpUrl(body.imageUrl || body.image_url || '');
   const imageFile = req.file;
   const finalImageUrl = (imageFile && imageFile.path) ? sanitizePublicHttpUrl(imageFile.path) : imageUrl;
+  const badge = wilderGambitAnnouncementShort(body.badge, 32);
+  const rarity = wilderGambitAnnouncementShort(body.rarity, 24);
+  const accentColor = wilderGambitAnnouncementAccent(body.accentColor || body.accent || '');
 
   if (!kind) return res.status(400).json({ error: 'kind invalido: usa news o update' });
   if (!title) return res.status(400).json({ error: 'title es obligatorio' });
@@ -12485,10 +12507,10 @@ app.post('/wilder-gambit/announcements', wilderGambitAnnouncementImage, async (r
     await ensureWilderGambitAnnouncementsTable();
     const result = await pool.query(
       `INSERT INTO wilder_gambit_announcements
-         (kind, title, body, version, image_url, is_active, sort_order, published_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING id, kind, title, body, version, image_url, is_active, sort_order, published_at, updated_at`,
-      [kind, title.slice(0, 220), text.slice(0, 20000), version.slice(0, 40), finalImageUrl, isActive, sortOrder, publishedAt]
+         (kind, title, body, version, image_url, badge, rarity, accent, is_active, sort_order, published_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       RETURNING id, kind, title, body, version, image_url, badge, rarity, accent, is_active, sort_order, published_at, updated_at`,
+      [kind, title.slice(0, 220), text.slice(0, 20000), version.slice(0, 40), finalImageUrl, badge, rarity, accentColor, isActive, sortOrder, publishedAt]
     );
     const announcement = mapWilderGambitAnnouncement(result.rows[0]);
     console.log(`[WilderGambit] Anuncio creado: ${kind} #${announcement.id} "${announcement.title}".`);
@@ -12509,7 +12531,7 @@ app.patch('/wilder-gambit/announcements/:id', wilderGambitAnnouncementImage, asy
   try {
     await ensureWilderGambitAnnouncementsTable();
     const currentResult = await pool.query(
-      `SELECT id, kind, title, body, version, image_url, is_active, sort_order, published_at
+      `SELECT id, kind, title, body, version, image_url, badge, rarity, accent, is_active, sort_order, published_at
          FROM wilder_gambit_announcements WHERE id = $1`,
       [id]
     );
@@ -12531,6 +12553,11 @@ app.patch('/wilder-gambit/announcements/:id', wilderGambitAnnouncementImage, asy
       : sanitizePublicHttpUrl(body.imageUrl || body.image_url || '');
     const imageFile = req.file;
     const finalImageUrl = (imageFile && imageFile.path) ? sanitizePublicHttpUrl(imageFile.path) : imageUrl;
+    const badge = body.badge === undefined ? current.badge : wilderGambitAnnouncementShort(body.badge, 32);
+    const rarity = body.rarity === undefined ? current.rarity : wilderGambitAnnouncementShort(body.rarity, 24);
+    const accentColor = body.accentColor === undefined && body.accent === undefined
+      ? current.accent
+      : wilderGambitAnnouncementAccent(body.accentColor || body.accent || '');
     const isActive = body.isActive === undefined && body.is_active === undefined
       ? current.is_active
       : wilderGambitAnnouncementBool(body.isActive == null ? body.is_active : body.isActive, current.is_active);
@@ -12546,10 +12573,11 @@ app.patch('/wilder-gambit/announcements/:id', wilderGambitAnnouncementImage, asy
     const result = await pool.query(
       `UPDATE wilder_gambit_announcements
           SET kind = $2, title = $3, body = $4, version = $5,
-              image_url = $6, is_active = $7, sort_order = $8, published_at = $9, updated_at = NOW()
+              image_url = $6, badge = $7, rarity = $8, accent = $9,
+              is_active = $10, sort_order = $11, published_at = $12, updated_at = NOW()
         WHERE id = $1
-        RETURNING id, kind, title, body, version, image_url, is_active, sort_order, published_at, updated_at`,
-      [id, kind, title.slice(0, 220), text.slice(0, 20000), version.slice(0, 40), finalImageUrl, isActive, sortOrder, publishedAt]
+        RETURNING id, kind, title, body, version, image_url, badge, rarity, accent, is_active, sort_order, published_at, updated_at`,
+      [id, kind, title.slice(0, 220), text.slice(0, 20000), version.slice(0, 40), finalImageUrl, badge, rarity, accentColor, isActive, sortOrder, publishedAt]
     );
     return res.json({ success: true, announcement: mapWilderGambitAnnouncement(result.rows[0]) });
   } catch (err) {

@@ -370,6 +370,15 @@ function nativeFilePath(uri) {
   return p;
 }
 
+function openApkInBrowser(url) {
+  const u = String(url || '').trim();
+  if (!isSafeHttpUrl(u)) return;
+  if (window.androidBridge) {
+    try { window.location.href = u; return; } catch (_) {}
+  }
+  openExternal(u);
+}
+
 function describeNativeError(err) {
   if (err == null) return 'error desconocido';
   if (typeof err === 'string') return err;
@@ -398,7 +407,7 @@ async function startAndroidApkInstall(slug, name, rel, opts) {
 
   const native = await loadOwsNative().catch(() => null);
   if (!isUsableOwsNative(native)) {
-    openExternal(url);
+    openApkInBrowser(url);
     showToast('Descargando el APK de ' + displayName + '…');
     return release;
   }
@@ -532,7 +541,7 @@ async function startAndroidApkInstall(slug, name, rel, opts) {
     renderTasks();
     let fallbackOpened = false;
     if (opts && opts.openFallbackOnError !== false) {
-      try { openExternal(url); fallbackOpened = true; } catch (_) {}
+      try { openApkInBrowser(url); fallbackOpened = true; } catch (_) {}
     }
     const wrapped = new Error(detail || 'No se pudo instalar el APK');
     wrapped.androidDetail = detail;

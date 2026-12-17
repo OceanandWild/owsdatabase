@@ -18367,6 +18367,33 @@ async function fetchItchPublicInfo(itchUrl) {
   }
 }
 
+// Normaliza la URL de un juego de itch para comparar host + path (sin
+// protocolo, "www." ni barra final). La comparacion anterior se hacia contra
+// el host ("oceanandwildstudios.itch.io"), que coincide con todos los juegos
+// de la cuenta y hacia que /download sirviera el primer juego del perfil.
+function normalizeItchGameUrl(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  try {
+    const u = new URL(/^https?:\/\//.test(s) ? s : `https://${s}`);
+    return `${u.host.replace(/^www\./, '')}${u.pathname.replace(/\/+$/, '')}`;
+  } catch (_) {
+    return s.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+  }
+}
+
+function itchGameMatchesQuery(game, matchUrl, matchSlug) {
+  const gameUrl = normalizeItchGameUrl(game?.url);
+  if (!gameUrl) return false;
+  const wantedUrl = normalizeItchGameUrl(matchUrl);
+  if (wantedUrl && gameUrl === wantedUrl) return true;
+  const slug = String(matchSlug || '').trim().toLowerCase();
+  if (!slug) return false;
+  // Solo el ultimo segmento del path: el host lo comparten todos los juegos.
+  const path = gameUrl.split('/').slice(1).join('/');
+  return path === slug || gameUrl.endsWith('/' + slug);
+}
+
 async function fetchItchApiInfo({ apiKey, matchUrl, matchSlug }) {
   const key = String(apiKey || process.env.ITCH_API_KEY || process.env.ITCHIO_API_KEY || '').trim();
   if (!key) return null;
@@ -18377,11 +18404,7 @@ async function fetchItchApiInfo({ apiKey, matchUrl, matchSlug }) {
     if (res.ok) {
       const data = await res.json().catch(() => ({}));
       const games = Array.isArray(data?.games) ? data.games : [];
-      const found = games.find((g) => {
-        const u = String(g?.url || '').toLowerCase();
-        return (matchUrl && u && matchUrl.toLowerCase().includes(u.replace(/^https?:\/\//, '').split('/')[0]))
-          || (matchSlug && u.includes(String(matchSlug).toLowerCase()));
-      });
+      const found = games.find((g) => itchGameMatchesQuery(g, matchUrl, matchSlug));
       if (found) {
         return {
           url: String(found.url || matchUrl || ''),
@@ -18401,11 +18424,7 @@ async function fetchItchApiInfo({ apiKey, matchUrl, matchSlug }) {
     if (res.ok) {
       const data = await res.json().catch(() => ({}));
       const games = Array.isArray(data?.games) ? data.games : [];
-      const found = games.find((g) => {
-        const u = String(g?.url || '').toLowerCase();
-        return (matchUrl && u === String(matchUrl).toLowerCase())
-          || (matchSlug && u.includes(String(matchSlug).toLowerCase()));
-      });
+      const found = games.find((g) => itchGameMatchesQuery(g, matchUrl, matchSlug));
       if (found) {
         return {
           url: String(found.url || matchUrl || ''),

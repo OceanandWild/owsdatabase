@@ -107,6 +107,35 @@
     }
   }
 
+  // Igual que listenDownloadProgress pero para el progreso de la
+  // actualización delta (evento Rust `ows-delta-progress`).
+  async function listenDeltaProgress(handler, timeoutMs) {
+    const ms = Number(timeoutMs) || 15000;
+    const work = (async () => {
+      const ev = window.__TAURI__ && window.__TAURI__.event;
+      if (ev && typeof ev.listen === 'function') {
+        return await ev.listen('ows-delta-progress', (e) => handler(e && e.payload));
+      }
+      const mod = await import('@tauri-apps/api/event');
+      return await mod.listen('ows-delta-progress', (e) => handler(e && e.payload));
+    })();
+    let timer = null;
+    let timedOut = false;
+    try {
+      return await Promise.race([
+        work,
+        new Promise((_, rej) => { timer = setTimeout(() => { timedOut = true; rej(new Error('listen-timeout')); }, ms); }),
+      ]);
+    } catch (_) {
+      return function () {};
+    } finally {
+      try { if (timer) clearTimeout(timer); } catch (_) {}
+      if (timedOut) {
+        try { work.then((u) => { if (typeof u === 'function') u(); }).catch(() => {}); } catch (_) {}
+      }
+    }
+  }
+
   function loadStore() {
     try {
       return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {};
@@ -368,6 +397,118 @@
         return;
       }
       await invoke('launch_game', { exePath: inst.exePath });
+    },
+
+    // Actualización delta (solo escritorio): compara contra el manifiesto del
+    // servidor y baja únicamente los archivos nuevos o modificados. Ante
+    // cualquier error que no sea una cancelación del usuario, cae al ZIP
+    // completo de siempre sin pedir nada.
+    // onEvent({ type: 'status'|'progress'|'done'|'cancelled'|'error', ... })
+    async updateGame(slug, onEvent, opts) {
+      const emit = (e) => { try { onEvent && onEvent(e); } catch (_) {} };
+      const s = String(slug || '').trim();
+      const passVersion = opts && opts.version ? String(opts.version).trim() : '';
+      if (isAndroidNative()) {
+        const friendly = new Error('En Android las actualizaciones van por el APK del proyecto.');
+        emit({ type: 'error', error: friendly.message });
+        throw friendly;
+      }
+      if (!this.isDesktop) {
+        return this.downloadAndInstall(s, onEvent, opts);
+      }
+      const inst = this.installed(s);
+      if (!inst || !inst.dir) {
+        return this.downloadAndInstall(s, onEvent, opts);
+      }
+      const project = findProject(s) || {};
+      const version = passVersion || resolveRemoteVersion(project);
+      const base = (typeof API_BASE !== 'undefined' && API_BASE) || 'https://owsdatabase.onrender.com';
+      const fo = window.OWS_API_FAILOVER;
+      const pref = (u) => ((fo && typeof fo.preferredUrl === 'function') ? fo.preferredUrl(u) : u);
+      const q = version ? `?version=${encodeURIComponent(version)}` : '';
+      const manifestUrl = pref(`${base}/ows-updates/projects/${encodeURIComponent(s)}/manifest${q}`);
+      const fileBaseUrl = pref(`${base}/ows-updates/projects/${encodeURIComponent(s)}/file`);
+      let unlisten = null;
+      try {
+        unlisten = await listenDeltaProgress((p) => {
+          if (!p || String(p.slug) !== s) return;
+          const phase = String(p.phase || '');
+          if (phase === 'manifest') {
+            emit({ type: 'status', phase: 'manifest', version });
+          } else if (phase === 'prepare') {
+            emit({
+              type: 'status',
+              phase: 'preparing',
+              filesToDownload: Number(p.files_to_download || 0),
+              filesTotal: Number(p.files_total || 0),
+              total: Number(p.total || 0),
+            });
+          } else if (phase === 'cleanup') {
+            emit({ type: 'status', phase: 'cleanup' });
+          } else if (phase === 'downloading' || phase === 'done') {
+            emit({
+              type: 'progress',
+              phase: phase === 'done' ? 'done' : 'downloading',
+              downloaded: Number(p.downloaded || 0),
+              total: Number(p.total || 0),
+              filesDone: Number(p.files_done || 0),
+              filesTotal: Number(p.files_total || 0),
+              filesToDownload: Number(p.files_to_download || 0),
+              currentPath: String(p.current_path || ''),
+            });
+          }
+        });
+
+        emit({ type: 'status', phase: 'manifest', version });
+        const res = await invoke('delta_update_game', {
+          slug: s,
+          dir: inst.dir,
+          manifestUrl,
+          fileBaseUrl,
+          version: version || null,
+          libraryBases: (function () { const b = libraryBases(); return b.length ? b : null; })(),
+        });
+
+        const finalVersion = String((res && res.version) || version || inst.version || '').trim();
+        let exePath = inst.exePath || '';
+        // El ejecutable pudo cambiar de nombre o de lugar en la release nueva.
+        try {
+          const preferredExe = String(
+            (project.download && typeof project.download === 'object' && project.download.exe)
+            || project.exe_file
+            || (/\.exe$/i.test(String(project.itch_file || project.itchFile || '')) ? (project.itch_file || project.itchFile) : '')
+            || `${s}.exe`
+          );
+          const found = await invoke('find_game_exe', { destDir: inst.dir, preferred: preferredExe });
+          if (found) exePath = String(found);
+        } catch (_) {}
+        this.markInstalled(s, { version: finalVersion, exePath, dir: inst.dir, at: new Date().toISOString() });
+        emit({
+          type: 'done',
+          delta: true,
+          version: finalVersion,
+          exePath,
+          filesTotal: Number((res && res.files_total) || 0),
+          filesDownloaded: Number((res && res.downloaded_files) || 0),
+          filesToDownload: Number((res && res.files_to_download) || 0),
+          downloadedBytes: Number((res && res.downloaded_bytes) || 0),
+          reusedFiles: Number((res && res.reused_files) || 0),
+          deletedFiles: Number((res && res.deleted_files) || 0),
+        });
+        return res;
+      } catch (err) {
+        const msg = String((err && err.message) || err || '');
+        if (/cancelad/i.test(msg)) {
+          emit({ type: 'cancelled', cancelled: true });
+          return { cancelled: true };
+        }
+        // Fallo del delta (manifiesto no disponible, verificación, red o Hub
+        // viejo sin el comando): se instala el ZIP completo como siempre.
+        emit({ type: 'status', phase: 'fallback', reason: msg });
+        return this.downloadAndInstall(s, onEvent, opts);
+      } finally {
+        try { unlisten && unlisten(); } catch (_) {}
+      }
     },
 
     // Flujo launcher 1-clic: descargar ZIP real de itch.io → extraer todo → ejecutar.

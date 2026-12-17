@@ -222,7 +222,6 @@
             <h4 class="hub-app-name">${safeText(app.name || "App")}</h4>
             <p class="hub-app-tagline">${safeText(app.tagline || "")}</p>
           </div>
-          <span class="hub-app-version">v${safeText(app.version || "1.0.0")}</span>
         </div>
         <p class="hub-app-desc">${safeText(app.description || "")}</p>
         ${features}

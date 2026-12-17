@@ -11,6 +11,8 @@ import bcrypt from "bcrypt";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
+import zlib from "zlib";
+import { Readable, pipeline } from "stream";
 import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
 import { createServer } from 'http';
@@ -21140,6 +21142,556 @@ app.get('/ows-updates/check', async (req, res) => {
   } catch (err) {
     console.error('Error en GET /ows-updates/check:', err);
     return res.status(500).json({ error: 'Error interno' });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════
+// ACTUALIZACIONES DELTA — manifiesto ZIP + descarga por archivo
+// ──────────────────────────────────────────────────────────────
+// El Hub de escritorio puede actualizar un juego bajando SOLO los archivos
+// que cambiaron. El ZIP oficial (itch.io / installer_url) sigue siendo la
+// fuente de verdad:
+//   1) se lee el directorio central del ZIP (por HTTP Range si el origen lo
+//      soporta; si no, se cachea el ZIP completo en disco temporal),
+//   2) GET /ows-updates/projects/:slug/manifest devuelve la lista de archivos
+//      con tamaño y CRC32 (los datos que ya trae el ZIP, sin descomprimir todo),
+//   3) GET /ows-updates/projects/:slug/file?path=... sirve un archivo puntual
+//      descomprimiéndolo al vuelo desde el ZIP remoto o cacheado.
+// Si el origen no permite generar el manifiesto, el Hub cae al ZIP completo.
+// ══════════════════════════════════════════════════════════════
+const OWS_DELTA_SOURCE_TTL_MS = 10 * 60 * 1000;
+const OWS_DELTA_BUNDLE_TTL_MS = 30 * 60 * 1000;
+const OWS_DELTA_CACHE_DIR = path.join(
+  String(process.env.OWS_DELTA_CACHE_DIR || '').trim()
+    || path.join(process.env.TEMP || process.env.TMPDIR || '/tmp', 'ows-delta-cache')
+);
+const owsDeltaSourceCache = new Map();
+const owsDeltaBundles = new Map();
+const owsDeltaBundleLocks = new Map();
+const owsDeltaArchiveLocks = new Map();
+
+function owsDeltaError(statusCode, message, code) {
+  const err = new Error(message);
+  err.owsDelta = true;
+  err.statusCode = statusCode;
+  err.code = code || 'delta_unavailable';
+  return err;
+}
+
+function runOwsKeyedLock(map, key, fn) {
+  const prev = map.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  map.set(key, next);
+  next.finally(() => { if (map.get(key) === next) map.delete(key); }).catch(() => {});
+  return next;
+}
+
+function owsZipSafePath(raw) {
+  let p = String(raw == null ? '' : raw).replace(/\\/g, '/').replace(/^\.\/+/, '').trim();
+  if (!p || p.endsWith('/')) return '';
+  if (p.startsWith('/') || /^[A-Za-z]:/.test(p)) return '';
+  const segs = [];
+  for (const seg of p.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') return '';
+    segs.push(seg);
+  }
+  return segs.length ? segs.join('/') : '';
+}
+
+function owsDeltaFilenameFromUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    const seg = decodeURIComponent((u.pathname || '').split('/').pop() || '');
+    return seg || 'archive.zip';
+  } catch (_) { return 'archive.zip'; }
+}
+
+// Fetch con redirecciones manuales: la Authorization solo viaja al mismo
+// origen (itch.io redirige a su CDN firmado y ahí no debe ir la API key).
+async function fetchOwsArchiveResponse(source, opts = {}) {
+  const timeoutMs = Number(opts.timeoutMs || 0);
+  const ctrl = new AbortController();
+  let timer = timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  const clearTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  try {
+    let url = source.url;
+    let authHeaders = { ...(source.headers || {}) };
+    for (let hop = 0; hop < 6; hop += 1) {
+      const headers = { ...(opts.headers || {}), ...authHeaders };
+      const res = await fetch(url, {
+        method: opts.method || 'GET',
+        headers,
+        redirect: 'manual',
+        signal: ctrl.signal
+      });
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        const loc = res.headers.get('location');
+        try { await res.body?.cancel(); } catch (_) {}
+        if (!loc) throw new Error('redirección sin destino');
+        const nextUrl = new URL(loc, url).toString();
+        try {
+          if (new URL(nextUrl).origin !== new URL(url).origin) authHeaders = {};
+        } catch (_) { authHeaders = {}; }
+        url = nextUrl;
+        continue;
+      }
+      clearTimer();
+      res.__owsAbort = () => { try { ctrl.abort(); } catch (_) {} };
+      return res;
+    }
+    throw new Error('demasiadas redirecciones');
+  } catch (err) {
+    clearTimer();
+    throw err;
+  }
+}
+
+function makeOwsRemoteReader(source, totalSize) {
+  return {
+    kind: 'remote',
+    totalSize,
+    async read(start, end) {
+      if (!(start >= 0 && end >= start && end < totalSize)) throw new Error('rango ZIP inválido');
+      const res = await fetchOwsArchiveResponse(source, {
+        headers: { Range: 'bytes=' + start + '-' + end },
+        timeoutMs: 90000
+      });
+      if (res.status !== 206) {
+        const status = res.status;
+        try { await res.body?.cancel(); } catch (_) {}
+        throw new Error('Range HTTP ' + status);
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length !== end - start + 1) throw new Error('respuesta Range incompleta');
+      return buf;
+    },
+    async stream(start, end) {
+      if (end < start) return { stream: Readable.from([]), abort: () => {} };
+      const res = await fetchOwsArchiveResponse(source, {
+        headers: { Range: 'bytes=' + start + '-' + end },
+        timeoutMs: 90000
+      });
+      if (res.status !== 206 || !res.body) {
+        const status = res.status;
+        try { await res.body?.cancel(); } catch (_) {}
+        throw new Error('Range HTTP ' + status);
+      }
+      return {
+        stream: Readable.fromWeb(res.body),
+        abort: () => { try { res.__owsAbort && res.__owsAbort(); } catch (_) {} }
+      };
+    }
+  };
+}
+
+function makeOwsLocalReader(filePath, totalSize) {
+  return {
+    kind: 'local',
+    filePath,
+    totalSize,
+    async read(start, end) {
+      const len = end - start + 1;
+      if (!(len > 0)) throw new Error('rango ZIP inválido');
+      const fh = await fs.promises.open(filePath, 'r');
+      try {
+        const buf = Buffer.alloc(len);
+        const { bytesRead } = await fh.read(buf, 0, len, start);
+        if (bytesRead !== len) throw new Error('lectura ZIP incompleta');
+        return buf;
+      } finally {
+        await fh.close();
+      }
+    },
+    async stream(start, end) {
+      if (end < start) return { stream: Readable.from([]), abort: () => {} };
+      return {
+        stream: fs.createReadStream(filePath, { start, end }),
+        abort: () => {}
+      };
+    }
+  };
+}
+
+async function owsDeltaPruneCache(keepDir) {
+  try {
+    const entries = await fs.promises.readdir(OWS_DELTA_CACHE_DIR, { withFileTypes: true });
+    const dirs = [];
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const full = path.join(OWS_DELTA_CACHE_DIR, ent.name);
+      if (full === keepDir) continue;
+      const st = await fs.promises.stat(full).catch(() => null);
+      if (st) dirs.push({ full, mtime: st.mtimeMs });
+    }
+    dirs.sort((a, b) => b.mtime - a.mtime);
+    for (const d of dirs.slice(2)) {
+      fs.promises.rm(d.full, { recursive: true, force: true }).catch(() => {});
+    }
+  } catch (_) {}
+}
+
+async function downloadOwsDeltaArchiveToCache(source) {
+  const dir = path.join(OWS_DELTA_CACHE_DIR, source.cacheKey.slice(0, 20));
+  await fs.promises.mkdir(dir, { recursive: true });
+  const archivePath = path.join(dir, 'archive.zip');
+  let st = await fs.promises.stat(archivePath).catch(() => null);
+  if (!st || !st.isFile() || st.size <= 0) {
+    const tmp = archivePath + '.' + process.pid + '.' + Date.now() + '.part';
+    let res = null;
+    try {
+      res = await fetchOwsArchiveResponse(source, { timeoutMs: 120000 });
+      if (!res.ok || !res.body) {
+        const status = res.status;
+        try { await res.body?.cancel(); } catch (_) {}
+        throw owsDeltaError(502, 'El archivo publicado respondió HTTP ' + status, 'archive_unreachable');
+      }
+      await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmp));
+      try { await fs.promises.unlink(archivePath); } catch (_) {}
+      await fs.promises.rename(tmp, archivePath);
+    } catch (err) {
+      try { await fs.promises.unlink(tmp); } catch (_) {}
+      if (err && err.owsDelta) throw err;
+      throw owsDeltaError(502, 'No se pudo descargar el ZIP publicado', 'archive_unreachable');
+    }
+  }
+  st = await fs.promises.stat(archivePath);
+  owsDeltaPruneCache(dir);
+  return makeOwsLocalReader(archivePath, st.size);
+}
+
+async function createOwsDeltaReader(source) {
+  let probe = null;
+  try {
+    probe = await fetchOwsArchiveResponse(source, {
+      headers: { Range: 'bytes=0-0' },
+      timeoutMs: 90000
+    });
+    if (probe.status === 206) {
+      const cr = String(probe.headers.get('content-range') || '');
+      const m = cr.match(/bytes\s+0-0\/(\d+)/i);
+      try { await probe.body?.cancel(); } catch (_) {}
+      if (!m) throw new Error('Content-Range inválido');
+      const total = Number(m[1]);
+      if (!Number.isFinite(total) || total < 22) throw new Error('tamaño inválido');
+      return makeOwsRemoteReader(source, total);
+    }
+    if (probe.status === 200) {
+      try { await probe.body?.cancel(); } catch (_) {}
+      return await runOwsKeyedLock(owsDeltaArchiveLocks, source.cacheKey, () => downloadOwsDeltaArchiveToCache(source));
+    }
+    const status = probe.status;
+    try { await probe.body?.cancel(); } catch (_) {}
+    throw owsDeltaError(502, 'El origen del ZIP respondió HTTP ' + status, 'archive_unreachable');
+  } catch (err) {
+    if (err && err.owsDelta) throw err;
+    throw owsDeltaError(502, 'No se pudo acceder al ZIP publicado', 'archive_unreachable');
+  }
+}
+
+// Parser ZIP (directorio central + ZIP64). No descomprime nada acá: cada
+// entrada se descomprime al vuelo sólo cuando se sirve o verifica.
+async function parseOwsZipDirectory(reader) {
+  const total = reader.totalSize;
+  if (!(total >= 22)) throw new Error('ZIP inválido');
+  const tailLen = Math.min(total, 65557 + 20);
+  const tailStart = total - tailLen;
+  const tail = await reader.read(tailStart, total - 1);
+  let eocdPos = -1;
+  for (let i = tail.length - 22; i >= 0; i -= 1) {
+    if (tail.readUInt32LE(i) === 0x06054b50) {
+      const commentLen = tail.readUInt16LE(i + 20);
+      if (i + 22 + commentLen <= tail.length) { eocdPos = i; break; }
+    }
+  }
+  if (eocdPos < 0) throw new Error('ZIP sin EOCD');
+  let entryCount = tail.readUInt16LE(eocdPos + 10);
+  let cdSize = tail.readUInt32LE(eocdPos + 12);
+  let cdOffset = tail.readUInt32LE(eocdPos + 16);
+  if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    const locPos = eocdPos - 20;
+    if (locPos >= 0 && tail.readUInt32LE(locPos) === 0x07064b50) {
+      const z64Off = Number(tail.readBigUInt64LE(locPos + 8));
+      if (Number.isFinite(z64Off) && z64Off >= 0 && z64Off + 56 <= total) {
+        const z64 = await reader.read(z64Off, z64Off + 55);
+        if (z64.readUInt32LE(0) !== 0x06064b50) throw new Error('ZIP64 inválido');
+        entryCount = Number(z64.readBigUInt64LE(32));
+        cdSize = Number(z64.readBigUInt64LE(40));
+        cdOffset = Number(z64.readBigUInt64LE(48));
+      }
+    }
+  }
+  if (!Number.isFinite(entryCount) || entryCount < 0 || !Number.isFinite(cdOffset) || !Number.isFinite(cdSize)) {
+    throw new Error('directorio ZIP inválido');
+  }
+  if (cdSize < 0 || cdOffset < 0 || cdOffset + cdSize > total) throw new Error('directorio ZIP fuera de rango');
+  const cd = cdSize > 0 ? await reader.read(cdOffset, cdOffset + cdSize - 1) : Buffer.alloc(0);
+  const entries = new Map();
+  let pos = 0;
+  for (let i = 0; i < entryCount && pos + 46 <= cd.length; i += 1) {
+    if (cd.readUInt32LE(pos) !== 0x02014b50) break;
+    const flags = cd.readUInt16LE(pos + 8);
+    const method = cd.readUInt16LE(pos + 10);
+    const crc32 = cd.readUInt32LE(pos + 16);
+    let compSize = cd.readUInt32LE(pos + 20);
+    let uncompSize = cd.readUInt32LE(pos + 24);
+    const nameLen = cd.readUInt16LE(pos + 28);
+    const extraLen = cd.readUInt16LE(pos + 30);
+    const commentLen = cd.readUInt16LE(pos + 32);
+    let localOffset = cd.readUInt32LE(pos + 42);
+    const nameStart = pos + 46;
+    const rawName = cd.toString('utf8', nameStart, nameStart + nameLen);
+    const extraStart = nameStart + nameLen;
+    const extraEnd = extraStart + extraLen;
+    let exPos = extraStart;
+    while (exPos + 4 <= extraEnd && exPos + 4 <= cd.length) {
+      const id = cd.readUInt16LE(exPos);
+      const sz = cd.readUInt16LE(exPos + 2);
+      if (id === 0x0001) {
+        let p = exPos + 4;
+        const lim = Math.min(exPos + 4 + sz, cd.length);
+        if (uncompSize === 0xffffffff && p + 8 <= lim) { uncompSize = Number(cd.readBigUInt64LE(p)); p += 8; }
+        if (compSize === 0xffffffff && p + 8 <= lim) { compSize = Number(cd.readBigUInt64LE(p)); p += 8; }
+        if (localOffset === 0xffffffff && p + 8 <= lim) { localOffset = Number(cd.readBigUInt64LE(p)); p += 8; }
+      }
+      exPos += 4 + sz;
+    }
+    pos = extraEnd + commentLen;
+    if (flags & 0x1) throw new Error('ZIP cifrado no soportado');
+    if (method !== 0 && method !== 8) continue;
+    const pathName = owsZipSafePath(rawName);
+    if (!pathName) continue;
+    if (/(^|\/)(__MACOSX|\.DS_Store)(\/|$)/i.test(pathName) || /(^|\/)Thumbs\.db$/i.test(pathName)) continue;
+    if (entries.has(pathName)) continue;
+    if (!Number.isFinite(compSize) || !Number.isFinite(uncompSize) || !Number.isFinite(localOffset)) continue;
+    entries.set(pathName, {
+      path: pathName,
+      method,
+      crc32: crc32 >>> 0,
+      compSize,
+      uncompSize,
+      localOffset
+    });
+  }
+  return { entries };
+}
+
+async function owsZipEntryDataRange(reader, entry) {
+  const lh = await reader.read(entry.localOffset, entry.localOffset + 29);
+  if (lh.readUInt32LE(0) !== 0x04034b50) throw new Error('cabecera local ZIP inválida');
+  const nameLen = lh.readUInt16LE(26);
+  const extraLen = lh.readUInt16LE(28);
+  const start = entry.localOffset + 30 + nameLen + extraLen;
+  const end = start + entry.compSize - 1;
+  if (entry.compSize > 0 && end >= reader.totalSize) throw new Error('datos ZIP fuera de rango');
+  return { start, end };
+}
+
+async function resolveOwsDeltaSource(slug, requestedVersion) {
+  const sourceKey = slug + '|' + normalizeVersionTag(requestedVersion || '');
+  const cached = owsDeltaSourceCache.get(sourceKey);
+  if (cached && (Date.now() - cached.at) < OWS_DELTA_SOURCE_TTL_MS) return cached.value;
+  await ensureOwsLaunchProjectsTable();
+  const { rows } = await pool.query(
+    `SELECT id, slug, name, link_url, metadata FROM ows_launch_projects
+      WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE LIMIT 1`,
+    [slug]
+  );
+  if (!rows.length) throw owsDeltaError(404, 'Proyecto no encontrado', 'not_found');
+  const mapped = mapOwsLaunchProjectRow(rows[0]);
+  let rel = null;
+  try { rel = await getLatestReleaseBySlug(slug, 'windows'); } catch (_) { rel = null; }
+  let upcoming = null;
+  try { upcoming = await getUpcomingReleaseBySlug(slug, 'windows'); } catch (_) { upcoming = null; }
+  if (!rel && upcoming && upcoming.id) {
+    throw owsDeltaError(409, 'La build todavía no está disponible', 'scheduled');
+  }
+  const officialVersion = String((rel && rel.version) || '').trim();
+  const version = officialVersion || String(mapped.itch_version || '').trim() || String(requestedVersion || '').trim();
+  let source = null;
+  const installerUrl = String((rel && rel.installer_url) || mapped.installer_url || '').trim();
+  if (installerUrl && /^https?:\/\//i.test(installerUrl)) {
+    source = {
+      url: installerUrl,
+      headers: {},
+      filename: String((rel && rel.file_label) || '').trim() || owsDeltaFilenameFromUrl(installerUrl),
+      kind: 'release-installer',
+      version
+    };
+  }
+  if (!source && mapped.itch_url) {
+    const apiKey = String(process.env.ITCH_API_KEY || process.env.ITCHIO_API_KEY || '').trim();
+    if (apiKey) {
+      try {
+        const viaApi = await fetchItchApiInfo({ apiKey, matchUrl: mapped.itch_url, matchSlug: slug });
+        if (viaApi && viaApi.raw_id) {
+          const dl = await resolveItchUploadDownload({
+            gameId: viaApi.raw_id,
+            fileName: mapped.itch_file,
+            apiKey,
+            preferVersion: version,
+            platform: 'windows',
+            pinned: itchPinnedUpload(slug, 'windows', version)
+          });
+          if (dl && dl.uploadId) {
+            const fname = String(dl.filename || '');
+            if (!/\.zip$/i.test(fname)) {
+              throw owsDeltaError(422, 'El artefacto publicado no es un ZIP', 'not_zip');
+            }
+            source = {
+              url: 'https://api.itch.io/uploads/' + encodeURIComponent(dl.uploadId) + '/download',
+              headers: { Authorization: 'Bearer ' + apiKey },
+              filename: fname,
+              kind: 'itch-api',
+              version
+            };
+          }
+        }
+      } catch (err) {
+        if (err && err.owsDelta) throw err;
+      }
+    }
+  }
+  if (!source) throw owsDeltaError(404, 'Manifiesto incremental no disponible', 'manifest_unavailable');
+  const cacheKey = crypto.createHash('sha1').update(JSON.stringify({
+    url: source.url,
+    headers: source.headers,
+    filename: source.filename,
+    version
+  })).digest('hex');
+  const value = { ...source, slug, cacheKey };
+  owsDeltaSourceCache.set(sourceKey, { at: Date.now(), value });
+  return value;
+}
+
+async function getOwsDeltaBundle(source) {
+  const hit = owsDeltaBundles.get(source.cacheKey);
+  if (hit && (Date.now() - hit.at) < OWS_DELTA_BUNDLE_TTL_MS) return hit.bundle;
+  return runOwsKeyedLock(owsDeltaBundleLocks, source.cacheKey, async () => {
+    const again = owsDeltaBundles.get(source.cacheKey);
+    if (again && (Date.now() - again.at) < OWS_DELTA_BUNDLE_TTL_MS) return again.bundle;
+    let reader;
+    try {
+      reader = await createOwsDeltaReader(source);
+    } catch (err) {
+      if (err && err.owsDelta) throw err;
+      throw owsDeltaError(502, 'No se pudo acceder al ZIP publicado', 'archive_unreachable');
+    }
+    let parsed;
+    try {
+      parsed = await parseOwsZipDirectory(reader);
+    } catch (err) {
+      if (reader.kind === 'local') {
+        try { await fs.promises.unlink(reader.filePath); } catch (_) {}
+      }
+      throw owsDeltaError(422, 'El archivo publicado no es un ZIP válido', 'invalid_zip');
+    }
+    if (!parsed.entries.size) throw owsDeltaError(422, 'El ZIP publicado no contiene archivos', 'empty_zip');
+    const files = [];
+    let totalSize = 0;
+    for (const entry of parsed.entries.values()) {
+      files.push({ path: entry.path, size: entry.uncompSize, crc32: entry.crc32 });
+      totalSize += entry.uncompSize;
+    }
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    const manifest = {
+      success: true,
+      slug: source.slug,
+      version: source.version || '',
+      platform: 'windows',
+      archive: {
+        file: source.filename || '',
+        size: reader.totalSize,
+        source: source.kind || 'remote'
+      },
+      file_count: files.length,
+      total_size: totalSize,
+      generated_at: new Date().toISOString(),
+      files
+    };
+    const bundle = { manifest, entries: parsed.entries, reader };
+    owsDeltaBundles.set(source.cacheKey, { at: Date.now(), bundle });
+    return bundle;
+  });
+}
+
+// GET /ows-updates/projects/:slug/manifest
+app.get('/ows-updates/projects/:slug/manifest', async (req, res) => {
+  const slug = normalizeProjectSlug(req.params.slug);
+  if (!slug) return res.status(400).json({ error: 'slug inválido' });
+  try {
+    const source = await resolveOwsDeltaSource(slug, req.query.version);
+    const bundle = await getOwsDeltaBundle(source);
+    res.set('Cache-Control', 'no-store');
+    return res.json(bundle.manifest);
+  } catch (err) {
+    const status = Number(err && err.statusCode) || 502;
+    const code = (err && err.code) || 'manifest_unavailable';
+    if (status >= 500) console.warn('[delta] manifiesto no disponible para ' + slug + ':', err && err.message || err);
+    return res.status(status).json({
+      error: (err && err.message) || 'Manifiesto incremental no disponible',
+      code
+    });
+  }
+});
+
+// GET /ows-updates/projects/:slug/file?path=...
+app.get('/ows-updates/projects/:slug/file', async (req, res) => {
+  const slug = normalizeProjectSlug(req.params.slug);
+  if (!slug) return res.status(400).json({ error: 'slug inválido' });
+  const wanted = owsZipSafePath(req.query.path);
+  if (!wanted) return res.status(400).json({ error: 'path inválido' });
+  let entryStream = null;
+  try {
+    const source = await resolveOwsDeltaSource(slug, req.query.version);
+    const bundle = await getOwsDeltaBundle(source);
+    const entry = bundle.entries.get(wanted);
+    if (!entry) return res.status(404).json({ error: 'archivo no encontrado en el manifiesto' });
+    if (entry.uncompSize === 0) {
+      res.status(200);
+      res.set({
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': '0',
+        'Cache-Control': 'private, no-transform'
+      });
+      return res.end();
+    }
+    const range = await owsZipEntryDataRange(bundle.reader, entry);
+    const got = await bundle.reader.stream(range.start, range.end);
+    entryStream = got;
+    const sourceStream = got.stream;
+    const outStream = entry.method === 0 ? sourceStream : sourceStream.pipe(zlib.createInflateRaw());
+    res.status(200);
+    res.set({
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(entry.uncompSize),
+      'Cache-Control': 'private, no-transform',
+      'X-OWS-File-Path': encodeURIComponent(wanted)
+    });
+    let finished = false;
+    res.on('close', () => {
+      if (!finished) {
+        try { sourceStream.destroy(); } catch (_) {}
+        try { got.abort(); } catch (_) {}
+      }
+    });
+    pipeline(outStream, res, (err) => {
+      finished = true;
+      if (err && !res.writableEnded) {
+        try { res.destroy(); } catch (_) {}
+      }
+    });
+  } catch (err) {
+    try { if (entryStream) entryStream.abort(); } catch (_) {}
+    if (res.headersSent) {
+      try { res.destroy(); } catch (_) {}
+      return;
+    }
+    const status = Number(err && err.statusCode) || 502;
+    return res.status(status).json({
+      error: (err && err.message) || 'No se pudo servir el archivo',
+      code: (err && err.code) || 'file_unavailable'
+    });
   }
 });
 

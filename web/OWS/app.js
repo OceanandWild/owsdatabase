@@ -73,10 +73,23 @@ function formatBytes(bytes) {
 
 function formatDate(value) {
   if (!value) return '';
-  const d = new Date(value);
+  let dateOnly = null;
+  if (typeof value === 'string') {
+    const s = value.trim();
+    // Las fechas sin hora (DATE de Postgres) llegan como medianoche UTC; se
+    // formatean como fecha calendario para que no retrocedan un día en UTC-3.
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ]00:00:00(?:\.0+)?(?:Z|[+-]00:?00)?)?$/);
+    if (m) dateOnly = { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
+  }
+  const d = dateOnly
+    ? new Date(Date.UTC(dateOnly.y, dateOnly.m - 1, dateOnly.d))
+    : new Date(value);
   if (!d || isNaN(d.getTime())) return '';
   try {
-    return new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: 'short', year: 'numeric' }).format(d);
+    return new Intl.DateTimeFormat('es-AR', Object.assign(
+      { day: '2-digit', month: 'short', year: 'numeric' },
+      dateOnly ? { timeZone: 'UTC' } : null
+    )).format(d);
   } catch (_) {
     return d.toLocaleDateString();
   }

@@ -323,7 +323,11 @@
           openExternal(p.url);
         }
       } catch (err) {
-        if (typeof showToast === "function") showToast("No se pudo iniciar la instalación del APK");
+        if (typeof showToast === "function") {
+          showToast(err && err.fallbackOpened
+            ? "No se pudo instalar " + app.name + " desde la app. Se abrió la descarga en el navegador."
+            : "No se pudo iniciar la instalación del APK");
+        }
       } finally {
         setBusy(btn, false);
       }

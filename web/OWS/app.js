@@ -225,13 +225,22 @@ function hasTauriBridge() {
   return !!(tauriCore() || tauriInternalsInvoke());
 }
 
+let owsAndroidPlatformHint = false;
+try {
+  const cap0 = window.Capacitor;
+  owsAndroidPlatformHint = !!(cap0 && typeof cap0.getPlatform === 'function' && cap0.getPlatform() === 'android');
+} catch (_) {}
+
 function isAndroidApp() {
   try {
     const cap = window.Capacitor;
-    return !!(cap && typeof cap.getPlatform === 'function' && cap.getPlatform() === 'android');
-  } catch (_) {
-    return false;
-  }
+    if (cap && typeof cap.getPlatform === 'function') {
+      const platform = cap.getPlatform();
+      if (platform === 'android') { owsAndroidPlatformHint = true; return true; }
+      if (platform === 'ios') return false;
+    }
+  } catch (_) {}
+  return owsAndroidPlatformHint;
 }
 
 function isDesktopApp() {
@@ -273,10 +282,50 @@ function openExternal(url) {
   try { window.open(u, '_blank', 'noopener'); } catch (_) {}
 }
 
+// ── Android (Capacitor): bundle nativo y canal de APKs ──────────────────────
+const OWS_NATIVE_BUNDLE_URL = './vendor/cap-native.js';
+const OWS_ANDROID_CHANNEL = 'owshub';
+const OWS_ANDROID_INSTALLED_KEY = 'ows_android_installed_v1';
+let owsNativePromise = null;
+const androidReleaseCache = {};
+
+function loadOwsNative() {
+  if (window.OWSNative) return Promise.resolve(window.OWSNative);
+  if (owsNativePromise) return owsNativePromise;
+  owsNativePromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = OWS_NATIVE_BUNDLE_URL;
+    s.async = true;
+    s.onload = () => resolve(window.OWSNative || null);
+    s.onerror = () => { owsNativePromise = null; reject(new Error('Módulo nativo no disponible')); };
+    document.head.appendChild(s);
+  });
+  return owsNativePromise;
+}
+
+function isUsableOwsNative(native) {
+  if (!native || native.isNative === false) return false;
+  if (native.platform && native.platform !== 'android') return false;
+  return !!(native.FileTransfer && native.Filesystem && native.FileOpener && native.Directory);
+}
+
+function bootAndroidNative() {
+  loadOwsNative().then((native) => {
+    if (!isUsableOwsNative(native)) return;
+    try {
+      if (native.StatusBar) {
+        native.StatusBar.setBackgroundColor({ color: '#050a12' });
+        native.StatusBar.setStyle({ style: 'LIGHT' });
+      }
+    } catch (_) {}
+    try { if (native.SplashScreen) native.SplashScreen.hide(); } catch (_) {}
+  }).catch(() => {});
+}
+
 // ── Compatibilidad Android para hub-apps.js ─────────────────────────────────
 function getAndroidInstalledMap() {
   try {
-    const raw = localStorage.getItem('ows_android_installed_v1');
+    const raw = localStorage.getItem(OWS_ANDROID_INSTALLED_KEY);
     const obj = raw ? JSON.parse(raw) : {};
     if (obj && typeof obj === 'object') {
       const out = {};
@@ -290,11 +339,208 @@ function getAndroidInstalledMap() {
   return {};
 }
 
-async function startAndroidApkInstall(slug, name, rel) {
-  const url = rel && rel.apk_url ? String(rel.apk_url) : '';
-  if (!url) throw new Error('Sin APK disponible');
-  openExternal(url);
-  showToast('Descargando el APK de ' + (name || slug) + '…');
+function saveAndroidInstalled(slug, version) {
+  const s = String(slug || '').trim();
+  const v = String(version || '').trim();
+  if (!s || !v || s === OWS_ANDROID_CHANNEL) return;
+  try {
+    const map = getAndroidInstalledMap();
+    map[s] = v;
+    localStorage.setItem(OWS_ANDROID_INSTALLED_KEY, JSON.stringify(map));
+  } catch (_) {}
+}
+
+async function fetchAndroidApkRelease(slug) {
+  const s = String(slug || '').trim();
+  if (!s) throw new Error('Sin APK disponible');
+  if (androidReleaseCache[s]) return androidReleaseCache[s];
+  const fo = window.OWS_API_FAILOVER;
+  const pref = (u) => ((fo && typeof fo.preferredUrl === 'function') ? fo.preferredUrl(u) : u);
+  const url = pref(API_BASE + '/ows-store/android/releases/' + encodeURIComponent(s) + '/latest');
+  const data = await fetchJsonWithRetry(url, { timeoutMs: 20000, attempts: 2 });
+  const rel = (data && data.release) || (data && data.id ? data : null);
+  if (!rel || !isSafeHttpUrl(rel.apk_url)) throw new Error('Sin APK disponible');
+  androidReleaseCache[s] = rel;
+  return rel;
+}
+
+function nativeFilePath(uri) {
+  let p = String(uri || '').replace(/^file:\/\//, '');
+  try { p = decodeURIComponent(p); } catch (_) {}
+  return p;
+}
+
+function describeNativeError(err) {
+  if (err == null) return 'error desconocido';
+  if (typeof err === 'string') return err;
+  const parts = [];
+  const msg = err.message || err.errorMessage || err.error;
+  if (msg) parts.push(String(msg));
+  if (err.code) parts.push('código ' + err.code);
+  const d = err.data && typeof err.data === 'object' ? err.data : {};
+  if (d.httpStatus) parts.push('HTTP ' + d.httpStatus);
+  if (!parts.length) {
+    try { parts.push(JSON.stringify(err)); } catch (_) { parts.push(String(err)); }
+  }
+  return parts.join(' · ');
+}
+
+async function startAndroidApkInstall(slug, name, rel, opts) {
+  const s = String(slug || '').trim();
+  const displayName = name || prettySlug(s);
+  const cached = androidReleaseCache[s];
+  const release = rel && isSafeHttpUrl(rel.apk_url)
+    ? rel
+    : (cached && isSafeHttpUrl(cached.apk_url) ? cached : await fetchAndroidApkRelease(s));
+  const url = String(release.apk_url || '').trim();
+  if (!isSafeHttpUrl(url)) throw new Error('Sin APK disponible');
+  androidReleaseCache[s] = release;
+
+  const native = await loadOwsNative().catch(() => null);
+  if (!isUsableOwsNative(native)) {
+    openExternal(url);
+    showToast('Descargando el APK de ' + displayName + '…');
+    return release;
+  }
+
+  const taskId = (opts && opts.taskId) || ('op:' + s);
+  if (activeTasks.get(taskId)) return release;
+  const kind = (opts && opts.kind) || 'install';
+  const task = makeTask(taskId, {
+    kind: kind,
+    slug: s,
+    name: displayName,
+    statusText: 'Preparando descarga del APK…',
+    indeterminate: true,
+    cancellable: false,
+  });
+  addTask(task);
+
+  let handle = null;
+  try {
+    task.statusText = 'Descargando APK…';
+    scheduleTaskRender();
+    handle = await native.FileTransfer.addListener('progress', (p) => {
+      if (!p || p.type !== 'download') return;
+      const bytes = Number(p.bytes || 0);
+      const expected = Number(release.size_bytes || release.sizeBytes || 0) || 0;
+      const total = Number(p.contentLength || expected || 0);
+      task.indeterminate = !(total > 0);
+      task.pct = total > 0 ? Math.min(100, (bytes / total) * 100) : 0;
+      task.statusText = total > 0
+        ? ('Descargando APK · ' + formatBytes(bytes) + ' / ' + formatBytes(total))
+        : ('Descargando APK · ' + formatBytes(bytes));
+      scheduleTaskRender();
+    });
+
+    const fname = 'ows-' + s + '-' + String(release.version_name || release.version || 'latest').replace(/[^\w.-]+/g, '_') + '.apk';
+    const roots = [['Cache', native.Directory.Cache], ['Data', native.Directory.Data]];
+    const diag = [];
+    let savedPath = '';
+    for (let r = 0; r < roots.length && !savedPath; r += 1) {
+      const rootName = roots[r][0];
+      const rootDir = roots[r][1];
+      let fileUri = '';
+      try {
+        try { await native.Filesystem.mkdir({ path: 'owshub-apk', directory: rootDir, recursive: true }); } catch (_) {}
+        const uriRes = await native.Filesystem.getUri({ directory: rootDir, path: 'owshub-apk/' + fname });
+        fileUri = String((uriRes && uriRes.uri) || '');
+        if (!fileUri) throw new Error('no se pudo resolver la ruta de descarga');
+      } catch (pathErr) {
+        diag.push('[' + rootName + '] ruta: ' + describeNativeError(pathErr));
+        continue;
+      }
+      const plain = nativeFilePath(fileUri);
+      const forms = [fileUri, plain].filter((v, i, a) => v && a.indexOf(v) === i);
+      for (let f = 0; f < forms.length && !savedPath; f += 1) {
+        try {
+          await native.Filesystem.deleteFile({ path: 'owshub-apk/' + fname, directory: rootDir }).catch(() => {});
+          task.indeterminate = true;
+          task.pct = 0;
+          task.statusText = 'Descargando APK…';
+          scheduleTaskRender();
+          await native.FileTransfer.downloadFile({
+            url: url,
+            path: forms[f],
+            progress: true,
+            connectTimeout: 30000,
+            readTimeout: 60000,
+          });
+          const expected = Number(release.size_bytes || release.sizeBytes || 0) || 0;
+          if (expected > 0) {
+            let actual = -1;
+            try {
+              const st = await native.Filesystem.stat({ path: 'owshub-apk/' + fname, directory: rootDir });
+              actual = Number(st && st.size);
+            } catch (_) { actual = -1; }
+            if (Number.isFinite(actual) && actual >= 0 && actual !== expected) {
+              try { await native.Filesystem.deleteFile({ path: 'owshub-apk/' + fname, directory: rootDir }); } catch (_) {}
+              throw new Error('descarga incompleta (' + formatBytes(actual) + ' de ' + formatBytes(expected) + '): reintentá con WiFi estable');
+            }
+          }
+          savedPath = plain;
+        } catch (dlErr) {
+          diag.push('[' + rootName + ' ' + (forms[f] === fileUri ? 'uri' : 'ruta') + '] descarga: ' + describeNativeError(dlErr));
+        }
+      }
+    }
+    if (!savedPath) {
+      const detail = diag.join('\n');
+      throw new Error(detail || 'no se pudo guardar el APK');
+    }
+
+    task.indeterminate = false;
+    task.pct = 100;
+    task.statusText = 'APK listo · abriendo instalador…';
+    scheduleTaskRender();
+
+    let opened = false;
+    const openDiag = [];
+    const openForms = [savedPath, 'file://' + savedPath];
+    for (let o = 0; o < openForms.length && !opened; o += 1) {
+      try {
+        await native.FileOpener.open({
+          filePath: openForms[o],
+          contentType: 'application/vnd.android.package-archive',
+          openWithDefault: true,
+        });
+        opened = true;
+      } catch (openErr) {
+        openDiag.push('abrir: ' + describeNativeError(openErr));
+      }
+    }
+    if (!opened) throw new Error(openDiag.join('\n') || 'Android no permitió abrir el instalador');
+
+    saveAndroidInstalled(s, release.version_name || release.version || '');
+    removeTask(task.id);
+    showToast('APK de ' + displayName + ' listo · confirmá la instalación 📲', 'success');
+    if (s !== OWS_ANDROID_CHANNEL) {
+      try {
+        renderInstalled();
+        renderHighlights();
+        renderReleases();
+        updateHomeSummary();
+        loadUpdates({ background: true, force: true });
+      } catch (_) {}
+    }
+    return release;
+  } catch (err) {
+    const detail = describeNativeError(err);
+    task.error = detail;
+    task.indeterminate = false;
+    task.pct = 0;
+    renderTasks();
+    let fallbackOpened = false;
+    if (opts && opts.openFallbackOnError !== false) {
+      try { openExternal(url); fallbackOpened = true; } catch (_) {}
+    }
+    const wrapped = new Error(detail || 'No se pudo instalar el APK');
+    wrapped.androidDetail = detail;
+    wrapped.fallbackOpened = fallbackOpened;
+    throw wrapped;
+  } finally {
+    try { if (handle && typeof handle.remove === 'function') await handle.remove(); } catch (_) {}
+  }
 }
 
 // ── Ajustes / setup ──────────────────────────────────────────────────────────
@@ -384,6 +630,14 @@ function resolveHubVersion() {
     if (isDesktopApp()) {
       try {
         v = String(await tauriInvoke('plugin:app|version', {}, 4000) || '').trim().replace(/^[vV]/, '');
+      } catch (_) { v = ''; }
+    } else if (isAndroidApp()) {
+      try {
+        const native = await loadOwsNative();
+        if (native && native.App && typeof native.App.getInfo === 'function' && isUsableOwsNative(native)) {
+          const info = await native.App.getInfo();
+          v = String((info && info.version) || '').trim().replace(/^[vV]/, '');
+        }
       } catch (_) { v = ''; }
     }
     if (!/^\d+(\.\d+)*$/.test(v)) {
@@ -729,6 +983,15 @@ function switchView(view) {
   document.querySelectorAll('.view[data-view-panel]').forEach((panel) => {
     panel.classList.toggle('hidden', panel.getAttribute('data-view-panel') !== next);
   });
+  try {
+    const activeNav = document.querySelector('.nav-item.is-active');
+    const nav = activeNav && activeNav.closest('.nav');
+    if (activeNav && nav && nav.scrollWidth > nav.clientWidth + 4) {
+      const delta = activeNav.getBoundingClientRect().left - nav.getBoundingClientRect().left;
+      const left = Math.max(0, nav.scrollLeft + delta - (nav.clientWidth - activeNav.offsetWidth) / 2);
+      nav.scrollTo({ left: left, behavior: 'smooth' });
+    }
+  } catch (_) {}
   if (next === 'inicio') {
     renderInstalled();
     renderHighlights();
@@ -766,12 +1029,23 @@ function updateHomeSummary() {
 
 // ── Biblioteca local (Instalados / Disponibles) ─────────────────────────────
 function getInstalledList() {
+  let list = [];
   try {
     if (window.OWSHubLibrary && typeof window.OWSHubLibrary.installedList === 'function') {
-      return (window.OWSHubLibrary.installedList() || []).filter((x) => x && x.slug && (x.dir || x.exePath));
+      list = (window.OWSHubLibrary.installedList() || []).filter((x) => x && x.slug && (x.dir || x.exePath));
     }
-  } catch (_) {}
-  return [];
+  } catch (_) { list = []; }
+  if (isAndroidApp()) {
+    try {
+      const map = getAndroidInstalledMap();
+      Object.keys(map).forEach((slug) => {
+        if (!list.some((x) => String(x.slug) === slug)) {
+          list.push({ slug: slug, version: map[slug], android: true });
+        }
+      });
+    } catch (_) {}
+  }
+  return list;
 }
 
 function findReleaseProject(slug) {
@@ -824,7 +1098,7 @@ function gameIconHtml(project, name, extraCls) {
 
 function installedCardHtml(inst) {
   const slug = String(inst.slug || '');
-  const project = findReleaseProject(slug);
+  const project = platformReleaseProject(findReleaseProject(slug));
   const name = project && project.name ? String(project.name) : prettySlug(slug);
   const localVer = String(inst.version || '').trim();
   const remoteVer = remoteVersionFor(project, slug);
@@ -842,11 +1116,17 @@ function installedCardHtml(inst) {
   const subClass = 'game-sub' + (hasUpdate ? ' is-update' : '');
   const disabled = busy ? ' disabled' : '';
   const actions = [];
-  actions.push('<button class="btn ' + (hasUpdate ? 'btn-ghost' : 'btn-primary') + ' btn-sm" type="button" data-action="launch-game" data-slug="' + escapeHtml(slug) + '"' + disabled + '>Jugar</button>');
-  if (hasUpdate) {
-    actions.push('<button class="btn btn-primary btn-sm" type="button" data-action="update-game" data-slug="' + escapeHtml(slug) + '" data-version="' + escapeHtml(remoteVer) + '"' + disabled + '>Actualizar</button>');
+  if (isAndroidApp()) {
+    if (hasUpdate) {
+      actions.push('<button class="btn btn-primary btn-sm" type="button" data-action="update-game" data-slug="' + escapeHtml(slug) + '" data-version="' + escapeHtml(remoteVer) + '"' + disabled + '>Actualizar</button>');
+    }
+  } else {
+    actions.push('<button class="btn ' + (hasUpdate ? 'btn-ghost' : 'btn-primary') + ' btn-sm" type="button" data-action="launch-game" data-slug="' + escapeHtml(slug) + '"' + disabled + '>Jugar</button>');
+    if (hasUpdate) {
+      actions.push('<button class="btn btn-primary btn-sm" type="button" data-action="update-game" data-slug="' + escapeHtml(slug) + '" data-version="' + escapeHtml(remoteVer) + '"' + disabled + '>Actualizar</button>');
+    }
+    actions.push('<button class="btn btn-ghost btn-sm btn-danger" type="button" data-action="uninstall-game" data-slug="' + escapeHtml(slug) + '"' + disabled + '>Desinstalar</button>');
   }
-  actions.push('<button class="btn btn-ghost btn-sm btn-danger" type="button" data-action="uninstall-game" data-slug="' + escapeHtml(slug) + '"' + disabled + '>Desinstalar</button>');
   return '<article class="game-card" data-slug="' + escapeHtml(slug) + '">' +
     '<div class="game-top">' +
       gameIconHtml(project, name) +
@@ -918,7 +1198,7 @@ function renderHighlights() {
   const block = document.getElementById('home-highlights-block');
   if (!grid) return;
   const installed = new Set(getInstalledList().map((x) => String(x.slug)));
-  const projects = Array.isArray(releasesCache) ? releasesCache : [];
+  const projects = (Array.isArray(releasesCache) ? releasesCache : []).map(platformReleaseProject);
   const available = projects.filter((p) => p && p.slug && !installed.has(String(p.slug)) && projectHasBuild(p) && !p.admin_only && !p.adminOnly);
   const list = available.slice(0, 6);
   if (!list.length) {
@@ -1162,9 +1442,13 @@ async function cancelTask(taskId) {
 async function doLaunch(slug) {
   if (!slug) return;
   if (taskForSlug(slug)) return;
-  if (!window.OWSHubLibrary) { showToast('Biblioteca no disponible.', 'error'); return; }
   const project = findReleaseProject(slug);
   const name = project && project.name ? String(project.name) : prettySlug(slug);
+  if (isAndroidApp()) {
+    showToast('Abrí ' + name + ' desde el menú de tu teléfono.');
+    return;
+  }
+  if (!window.OWSHubLibrary) { showToast('Biblioteca no disponible.', 'error'); return; }
   try {
     await window.OWSHubLibrary.launch(slug);
     showToast('Abriendo ' + name + '…');
@@ -1183,6 +1467,17 @@ async function startGameInstall(slug, version, name) {
   const project = findReleaseProject(slug) || {};
   const displayName = name || (project.name ? String(project.name) : prettySlug(slug));
   const ver = String(version || remoteVersionFor(project, slug) || '').trim();
+  if (isAndroidApp()) {
+    try {
+      await startAndroidApkInstall(slug, displayName, null, { kind: 'install' });
+    } catch (err) {
+      const base = 'No se pudo descargar el APK de ' + displayName;
+      showToast(err && err.fallbackOpened
+        ? base + ' desde la app. Se abrió la descarga en el navegador.'
+        : base + ': ' + friendlyError(err), 'error');
+    }
+    return;
+  }
   const task = makeTask('op:' + slug, {
     kind: 'install',
     slug: slug,
@@ -1227,13 +1522,24 @@ async function startGameInstall(slug, version, name) {
 
 async function startGameUpdate(slug, version, name) {
   if (!slug) return;
-  if (!window.OWSHubLibrary) { showToast('Biblioteca no disponible.', 'error'); return; }
   if (taskForSlug(slug)) {
     showToast('Ya hay una operación en curso para ' + (name || prettySlug(slug)) + '.');
     return;
   }
   const project = findReleaseProject(slug) || {};
   const displayName = name || (project.name ? String(project.name) : prettySlug(slug));
+  if (isAndroidApp()) {
+    try {
+      await startAndroidApkInstall(slug, displayName, null, { kind: 'update' });
+    } catch (err) {
+      const base = 'No se pudo descargar el APK de ' + displayName;
+      showToast(err && err.fallbackOpened
+        ? base + ' desde la app. Se abrió la descarga en el navegador.'
+        : base + ': ' + friendlyError(err), 'error');
+    }
+    return;
+  }
+  if (!window.OWSHubLibrary) { showToast('Biblioteca no disponible.', 'error'); return; }
   const ver = String(version || remoteVersionFor(project, slug) || '').trim();
   const task = makeTask('op:' + slug, {
     kind: 'update',
@@ -1321,7 +1627,37 @@ function releaseStatusInfo(p) {
   return { label: 'Próximamente', cls: 'is-soon' };
 }
 
+function platformReleaseProject(p) {
+  if (!isAndroidApp() || !p) return p;
+  const row = (updatesState.projects || []).find((x) => x && String(x.slug) === String(p.slug));
+  if (!row) return p;
+  const latest = String(row.latest_version || '').trim();
+  if (!row.has_build || !latest) {
+    return Object.assign({}, p, { has_release: false, hasRelease: false, latest_release: null, latestRelease: null, itch_version: '', itchVersion: '' });
+  }
+  const rel = {
+    version: latest,
+    size_label: row.size_label || '',
+    sizeLabel: row.size_label || '',
+    notes: row.notes || '',
+    released_at: row.released_at || null,
+    releasedAt: row.released_at || null,
+    is_available: true,
+    isAvailable: true,
+    platform: 'android',
+  };
+  return Object.assign({}, p, {
+    has_release: true,
+    hasRelease: true,
+    latest_release: rel,
+    latestRelease: rel,
+    itch_version: '',
+    itchVersion: '',
+  });
+}
+
 function releaseCardHtml(p) {
+  p = platformReleaseProject(p);
   const slug = String(p.slug || '');
   const name = p.name ? String(p.name) : prettySlug(slug);
   const status = releaseStatusInfo(p);
@@ -1336,7 +1672,8 @@ function releaseCardHtml(p) {
   try {
     if (window.OWSHubLibrary && typeof window.OWSHubLibrary.installed === 'function') inst = window.OWSHubLibrary.installed(slug);
   } catch (_) {}
-  const installed = !!(inst && (inst.dir || inst.exePath));
+  const androidVer = isAndroidApp() ? String(getAndroidInstalledMap()[slug] || '') : '';
+  const installed = !!((inst && (inst.dir || inst.exePath)) || androidVer);
   let hasUpdate = false;
   if (installed && ver) {
     try { hasUpdate = !!window.OWSHubLibrary.needsUpdate(slug, ver); } catch (_) {}
@@ -1348,9 +1685,15 @@ function releaseCardHtml(p) {
   const busy = isSlugBusy(slug);
   const actions = [];
   if (installed) {
-    actions.push('<button class="btn ' + (hasUpdate ? 'btn-ghost' : 'btn-primary') + ' btn-sm" type="button" data-action="launch-game" data-slug="' + escapeHtml(slug) + '"' + (busy ? ' disabled' : '') + '>Jugar</button>');
-    if (hasUpdate) {
-      actions.push('<button class="btn btn-primary btn-sm" type="button" data-action="update-game" data-slug="' + escapeHtml(slug) + '" data-version="' + escapeHtml(ver) + '"' + (busy ? ' disabled' : '') + '>Actualizar</button>');
+    if (isAndroidApp()) {
+      if (hasUpdate) {
+        actions.push('<button class="btn btn-primary btn-sm" type="button" data-action="update-game" data-slug="' + escapeHtml(slug) + '" data-version="' + escapeHtml(ver) + '"' + (busy ? ' disabled' : '') + '>Actualizar</button>');
+      }
+    } else {
+      actions.push('<button class="btn ' + (hasUpdate ? 'btn-ghost' : 'btn-primary') + ' btn-sm" type="button" data-action="launch-game" data-slug="' + escapeHtml(slug) + '"' + (busy ? ' disabled' : '') + '>Jugar</button>');
+      if (hasUpdate) {
+        actions.push('<button class="btn btn-primary btn-sm" type="button" data-action="update-game" data-slug="' + escapeHtml(slug) + '" data-version="' + escapeHtml(ver) + '"' + (busy ? ' disabled' : '') + '>Actualizar</button>');
+      }
     }
   } else if (projectHasBuild(p)) {
     if (releaseLocked(p)) {
@@ -1436,7 +1779,7 @@ function renderReleases() {
     return;
   }
   if (empty) empty.classList.add('hidden');
-  grid.innerHTML = projects.map(releaseCardHtml).join('');
+  grid.innerHTML = projects.map((p) => releaseCardHtml(p)).join('');
 }
 
 async function loadReleases(opts) {
@@ -1540,7 +1883,7 @@ function renderHubCard() {
   const actions = [];
   if (available) {
     actions.push('<span class="hub-update-status is-update">Actualización' + (latest ? ' v' + escapeHtml(latest) : '') + '</span>');
-    if (desktop) {
+    if (desktop || isAndroidApp()) {
       actions.push('<button class="btn btn-primary btn-sm" type="button" data-action="hub-update"' + (hubTask ? ' disabled' : '') + '>' + (hubTask ? 'Actualizando…' : 'Actualizar Hub') + '</button>');
     } else if (installUrl) {
       actions.push('<button class="btn btn-primary btn-sm" type="button" data-action="open-external" data-url="' + escapeHtml(installUrl) + '">Descargar instalador</button>');
@@ -1596,7 +1939,7 @@ function updateRowHtml(p) {
     : '<span class="update-status"><svg class="ico ico-xs" aria-hidden="true"><use href="#i-check"/></svg>Al día</span>';
   const actions = hasUpdate
     ? '<button class="btn btn-primary btn-sm" type="button" data-action="update-game" data-slug="' + escapeHtml(slug) + '" data-version="' + escapeHtml(latest) + '"' + (busy ? ' disabled' : '') + '>Actualizar</button>'
-    : '<button class="btn btn-ghost btn-sm" type="button" data-action="launch-game" data-slug="' + escapeHtml(slug) + '"' + (busy ? ' disabled' : '') + '>Jugar</button>';
+    : (isAndroidApp() ? '' : '<button class="btn btn-ghost btn-sm" type="button" data-action="launch-game" data-slug="' + escapeHtml(slug) + '"' + (busy ? ' disabled' : '') + '>Jugar</button>');
   return '<div class="update-row" data-slug="' + escapeHtml(slug) + '">' +
     gameIconHtml(iconProject, name, 'is-sm') +
     '<div class="update-info">' +
@@ -1748,7 +2091,37 @@ function hubUpdateErrorMessage(err) {
   return m || 'Error desconocido';
 }
 
+async function runHubSelfUpdateAndroid() {
+  if (activeTasks.get('hub:self')) {
+    showToast('Ya hay una actualización del Hub en curso.');
+    return;
+  }
+  hubUpdateError = '';
+  const hub = updatesState.hub || {};
+  let rel = isSafeHttpUrl(hub.installer_url) ? {
+    apk_url: hub.installer_url,
+    size_bytes: Number(hub.installer_size || 0) || 0,
+    version_name: String(hub.latest_version || '').trim(),
+  } : null;
+  try {
+    if (!rel || !isSafeHttpUrl(rel.apk_url)) rel = await fetchAndroidApkRelease(OWS_ANDROID_CHANNEL);
+    await startAndroidApkInstall(OWS_ANDROID_CHANNEL, 'OWS Hub', rel, { kind: 'hub', taskId: 'hub:self' });
+  } catch (err) {
+    const task = activeTasks.get('hub:self');
+    if (task) removeTask(task.id);
+    hubUpdateError = err && err.fallbackOpened
+      ? 'No se pudo instalar el APK desde la app. Se abrió la descarga en el navegador.'
+      : (friendlyError(err) || 'No se pudo descargar el APK.');
+    renderHubCard();
+    showToast('No se pudo actualizar OWS Hub: ' + hubUpdateError, 'error');
+  }
+}
+
 async function runHubSelfUpdate() {
+  if (isAndroidApp()) {
+    await runHubSelfUpdateAndroid();
+    return;
+  }
   if (!isDesktopApp()) {
     showToast('Las actualizaciones del Hub se aplican desde la app de escritorio.');
     return;
@@ -1988,6 +2361,7 @@ function boot() {
   saveOwsSettings({});
   bindStaticEvents();
   resolveHubVersion().catch(() => {});
+  if (isAndroidApp()) setTimeout(bootAndroidNative, 0);
 
   let storedUser = null;
   try { storedUser = JSON.parse(localStorage.getItem(USER_KEY) || 'null'); } catch (_) { storedUser = null; }

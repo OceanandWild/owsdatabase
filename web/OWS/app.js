@@ -652,7 +652,7 @@ function resolveHubVersion() {
     if (!/^\d+(\.\d+)*$/.test(v)) {
       const el = document.getElementById('hub-version-label');
       const m = String((el && el.textContent) || '').match(/v?(\d+(?:\.\d+)+)/);
-      v = m ? m[1] : '3.6.0';
+      v = m ? m[1] : '3.7.0';
     }
     const label = document.getElementById('hub-version-label');
     if (label) label.textContent = 'v' + v;

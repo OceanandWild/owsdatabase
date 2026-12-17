@@ -652,7 +652,7 @@ function resolveHubVersion() {
     if (!/^\d+(\.\d+)*$/.test(v)) {
       const el = document.getElementById('hub-version-label');
       const m = String((el && el.textContent) || '').match(/v?(\d+(?:\.\d+)+)/);
-      v = m ? m[1] : '3.7.0';
+      v = m ? m[1] : '3.7.1';
     }
     const label = document.getElementById('hub-version-label');
     if (label) label.textContent = 'v' + v;
@@ -2217,6 +2217,7 @@ async function runHubSelfUpdate() {
     task.statusText = 'Instalando actualización…';
     scheduleTaskRender();
     try {
+      await tauriInvoke('prepare_hub_update', {}, 10000);
       await tauriInvokeRaw('plugin:updater|install', { updateRid: upd.rid, bytesRid: bytesRid, restartAfterInstall: true });
     } catch (installErr) {
       const im = String((installErr && installErr.message) || installErr || '');

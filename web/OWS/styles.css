@@ -515,7 +515,16 @@ button { cursor: pointer; }
   font-size: 0.86rem;
 }
 .empty-state p { margin: 0; }
-.empty-ico { width: 30px; height: 30px; color: var(--text-dim); }
+.empty-ico {
+  width: 30px;
+  height: 30px;
+  color: var(--text-dim);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .empty-line { margin: 6px 0 0; font-size: 0.82rem; color: var(--text-muted); }
 .loading-state,
 .error-state {
@@ -769,7 +778,7 @@ button { cursor: pointer; }
   gap: 16px;
   padding: 20px 22px;
 }
-.hub-update-row { display: flex; align-items: center; gap: 16px; }
+.hub-update-row { display: flex; align-items: center; gap: 16px; min-width: 0; }
 .hub-update-icon {
   width: 56px;
   height: 56px;
@@ -920,8 +929,8 @@ button { cursor: pointer; }
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    padding: 14px 16px;
+    gap: 8px 10px;
+    padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
     border-right: none;
     border-bottom: 1px solid var(--border);
   }
@@ -932,8 +941,11 @@ button { cursor: pointer; }
     flex-direction: row;
     overflow-x: auto;
     padding-bottom: 2px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
   }
-  .nav-item { width: auto; white-space: nowrap; padding: 9px 12px; }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav-item { width: auto; flex: 0 0 auto; white-space: nowrap; padding: 10px 12px; min-height: 42px; }
   .sidebar-foot {
     margin-top: 0;
     padding-top: 0;
@@ -943,19 +955,58 @@ button { cursor: pointer; }
     gap: 8px;
   }
   .sidebar-foot .btn-block { width: auto; }
+  .sidebar-foot .sidebar-link { padding: 9px 10px; }
   .sidebar-foot .user-box { display: none; }
-  .main { overflow: visible; padding: 22px 18px 40px; }
+  .main {
+    overflow: visible;
+    padding: 20px max(16px, env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+  .screen {
+    padding: max(24px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+  }
   .auth-shell { grid-template-columns: 1fr; gap: 24px; }
   .auth-pitch { text-align: center; }
   .auth-pitch .brand-line { justify-content: center; margin-bottom: 14px; }
   .auth-tagline { margin-left: auto; margin-right: auto; }
-  .view-head { flex-wrap: wrap; }
+  .view-head { flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
   .task-card { flex-wrap: wrap; }
   .task-side { flex-direction: row; align-items: center; width: 100%; justify-content: space-between; }
-  .surface-card { flex-direction: column; align-items: flex-start; }
-  .update-row { flex-wrap: wrap; }
+  .surface-card { flex-direction: column; align-items: flex-start; padding: 24px 22px; }
+  .update-row { flex-wrap: wrap; align-items: flex-start; }
   .update-actions { width: 100%; }
+  .update-actions .btn { flex: 1 1 auto; }
   .game-grid, .release-grid { grid-template-columns: 1fr; }
+
+  .hub-update-row { flex-wrap: wrap; align-items: flex-start; row-gap: 12px; }
+  .hub-update-copy { flex: 1 1 calc(100% - 68px); }
+  .hub-update-actions { width: 100%; align-items: center; }
+  .hub-update-actions .btn { flex: 1 1 150px; }
+  .hub-update-progress-top { flex-wrap: wrap; row-gap: 2px; }
+
+  .toast-wrap {
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    align-items: stretch;
+  }
+  .toast { max-width: none; width: 100%; }
+}
+
+@media (max-width: 480px) {
+  .brand-logo { width: 36px; height: 36px; border-radius: 11px; }
+  .brand-logo-lg { width: 48px; height: 48px; border-radius: 14px; }
+  .brand-text strong { font-size: 0.95rem; }
+  .sidebar-foot .sidebar-link,
+  .sidebar-foot .btn { padding: 8px 10px; font-size: 0.74rem; }
+  .nav-item { padding: 9px 11px; font-size: 0.8rem; }
+  .btn-sm { padding: 10px 13px; min-height: 40px; }
+  .view-title { font-size: 1.5rem; }
+  .release-body { padding: 16px 16px 18px; }
+  .hub-update-card { padding: 16px; }
+  .setup-card { padding: 24px 20px; }
+  .auth-card { padding: 22px 18px; }
+  .screen-title { font-size: 1.4rem; }
+  .auth-title { font-size: 2.5rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

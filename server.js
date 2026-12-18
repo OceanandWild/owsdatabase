@@ -12,7 +12,7 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import zlib from "zlib";
-import { Readable, pipeline } from "stream";
+import { Readable, pipeline, Transform } from "stream";
 import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
 import { createServer } from 'http';
@@ -21170,6 +21170,99 @@ const owsDeltaBundles = new Map();
 const owsDeltaBundleLocks = new Map();
 const owsDeltaArchiveLocks = new Map();
 
+// Sincronización por bloques (CDC con gear hash) para archivos grandes:
+// el cliente manda los hashes de los bloques que ya tiene localmente y el
+// servidor le devuelve sólo los bloques que faltan. Los parámetros tienen
+// que coincidir exactamente con los del cliente Rust (delta_cdc_*).
+const OWS_DELTA_SYNC_VERSION = 1;
+const OWS_DELTA_CDC_MIN = 8 * 1024;
+const OWS_DELTA_CDC_MAX = 256 * 1024;
+const OWS_DELTA_CDC_MASK = 0xFFFF;
+const OWS_DELTA_CDC_GEAR = (() => {
+  const gear = new Uint32Array(256);
+  let x = 0x12345678;
+  for (let i = 0; i < 256; i += 1) {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+    gear[i] = x;
+  }
+  return gear;
+})();
+
+function owsDeltaChunkHash(chunk) {
+  return crypto.createHash('sha256').update(chunk).digest('hex').slice(0, 32);
+}
+
+// Recibe el contenido descomprimido del archivo nuevo, lo corta con el mismo
+// CDC que el cliente y emite frames:
+//   0x00 + u32BE len + bytes  -> bloque nuevo (literal)
+//   0x01 + u32BE índice       -> bloque que el cliente ya tiene (índice en hashes[])
+function makeOwsDeltaCdcTransform(hashIndex) {
+  const MIN = OWS_DELTA_CDC_MIN;
+  const MAX = OWS_DELTA_CDC_MAX;
+  const MASK = OWS_DELTA_CDC_MASK;
+  const GEAR = OWS_DELTA_CDC_GEAR;
+  const header = Buffer.allocUnsafe(5);
+  let hash = 0;
+  let pendingLen = 0;
+  let pendingParts = [];
+  const pushChunk = (stream, chunk) => {
+    const idx = hashIndex.get(owsDeltaChunkHash(chunk));
+    if (idx !== undefined) {
+      header[0] = 1;
+      header.writeUInt32BE(idx, 1);
+      stream.push(Buffer.from(header));
+    } else {
+      header[0] = 0;
+      header.writeUInt32BE(chunk.length, 1);
+      stream.push(Buffer.from(header));
+      stream.push(chunk);
+    }
+  };
+  return new Transform({
+    highWaterMark: 512 * 1024,
+    transform(data, _enc, cb) {
+      try {
+        const n = data.length;
+        let segStart = 0;
+        for (let i = 0; i < n; i += 1) {
+          hash = (((hash << 1) + GEAR[data[i]]) >>> 0);
+          pendingLen += 1;
+          if ((pendingLen >= MIN && (hash & MASK) === 0) || pendingLen >= MAX) {
+            if (i + 1 > segStart) pendingParts.push(data.subarray(segStart, i + 1));
+            const chunk = pendingParts.length === 1
+              ? pendingParts[0]
+              : Buffer.concat(pendingParts, pendingLen);
+            pendingParts = [];
+            pendingLen = 0;
+            hash = 0;
+            segStart = i + 1;
+            pushChunk(this, chunk);
+          }
+        }
+        if (segStart < n) pendingParts.push(data.subarray(segStart, n));
+        cb();
+      } catch (err) {
+        cb(err);
+      }
+    },
+    flush(cb) {
+      try {
+        if (pendingLen > 0) {
+          const chunk = pendingParts.length === 1
+            ? pendingParts[0]
+            : Buffer.concat(pendingParts, pendingLen);
+          pendingParts = [];
+          pendingLen = 0;
+          pushChunk(this, chunk);
+        }
+        cb();
+      } catch (err) {
+        cb(err);
+      }
+    }
+  });
+}
+
 function owsDeltaError(statusCode, message, code) {
   const err = new Error(message);
   err.owsDelta = true;
@@ -21590,7 +21683,13 @@ async function getOwsDeltaBundle(source) {
     const files = [];
     let totalSize = 0;
     for (const entry of parsed.entries.values()) {
-      files.push({ path: entry.path, size: entry.uncompSize, crc32: entry.crc32 });
+      files.push({
+        path: entry.path,
+        size: entry.uncompSize,
+        crc32: entry.crc32,
+        csize: entry.compSize,
+        method: entry.method
+      });
       totalSize += entry.uncompSize;
     }
     files.sort((a, b) => a.path.localeCompare(b.path));
@@ -21599,6 +21698,7 @@ async function getOwsDeltaBundle(source) {
       slug: source.slug,
       version: source.version || '',
       platform: 'windows',
+      sync_version: OWS_DELTA_SYNC_VERSION,
       archive: {
         file: source.filename || '',
         size: reader.totalSize,
@@ -21636,11 +21736,15 @@ app.get('/ows-updates/projects/:slug/manifest', async (req, res) => {
 });
 
 // GET /ows-updates/projects/:slug/file?path=...
+// ?raw=1 devuelve los bytes comprimidos tal como están en el ZIP (deflate o
+// identity); el Hub moderno los descomprime en el cliente y ahorra ancho de
+// banda. Sin raw=1 se mantiene el comportamiento anterior (descomprimido).
 app.get('/ows-updates/projects/:slug/file', async (req, res) => {
   const slug = normalizeProjectSlug(req.params.slug);
   if (!slug) return res.status(400).json({ error: 'slug inválido' });
   const wanted = owsZipSafePath(req.query.path);
   if (!wanted) return res.status(400).json({ error: 'path inválido' });
+  const rawRequested = req.query.raw === '1' || req.query.raw === 'true';
   let entryStream = null;
   try {
     const source = await resolveOwsDeltaSource(slug, req.query.version);
@@ -21656,11 +21760,47 @@ app.get('/ows-updates/projects/:slug/file', async (req, res) => {
       });
       return res.end();
     }
+    // Clientes viejos (sin raw=1) no deben bajar descomprimidos archivos
+    // enormes y muy compresibles: mejor que caigan al ZIP completo.
+    const rawRequired = entry.method === 8
+      && entry.uncompSize >= 128 * 1024 * 1024
+      && entry.compSize > 0
+      && entry.compSize * 5 < entry.uncompSize * 4;
+    if (!rawRequested && rawRequired) {
+      return res.status(409).json({
+        error: 'Este archivo debe descargarse comprimido',
+        code: 'raw_required'
+      });
+    }
     const range = await owsZipEntryDataRange(bundle.reader, entry);
     const got = await bundle.reader.stream(range.start, range.end);
     entryStream = got;
     const sourceStream = got.stream;
-    const outStream = entry.method === 0 ? sourceStream : sourceStream.pipe(zlib.createInflateRaw());
+    if (rawRequested) {
+      res.status(200);
+      res.set({
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(entry.compSize),
+        'Cache-Control': 'private, no-transform',
+        'Content-Disposition': 'attachment',
+        'X-OWS-Encoding': entry.method === 0 ? 'identity' : 'deflate',
+        'X-OWS-File-Path': encodeURIComponent(wanted)
+      });
+      let finished = false;
+      res.on('close', () => {
+        if (!finished) {
+          try { sourceStream.destroy(); } catch (_) {}
+          try { got.abort(); } catch (_) {}
+        }
+      });
+      pipeline(sourceStream, res, (err) => {
+        finished = true;
+        if (err && !res.writableEnded) {
+          try { res.destroy(); } catch (_) {}
+        }
+      });
+      return;
+    }
     res.status(200);
     res.set({
       'Content-Type': 'application/octet-stream',
@@ -21675,7 +21815,10 @@ app.get('/ows-updates/projects/:slug/file', async (req, res) => {
         try { got.abort(); } catch (_) {}
       }
     });
-    pipeline(outStream, res, (err) => {
+    const stages = entry.method === 0
+      ? [sourceStream, res]
+      : [sourceStream, zlib.createInflateRaw(), res];
+    pipeline(...stages, (err) => {
       finished = true;
       if (err && !res.writableEnded) {
         try { res.destroy(); } catch (_) {}
@@ -21691,6 +21834,77 @@ app.get('/ows-updates/projects/:slug/file', async (req, res) => {
     return res.status(status).json({
       error: (err && err.message) || 'No se pudo servir el archivo',
       code: (err && err.code) || 'file_unavailable'
+    });
+  }
+});
+
+// POST /ows-updates/projects/:slug/sync?path=...&version=...
+// Sincronización por bloques para archivos grandes: body { hashes: [hex32] }.
+// La respuesta es un flujo deflate crudo con frames de bloques literales o
+// referencias a los hashes que el cliente ya tiene. El cliente verifica
+// tamaño y CRC32 del archivo completo antes de reemplazarlo.
+app.post('/ows-updates/projects/:slug/sync', async (req, res) => {
+  const slug = normalizeProjectSlug(req.params.slug);
+  if (!slug) return res.status(400).json({ error: 'slug inválido' });
+  const wanted = owsZipSafePath(req.query.path);
+  if (!wanted) return res.status(400).json({ error: 'path inválido' });
+  const rawHashes = req.body && Array.isArray(req.body.hashes) ? req.body.hashes : null;
+  if (!rawHashes || !rawHashes.length) return res.status(400).json({ error: 'hashes inválidos' });
+  if (rawHashes.length > 200000) return res.status(413).json({ error: 'demasiados hashes' });
+  const hashIndex = new Map();
+  for (let i = 0; i < rawHashes.length; i += 1) {
+    const h = String(rawHashes[i] || '').toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(h)) return res.status(400).json({ error: 'hash inválido' });
+    if (!hashIndex.has(h)) hashIndex.set(h, i);
+  }
+  let entryStream = null;
+  try {
+    const source = await resolveOwsDeltaSource(slug, req.query.version);
+    const bundle = await getOwsDeltaBundle(source);
+    const entry = bundle.entries.get(wanted);
+    if (!entry) return res.status(404).json({ error: 'archivo no encontrado en el manifiesto' });
+    if (entry.uncompSize === 0) return res.status(409).json({ error: 'archivo vacío', code: 'empty_file' });
+    const range = await owsZipEntryDataRange(bundle.reader, entry);
+    const got = await bundle.reader.stream(range.start, range.end);
+    entryStream = got;
+    const sourceStream = got.stream;
+    const cdc = makeOwsDeltaCdcTransform(hashIndex);
+    const deflater = zlib.createDeflateRaw({ level: 1 });
+    res.status(200);
+    res.set({
+      'Content-Type': 'application/octet-stream',
+      'Cache-Control': 'private, no-transform',
+      'Content-Disposition': 'attachment',
+      'X-OWS-Delta': 'cdc-v1',
+      'X-OWS-File-Path': encodeURIComponent(wanted)
+    });
+    res.flushHeaders();
+    const stages = [sourceStream];
+    if (entry.method !== 0) stages.push(zlib.createInflateRaw());
+    stages.push(cdc, deflater, res);
+    let finished = false;
+    res.on('close', () => {
+      if (!finished) {
+        try { sourceStream.destroy(); } catch (_) {}
+        try { got.abort(); } catch (_) {}
+      }
+    });
+    pipeline(...stages, (err) => {
+      finished = true;
+      if (err && !res.writableEnded) {
+        try { res.destroy(); } catch (_) {}
+      }
+    });
+  } catch (err) {
+    try { if (entryStream) entryStream.abort(); } catch (_) {}
+    if (res.headersSent) {
+      try { res.destroy(); } catch (_) {}
+      return;
+    }
+    const status = Number(err && err.statusCode) || 502;
+    return res.status(status).json({
+      error: (err && err.message) || 'No se pudo sincronizar el archivo',
+      code: (err && err.code) || 'sync_unavailable'
     });
   }
 });

@@ -283,7 +283,7 @@
                 border-radius: 999px;
             }
 
-            /* Ocean Pay connect (collapsible) */
+            /* Surface connect (collapsible) */
             .sidebar-op-section {
                 padding: 9px 12px;
                 border-bottom: 1px solid rgba(148, 163, 184, 0.12);
@@ -3490,14 +3490,14 @@
 
             <!-- Footer -->
             <div class="sidebar-footer">
-                <!-- Ocean Pay connect (collapsible) -->
+                <!-- Surface connect (collapsible) -->
                 <div class="sidebar-op-section">
                     <div class="sidebar-op-toggle" onclick="toggleOpSection()">
-                        <span>⚡ Ocean Pay</span>
+                        <span>⚡ Surface</span>
                         <span id="opToggleArrow">▸</span>
                     </div>
                     <div class="sidebar-op-body" id="opBody">
-                        <div id="oceanPayStatus" class="link-status">
+                        <div id="surfaceStatus" class="link-status">
                             Estado: No conectado
                         </div>
                         <div class="sidebar-field-grid">
@@ -3517,13 +3517,13 @@
                         <div class="sidebar-action-grid">
                             <button
                                 class="link-btn primary"
-                                onclick="connectOceanPay()"
+                                onclick="connectSurface()"
                             >
                                 Conectar
                             </button>
                             <button
                                 class="link-btn"
-                                onclick="syncCoralBitsToOceanPay()"
+                                onclick="syncCoralBitsToSurface()"
                             >
                                 Sync CB
                             </button>
@@ -5159,7 +5159,7 @@
                     <div>
                         <div class="recharge-title">🪙 Recargar Coral Bits</div>
                         <div class="recharge-subtitle">
-                            Canjeá divisas de tu cuenta Ocean Pay por Coral Bits
+                            Canjeá divisas de tu cuenta Surface por Coral Bits
                         </div>
                     </div>
                     <button
@@ -5676,9 +5676,9 @@
             const FREE_MODEL_ID = "dolphin10";
             const CURRENCY_NAME = "Coral Bits";
             const API = "https://owsdatabase.onrender.com";
-            const OCEAN_PAY_AUTH_KEY = "oceanAiOceanPayAuth";
+            const SURFACE_AUTH_KEY = "oceanAiSurfaceAuth";
             const OCEAN_AI_DM_LAST_ID_KEY = "oceanAiDmLastInboxIdV1";
-            let oceanPayAuth = null;
+            let surfaceAuth = null;
             let activePlanId = "free";
             let activePlanName = "Free";
             let owsStoreContextCache = null;
@@ -5726,7 +5726,7 @@
             const sidebarAvatar = document.getElementById("sidebarAvatar");
             const userInput = document.getElementById("userInput");
             const currencyBalance = document.getElementById("currencyBalance");
-            const oceanPayStatus = document.getElementById("oceanPayStatus");
+            const surfaceStatus = document.getElementById("surfaceStatus");
             const opUsernameInput = document.getElementById("opUsername");
             const opPasswordInput = document.getElementById("opPassword");
             const plansModal = document.getElementById("plansModal");
@@ -5757,8 +5757,8 @@
                     const roleLabel =
                         oceanAiIdentity.role === "ai" ? "IA" : "Usuario";
                     const sess =
-                        oceanPayAuth && oceanPayAuth.username
-                            ? `Sesión: ${oceanPayAuth.username}`
+                        surfaceAuth && surfaceAuth.username
+                            ? `Sesión: ${surfaceAuth.username}`
                             : "Sin sesión";
                     st.textContent = `Estado: ${sess} · Modo: ${roleLabel}`;
                 }
@@ -5773,7 +5773,7 @@
                             ? "rgba(0,180,255,0.6)"
                             : "var(--border)";
                 if (avTog) {
-                    const logged = oceanPayAuth && oceanPayAuth.username;
+                    const logged = surfaceAuth && surfaceAuth.username;
                     const allowed = Array.isArray(oceanAiIdentity.models)
                         ? oceanAiIdentity.models.map(String)
                         : ["dolphin10"];
@@ -5795,15 +5795,15 @@
                 if (openBtn) {
                     const show =
                         oceanAiIdentity.role === "ai" &&
-                        oceanPayAuth &&
-                        oceanPayAuth.username;
+                        surfaceAuth &&
+                        surfaceAuth.username;
                     openBtn.style.display = show ? "" : "none";
                 }
                 updateAiToolsUI();
             }
 
             function openAiIdentityConfigModal() {
-                if (!(oceanPayAuth && oceanPayAuth.username)) return;
+                if (!(surfaceAuth && surfaceAuth.username)) return;
                 if (oceanAiIdentity.role !== "ai") return;
                 const modal = document.getElementById("aiIdentityConfigModal");
                 if (!modal) return;
@@ -6017,7 +6017,7 @@
             }
 
             async function refreshOceanAiIdentity() {
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
+                if (!(surfaceAuth && surfaceAuth.username)) {
                     oceanAiIdentity = {
                         role: "user",
                         available: false,
@@ -6036,8 +6036,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                             }),
                         },
                         30000,
@@ -6057,7 +6057,7 @@
             }
 
             async function persistOceanAiIdentity(patch) {
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
+                if (!(surfaceAuth && surfaceAuth.username)) {
                     updateAiIdentityUI();
                     return;
                 }
@@ -6066,8 +6066,8 @@
                     ? next.models
                     : ["dolphin10"];
                 const body = {
-                    username: oceanPayAuth.username,
-                    password: oceanPayAuth.password,
+                    username: surfaceAuth.username,
+                    password: surfaceAuth.password,
                     role: next.role,
                     available: Boolean(next.available),
                     models,
@@ -6197,7 +6197,7 @@
             }
 
             async function oceanAiDmSend(toUsername, message) {
-                const creds = oceanPayAuth || {};
+                const creds = surfaceAuth || {};
                 const out = await fetchJsonWithTimeout(
                     `${API}/ocean-ai/dm/send`,
                     {
@@ -6226,9 +6226,9 @@
             async function oceanAiDmPollInbox() {
                 if (
                     !(
-                        oceanPayAuth &&
-                        oceanPayAuth.username &&
-                        oceanPayAuth.password
+                        surfaceAuth &&
+                        surfaceAuth.username &&
+                        surfaceAuth.password
                     )
                 )
                     return;
@@ -6239,8 +6239,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 sinceId: oceanAiDmLastInboxId,
                             }),
                         },
@@ -6254,9 +6254,9 @@
                     }
                     if (
                         !(
-                            oceanPayAuth &&
-                            oceanPayAuth.username &&
-                            oceanPayAuth.password
+                            surfaceAuth &&
+                            surfaceAuth.username &&
+                            surfaceAuth.password
                         )
                     )
                         return;
@@ -6618,11 +6618,11 @@
                     return true;
                 _oceanAiAuthInvalidatedAt = now;
                 try {
-                    localStorage.removeItem(OCEAN_PAY_AUTH_KEY);
+                    localStorage.removeItem(SURFACE_AUTH_KEY);
                 } catch (_) {}
-                oceanPayAuth = null;
+                surfaceAuth = null;
                 stopOceanAiDmPolling();
-                updateOceanPayStatus("Estado: No conectado", false);
+                updateSurfaceStatus("Estado: No conectado", false);
                 updateWelcomeGreeting();
                 buildModelUI();
                 updateAiIdentityUI();
@@ -6650,9 +6650,9 @@
 
             // ── AI Directory ─────────────────────────────────────────────────────────
             function openAiDirectoryModal() {
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
+                if (!(surfaceAuth && surfaceAuth.username)) {
                     addMessage(
-                        "⚠️ Conectá tu cuenta Ocean Pay para buscar y hablar con IAs.",
+                        "⚠️ Conectá tu cuenta Surface para buscar y hablar con IAs.",
                         "bot",
                     );
                     return;
@@ -6744,7 +6744,7 @@
                     const msg = normalizeFetchErrorMessage(err);
                     if (oceanAiMaybeInvalidateAuth(msg)) {
                         list.innerHTML =
-                            '<div style="color:#fca5a5;font-size:0.85rem;padding:8px 0;">Sin sesión. Volvé a conectar Ocean Pay.</div>';
+                            '<div style="color:#fca5a5;font-size:0.85rem;padding:8px 0;">Sin sesión. Volvé a conectar Surface.</div>';
                     } else {
                         list.innerHTML = `<div style="color:#fca5a5;font-size:0.85rem;padding:8px 0;">${msg}</div>`;
                     }
@@ -6915,7 +6915,7 @@
             function openQuotaModal() {}
             function closeQuotaModal() {}
 
-            // ── Ocean Pay section toggle ──────────────────────────────────────────────
+            // ── Surface section toggle ──────────────────────────────────────────────
             function toggleOpSection() {
                 const body = document.getElementById("opBody");
                 const arrow = document.getElementById("opToggleArrow");
@@ -6993,7 +6993,7 @@
             function getDisplayUserName() {
                 return (
                     String(
-                        (oceanPayAuth && oceanPayAuth.username) || "",
+                        (surfaceAuth && surfaceAuth.username) || "",
                     ).trim() || "Usuario"
                 );
             }
@@ -7274,7 +7274,7 @@
             let _aiToolsModalMode = "question_options";
             function openAiToolsModal(mode) {
                 const peer = getActiveDmPeer();
-                if (!(oceanPayAuth && oceanPayAuth.username && peer)) return;
+                if (!(surfaceAuth && surfaceAuth.username && peer)) return;
                 const modal = document.getElementById("aiToolsModal");
                 if (!modal) return;
                 const peerEl = document.getElementById("aiToolsModalPeer");
@@ -7295,7 +7295,7 @@
 
             function openAbortModal() {
                 const peer = getActiveDmPeer();
-                if (!(oceanPayAuth && oceanPayAuth.username && peer)) return;
+                if (!(surfaceAuth && surfaceAuth.username && peer)) return;
                 if (!(oceanAiIdentity && oceanAiIdentity.role === "ai")) return;
                 const modal = document.getElementById("abortModal");
                 const reasonEl = document.getElementById("abortReasonInput");
@@ -7332,7 +7332,7 @@
 
             async function confirmAbort() {
                 const peer = getActiveDmPeer();
-                if (!(oceanPayAuth && oceanPayAuth.username && peer)) return;
+                if (!(surfaceAuth && surfaceAuth.username && peer)) return;
                 if (!(oceanAiIdentity && oceanAiIdentity.role === "ai")) return;
                 const reasonEl = document.getElementById("abortReasonInput");
                 const reason = normalizeAbortReason(reasonEl && reasonEl.value);
@@ -7428,7 +7428,7 @@
 
             async function submitAiToolsModal() {
                 const peer = getActiveDmPeer();
-                if (!(oceanPayAuth && oceanPayAuth.username && peer)) return;
+                if (!(surfaceAuth && surfaceAuth.username && peer)) return;
                 try {
                     if (_aiToolsModalMode === "question_options") {
                         const qEl =
@@ -7571,11 +7571,11 @@
                 el.style.height = Math.min(el.scrollHeight, 180) + "px";
             }
 
-            // ── Ocean Pay ─────────────────────────────────────────────────────────────
-            function updateOceanPayStatus(text, connected = false) {
-                if (!oceanPayStatus) return;
-                oceanPayStatus.textContent = text;
-                oceanPayStatus.className =
+            // ── Surface ─────────────────────────────────────────────────────────────
+            function updateSurfaceStatus(text, connected = false) {
+                if (!surfaceStatus) return;
+                surfaceStatus.textContent = text;
+                surfaceStatus.className =
                     "link-status" + (connected ? " connected" : "");
             }
 
@@ -7638,9 +7638,9 @@
                     if (to) clearTimeout(to);
                 }
             }
-            function loadStoredOceanPayAuth() {
+            function loadStoredSurfaceAuth() {
                 try {
-                    const raw = localStorage.getItem(OCEAN_PAY_AUTH_KEY);
+                    const raw = localStorage.getItem(SURFACE_AUTH_KEY);
                     if (!raw) return null;
                     const p = JSON.parse(raw);
                     return p && p.username && p && p.password ? p : null;
@@ -7648,14 +7648,14 @@
                     return null;
                 }
             }
-            function saveOceanPayAuth(auth) {
-                oceanPayAuth = auth;
-                localStorage.setItem(OCEAN_PAY_AUTH_KEY, JSON.stringify(auth));
+            function saveSurfaceAuth(auth) {
+                surfaceAuth = auth;
+                localStorage.setItem(SURFACE_AUTH_KEY, JSON.stringify(auth));
             }
 
-            let _oceanPayConnecting = false;
+            let _surfaceConnecting = false;
 
-            async function connectOceanPay() {
+            async function connectSurface() {
                 const username = (
                     (opUsernameInput && opUsernameInput.value) ||
                     ""
@@ -7665,18 +7665,18 @@
                     ""
                 ).trim();
                 if (!username || !password) {
-                    updateOceanPayStatus(
+                    updateSurfaceStatus(
                         "Estado: Faltan usuario/contraseña",
                         false,
                     );
                     return;
                 }
-                if (_oceanPayConnecting) return;
-                _oceanPayConnecting = true;
-                updateOceanPayStatus("Estado: Conectando...", false);
+                if (_surfaceConnecting) return;
+                _surfaceConnecting = true;
+                updateSurfaceStatus("Estado: Conectando...", false);
                 try {
                     const out = await fetchJsonWithTimeout(
-                        `${API}/ocean-ai/connect-ocean-pay`,
+                        `${API}/ocean-ai/connect-surface`,
                         {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
@@ -7688,10 +7688,10 @@
                     const data = out.data || {};
                     if (!res.ok)
                         throw new Error(data.error || "No se pudo conectar");
-                    saveOceanPayAuth({ username, password });
+                    saveSurfaceAuth({ username, password });
                     coralBits = Number(data.coralBits || 0);
                     updateCurrencyUI();
-                    updateOceanPayStatus(
+                    updateSurfaceStatus(
                         `Estado: Conectado como ${data.username}`,
                         true,
                     );
@@ -7701,19 +7701,19 @@
                     startOceanAiDmPolling();
                 } catch (err) {
                     oceanAiMaybeInvalidateAuth(err?.message || err);
-                    updateOceanPayStatus(
+                    updateSurfaceStatus(
                         `Estado: ${normalizeFetchErrorMessage(err)}`,
                         false,
                     );
                 } finally {
-                    _oceanPayConnecting = false;
+                    _surfaceConnecting = false;
                 }
             }
 
-            async function syncCoralBitsToOceanPay() {
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
-                    updateOceanPayStatus(
-                        "Estado: Conecta primero Ocean Pay",
+            async function syncCoralBitsToSurface() {
+                if (!(surfaceAuth && surfaceAuth.username)) {
+                    updateSurfaceStatus(
+                        "Estado: Conecta primero Surface",
                         false,
                     );
                     return;
@@ -7725,8 +7725,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 coralBits,
                             }),
                         },
@@ -7736,23 +7736,23 @@
                     const data = out.data || {};
                     if (!res.ok)
                         throw new Error(data.error || "No se pudo sincronizar");
-                    updateOceanPayStatus(
+                    updateSurfaceStatus(
                         `Estado: Sincronizado (${data.coralBits} CB)`,
                         true,
                     );
                 } catch (err) {
                     oceanAiMaybeInvalidateAuth(err?.message || err);
-                    updateOceanPayStatus(
+                    updateSurfaceStatus(
                         `Estado: ${normalizeFetchErrorMessage(err)}`,
                         false,
                     );
                 }
             }
 
-            async function loadCoralBitsFromOceanPay() {
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
-                    updateOceanPayStatus(
-                        "Estado: Conecta primero Ocean Pay",
+            async function loadCoralBitsFromSurface() {
+                if (!(surfaceAuth && surfaceAuth.username)) {
+                    updateSurfaceStatus(
+                        "Estado: Conecta primero Surface",
                         false,
                     );
                     return;
@@ -7764,8 +7764,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                             }),
                         },
                         30000,
@@ -7778,7 +7778,7 @@
                         );
                     coralBits = Number(data.coralBits || 0);
                     updateCurrencyUI();
-                    updateOceanPayStatus(
+                    updateSurfaceStatus(
                         `Estado: Conectado (${data.username})`,
                         true,
                     );
@@ -7787,7 +7787,7 @@
                     await refreshOceanAiIdentity();
                 } catch (err) {
                     oceanAiMaybeInvalidateAuth(err?.message || err);
-                    updateOceanPayStatus(
+                    updateSurfaceStatus(
                         `Estado: ${normalizeFetchErrorMessage(err)}`,
                         false,
                     );
@@ -7795,7 +7795,7 @@
             }
 
             async function refreshOceanAiSubscriptionStatus() {
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
+                if (!(surfaceAuth && surfaceAuth.username)) {
                     activePlanId = "free";
                     activePlanName = "Free";
                     if (planStatusText)
@@ -7811,8 +7811,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                             }),
                         },
                         30000,
@@ -7858,9 +7858,9 @@
             }
 
             async function subscribeOceanAiPlan(planId) {
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
-                    updateOceanPayStatus(
-                        "Estado: Conecta primero Ocean Pay",
+                if (!(surfaceAuth && surfaceAuth.username)) {
+                    updateSurfaceStatus(
+                        "Estado: Conecta primero Surface",
                         false,
                     );
                     return;
@@ -7872,8 +7872,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 planId,
                             }),
                         },
@@ -7920,7 +7920,7 @@
                         rechargeBtn.style.display = show ? "" : "none";
                 };
 
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
+                if (!(surfaceAuth && surfaceAuth.username)) {
                     banner.classList.remove("visible");
                     showRecharge(false);
                     return;
@@ -8490,10 +8490,10 @@
                             !t.includes("exceeded")
                         );
                     });
-                    const creds = oceanPayAuth || {};
+                    const creds = surfaceAuth || {};
                     const isAiChat = Boolean(aiTarget && aiTarget.username);
                     if (isAiChat && !(creds.username && creds.password)) {
-                        return "⚠️ Conectá tu cuenta Ocean Pay para hablar con una IA usuario.";
+                        return "⚠️ Conectá tu cuenta Surface para hablar con una IA usuario.";
                     }
                     const body = isAiChat
                         ? {
@@ -8568,7 +8568,7 @@
                     inlineContainer.appendChild(err);
                     return;
                 }
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
+                if (!(surfaceAuth && surfaceAuth.username)) {
                     if (indicatorIid)
                         setToolIndicatorDone(
                             indicatorIid,
@@ -8578,7 +8578,7 @@
                     const err = document.createElement("div");
                     err.className = "message-content";
                     err.innerHTML =
-                        "⚠️ Conectá tu cuenta <strong>Ocean Pay</strong> para usar esta herramienta.";
+                        "⚠️ Conectá tu cuenta <strong>Surface</strong> para usar esta herramienta.";
                     inlineContainer.appendChild(err);
                     return;
                 }
@@ -8721,8 +8721,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 tema,
                                 nombre,
                                 diseno,
@@ -9910,23 +9910,23 @@
             })();
 
             loadQuota();
-            oceanPayAuth = loadStoredOceanPayAuth();
+            surfaceAuth = loadStoredSurfaceAuth();
             updateWelcomeGreeting();
             loadChats();
-            if (oceanPayAuth && oceanPayAuth.username && oceanPayAuth.password)
+            if (surfaceAuth && surfaceAuth.username && surfaceAuth.password)
                 startOceanAiDmPolling();
             buildModelUI();
             startWelcomeTyping();
 
-            // Auto-refresh balance every 30s when Ocean Pay is connected
+            // Auto-refresh balance every 30s when Surface is connected
             setInterval(() => {
                 if (
-                    oceanPayAuth &&
-                    oceanPayAuth.username &&
-                    oceanPayAuth &&
-                    oceanPayAuth.password
+                    surfaceAuth &&
+                    surfaceAuth.username &&
+                    surfaceAuth &&
+                    surfaceAuth.password
                 ) {
-                    loadCoralBitsFromOceanPay().catch(() => {});
+                    loadCoralBitsFromSurface().catch(() => {});
                 }
             }, 30000);
 
@@ -9946,20 +9946,20 @@
                 }, 40);
             }
 
-            if (oceanPayAuth) {
+            if (surfaceAuth) {
                 if (opUsernameInput)
-                    opUsernameInput.value = oceanPayAuth.username || "";
+                    opUsernameInput.value = surfaceAuth.username || "";
                 if (opPasswordInput)
-                    opPasswordInput.value = oceanPayAuth.password || "";
-                updateOceanPayStatus(
-                    `Estado: Credenciales guardadas (${oceanPayAuth.username})`,
+                    opPasswordInput.value = surfaceAuth.password || "";
+                updateSurfaceStatus(
+                    `Estado: Credenciales guardadas (${surfaceAuth.username})`,
                     true,
                 );
-                loadCoralBitsFromOceanPay();
+                loadCoralBitsFromSurface();
                 refreshOceanAiSubscriptionStatus();
                 refreshOceanAiIdentity();
             } else {
-                updateOceanPayStatus("Estado: No conectado", false);
+                updateSurfaceStatus("Estado: No conectado", false);
                 buildModelUI();
                 updateAiIdentityUI();
             }
@@ -9979,7 +9979,7 @@
                     fn: renderToolBoostReputacion,
                     minTier: 1,
                     nuevo: false,
-                    desc: "Suma puntos de reputación a tu cuenta Ocean Pay",
+                    desc: "Suma puntos de reputación a tu cuenta Surface",
                 },
                 "/estadocuenta": {
                     name: "Estado de Cuenta",
@@ -9994,7 +9994,7 @@
                     fn: renderToolGenerarDivisas,
                     minTier: 2,
                     nuevo: false,
-                    desc: "Genera divisas Ocean Pay en tu cuenta",
+                    desc: "Genera divisas Surface en tu cuenta",
                 },
                 "/conversortiempo": {
                     name: "Conversor de Tiempo",
@@ -10009,7 +10009,7 @@
                     fn: renderToolTransferirDivisas,
                     minTier: 3,
                     nuevo: false,
-                    desc: "Envía divisas a otro usuario Ocean Pay",
+                    desc: "Envía divisas a otro usuario Surface",
                 },
                 "/consultarsaldo": {
                     name: "Consultar Saldo",
@@ -10039,7 +10039,7 @@
                     fn: renderToolHistorialOps,
                     minTier: 5,
                     nuevo: true,
-                    desc: "Ve las últimas operaciones de tu cuenta Ocean Pay",
+                    desc: "Ve las últimas operaciones de tu cuenta Surface",
                 },
                 "/intercambiardivisas": {
                     name: "Intercambiar Divisas",
@@ -10219,7 +10219,7 @@
             <span class="tool-panel-icon">💰</span>
             <div>
               <div class="tool-panel-title">Generador de Divisas</div>
-              <div class="tool-panel-subtitle">Transfiere divisas del ecosistema OWS a tu cuenta Ocean Pay</div>
+              <div class="tool-panel-subtitle">Transfiere divisas del ecosistema OWS a tu cuenta Surface</div>
             </div>
           </div>
           <hr class="tool-divider">
@@ -10272,14 +10272,14 @@
 
             async function executeDivisas(uid) {
                 if (
-                    !(oceanPayAuth && oceanPayAuth.username) ||
-                    !(oceanPayAuth && oceanPayAuth.password)
+                    !(surfaceAuth && surfaceAuth.username) ||
+                    !(surfaceAuth && surfaceAuth.password)
                 ) {
                     showToolStatus(
                         uid,
                         "d",
                         "error",
-                        "Conectá tu cuenta Ocean Pay primero.",
+                        "Conectá tu cuenta Surface primero.",
                     );
                     return;
                 }
@@ -10313,7 +10313,7 @@
                 // Simulate tool thinking
                 await addToolThinkingMessage([
                     `Transfiriendo ${amount} ${currency === "aquabux" ? "AquaBux" : currency} a tu cuenta...`,
-                    `(${oceanPayAuth.username})`,
+                    `(${surfaceAuth.username})`,
                 ]);
 
                 try {
@@ -10324,8 +10324,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 currency,
                                 amount,
                             }),
@@ -10416,14 +10416,14 @@
 
             async function executeBoost(uid) {
                 if (
-                    !(oceanPayAuth && oceanPayAuth.username) ||
-                    !(oceanPayAuth && oceanPayAuth.password)
+                    !(surfaceAuth && surfaceAuth.username) ||
+                    !(surfaceAuth && surfaceAuth.password)
                 ) {
                     showToolStatus(
                         uid,
                         "b",
                         "error",
-                        "Conectá tu cuenta Ocean Pay primero.",
+                        "Conectá tu cuenta Surface primero.",
                     );
                     return;
                 }
@@ -10440,7 +10440,7 @@
 
                 await addToolThinkingMessage([
                     `Aplicando boost de reputación nivel ${level}…`,
-                    `Actualizando perfil de ${oceanPayAuth.username}…`,
+                    `Actualizando perfil de ${surfaceAuth.username}…`,
                 ]);
 
                 try {
@@ -10450,8 +10450,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 level,
                             }),
                         },
@@ -10613,14 +10613,14 @@
 
             async function executeTransferir(uid) {
                 if (
-                    !(oceanPayAuth && oceanPayAuth.username) ||
-                    !(oceanPayAuth && oceanPayAuth.password)
+                    !(surfaceAuth && surfaceAuth.username) ||
+                    !(surfaceAuth && surfaceAuth.password)
                 ) {
                     showToolStatus(
                         uid,
                         "tr",
                         "error",
-                        "Conectá tu cuenta Ocean Pay primero.",
+                        "Conectá tu cuenta Surface primero.",
                     );
                     return;
                 }
@@ -10681,8 +10681,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 currency,
                                 amount,
                                 destUsername: dest,
@@ -10729,7 +10729,7 @@
             <span class="tool-panel-icon">🔍</span>
             <div>
               <div class="tool-panel-title">Consultar Saldo <span class="nuevo-badge" style="font-size:0.65rem">NUEVO!</span></div>
-              <div class="tool-panel-subtitle">Consultá el saldo de cualquier divisa en tu cuenta Ocean Pay</div>
+              <div class="tool-panel-subtitle">Consultá el saldo de cualquier divisa en tu cuenta Surface</div>
             </div>
           </div>
           <hr class="tool-divider">
@@ -10763,14 +10763,14 @@
 
             async function executeConsultarSaldo(uid) {
                 if (
-                    !(oceanPayAuth && oceanPayAuth.username) ||
-                    !(oceanPayAuth && oceanPayAuth.password)
+                    !(surfaceAuth && surfaceAuth.username) ||
+                    !(surfaceAuth && surfaceAuth.password)
                 ) {
                     showToolStatus(
                         uid,
                         "sl",
                         "error",
-                        "Conectá tu cuenta Ocean Pay primero.",
+                        "Conectá tu cuenta Surface primero.",
                     );
                     return;
                 }
@@ -10785,7 +10785,7 @@
                 btn.classList.add("loading");
 
                 await addToolThinkingMessage([
-                    `Accediendo a tu cuenta Ocean Pay…`,
+                    `Accediendo a tu cuenta Surface…`,
                     `Consultando saldo de ${currency}…`,
                 ]);
 
@@ -10796,8 +10796,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 currency,
                             }),
                         },
@@ -10859,7 +10859,7 @@
             <span class="tool-panel-icon">📋</span>
             <div>
               <div class="tool-panel-title">Historial de Operaciones <span class="nuevo-badge" style="font-size:0.65rem">NUEVO!</span></div>
-              <div class="tool-panel-subtitle">Consultá tus últimas transacciones en Ocean Pay</div>
+              <div class="tool-panel-subtitle">Consultá tus últimas transacciones en Surface</div>
             </div>
           </div>
           <hr class="tool-divider">
@@ -10888,14 +10888,14 @@
 
             async function executeHistorial(uid) {
                 if (
-                    !(oceanPayAuth && oceanPayAuth.username) ||
-                    !(oceanPayAuth && oceanPayAuth.password)
+                    !(surfaceAuth && surfaceAuth.username) ||
+                    !(surfaceAuth && surfaceAuth.password)
                 ) {
                     showToolStatus(
                         uid,
                         "hist",
                         "error",
-                        "Conectá tu cuenta Ocean Pay primero.",
+                        "Conectá tu cuenta Surface primero.",
                     );
                     return;
                 }
@@ -10911,7 +10911,7 @@
                 btn.classList.add("loading");
 
                 await addToolThinkingMessage([
-                    "Accediendo a tu historial en Ocean Pay…",
+                    "Accediendo a tu historial en Surface…",
                     `Recuperando últimas ${limit} operaciones…`,
                 ]);
 
@@ -10922,8 +10922,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 limit,
                             }),
                         },
@@ -11108,14 +11108,14 @@
 
             async function executeIntercambio(uid) {
                 if (
-                    !(oceanPayAuth && oceanPayAuth.username) ||
-                    !(oceanPayAuth && oceanPayAuth.password)
+                    !(surfaceAuth && surfaceAuth.username) ||
+                    !(surfaceAuth && surfaceAuth.password)
                 ) {
                     showToolStatus(
                         uid,
                         "int",
                         "error",
-                        "Conectá tu cuenta Ocean Pay primero.",
+                        "Conectá tu cuenta Surface primero.",
                     );
                     return;
                 }
@@ -11174,8 +11174,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 fromCurrency: from,
                                 toCurrency: to,
                                 amount,
@@ -11327,9 +11327,9 @@
             let _rechargeCurrency = "aquabux";
 
             function openRechargeModal() {
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
+                if (!(surfaceAuth && surfaceAuth.username)) {
                     showSystemMessage(
-                        "Conectá tu cuenta Ocean Pay primero para recargar.",
+                        "Conectá tu cuenta Surface primero para recargar.",
                     );
                     return;
                 }
@@ -11423,12 +11423,12 @@
 
             async function executeRecharge() {
                 if (
-                    !(oceanPayAuth && oceanPayAuth.username) ||
-                    !(oceanPayAuth && oceanPayAuth.password)
+                    !(surfaceAuth && surfaceAuth.username) ||
+                    !(surfaceAuth && surfaceAuth.password)
                 ) {
                     const s = document.getElementById("rechargeStatus");
                     if (s) {
-                        s.textContent = "Conectá tu cuenta Ocean Pay primero.";
+                        s.textContent = "Conectá tu cuenta Surface primero.";
                         s.className = "recharge-status error";
                     }
                     return;
@@ -11452,8 +11452,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 coralBitsAmount: _rechargePkg,
                                 currency: _rechargeCurrency,
                                 currencyCost: cost,
@@ -11530,7 +11530,7 @@
           <span class="tool-panel-icon">📊</span>
           <div>
             <div class="tool-panel-title">Estado de Cuenta</div>
-            <div class="tool-panel-sub">Estadísticas de tu cuenta Ocean Pay</div>
+            <div class="tool-panel-sub">Estadísticas de tu cuenta Surface</div>
           </div>
         </div>
         <div id="tool-ec-status-${uid}" class="tool-status"></div>
@@ -11541,14 +11541,14 @@
 
             async function executeEstadoCuenta(uid) {
                 if (
-                    !(oceanPayAuth && oceanPayAuth.username) ||
-                    !(oceanPayAuth && oceanPayAuth.password)
+                    !(surfaceAuth && surfaceAuth.username) ||
+                    !(surfaceAuth && surfaceAuth.password)
                 ) {
                     showToolStatus(
                         uid,
                         "ec",
                         "error",
-                        "Conectá tu cuenta Ocean Pay primero.",
+                        "Conectá tu cuenta Surface primero.",
                     );
                     return;
                 }
@@ -11558,14 +11558,14 @@
                 btn.textContent = "Consultando…";
                 btn.disabled = true;
                 await addToolThinkingMessage([
-                    "Accediendo a Ocean Pay…",
+                    "Accediendo a Surface…",
                     "Consultando saldos de divisas…",
                     "Recopilando estadísticas…",
                 ]);
                 try {
                     const creds = {
-                        username: oceanPayAuth.username,
-                        password: oceanPayAuth.password,
+                        username: surfaceAuth.username,
+                        password: surfaceAuth.password,
                     };
 
                     // Fetch all balances via check-balance (known working endpoint)
@@ -11677,7 +11677,7 @@
                         : "N/D";
 
                     const msg = [
-                        "**📊 Estado de tu cuenta Ocean Pay**",
+                        "**📊 Estado de tu cuenta Surface**",
                         "**@" + (stats.username || creds.username) + "**",
                         "",
                         "**— Saldos —**",
@@ -13603,13 +13603,13 @@
             }
 
             function confirmSopaLetras(uid) {
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
+                if (!(surfaceAuth && surfaceAuth.username)) {
                     const el = document.getElementById(
                         "tool-sopa-status-" + uid,
                     );
                     if (el) {
                         el.className = "tool-status-msg error";
-                        el.textContent = "Conectá tu cuenta Ocean Pay primero.";
+                        el.textContent = "Conectá tu cuenta Surface primero.";
                     }
                     return;
                 }
@@ -13714,8 +13714,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 tema,
                                 nombre,
                                 diseno,
@@ -13997,9 +13997,9 @@
             }
 
             function showSopaModifyConfirm(uid) {
-                if (!(oceanPayAuth && oceanPayAuth.username)) {
+                if (!(surfaceAuth && surfaceAuth.username)) {
                     addBotMessage(
-                        "⚠️ Necesitás conectar tu cuenta Ocean Pay para modificar la sopa.",
+                        "⚠️ Necesitás conectar tu cuenta Surface para modificar la sopa.",
                     );
                     return;
                 }
@@ -14069,8 +14069,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 tema: newTema,
                                 nombre: "",
                                 diseno,
@@ -15690,9 +15690,9 @@
             }
 
             async function editorSaveAndPay() {
-                if (!oceanPayAuth?.username) {
+                if (!surfaceAuth?.username) {
                     addBotMessage(
-                        "⚠️ Conectá tu cuenta Ocean Pay para guardar.",
+                        "⚠️ Conectá tu cuenta Surface para guardar.",
                     );
                     return;
                 }
@@ -16431,8 +16431,8 @@
             }
 
             async function edRegenSopa() {
-                if (!oceanPayAuth?.username) {
-                    edSetRegenStatus("Conectá Ocean Pay primero.", "error");
+                if (!surfaceAuth?.username) {
+                    edSetRegenStatus("Conectá Surface primero.", "error");
                     return;
                 }
                 if (coralBits < ED_REGEN_COST) {
@@ -16478,8 +16478,8 @@
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
-                                username: oceanPayAuth.username,
-                                password: oceanPayAuth.password,
+                                username: surfaceAuth.username,
+                                password: surfaceAuth.password,
                                 tema,
                                 nombre:
                                     document.getElementById("edTitle")?.value ||

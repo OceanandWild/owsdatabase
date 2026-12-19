@@ -130,8 +130,8 @@ namespace WilderGambit.Candy
         {
             get
             {
-                string name = OceanPayService.Instance != null
-                    ? OceanPayService.Instance.SavedUsername
+                string name = SurfaceService.Instance != null
+                    ? SurfaceService.Instance.SavedUsername
                     : "";
                 if (!string.IsNullOrEmpty(name)) return name.Trim();
 

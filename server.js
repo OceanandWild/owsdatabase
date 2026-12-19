@@ -294,6 +294,169 @@ const pool = new Pool(
     }
 );
 
+// Migración única de esquema: renombra tablas, columnas, secuencias, índices y
+// constraints legacy de la billetera al nombre actual (Surface) conservando
+// todos los datos. También migra el slug del proyecto en el catálogo.
+const legacyRe = 'ocean[ _-]?pay';
+function surfaceLegacyTextExpr(expr, replacement) {
+  const upper = replacement.toUpperCase();
+  return `regexp_replace(regexp_replace(regexp_replace(${expr}::text, 'Ocean[ _-]?Pay', '${replacement}', 'g'), 'OCEAN[ _-]?PAY', '${upper}', 'g'), '${legacyRe}', '${replacement}', 'gi')`;
+}
+
+async function migrateSurfaceCatalogTable(table) {
+  const colsRes = await pool.query(
+    `SELECT column_name, data_type FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position`,
+    [table]
+  );
+  const cols = colsRes.rows;
+  if (!cols.length) return;
+  const slugLike = new Set(['slug', 'url', 'github_folder', 'icon_url', 'banner_url', 'installer_url', 'repo']);
+  const textCols = cols
+    .filter((c) => ['text', 'character varying', 'character'].includes(c.data_type))
+    .map((c) => c.column_name);
+  const oldRows = await pool.query(
+    `SELECT slug FROM ${table} WHERE slug ~* $1 LIMIT 1`,
+    ['^' + legacyRe + '$']
+  );
+  const newRows = await pool.query(`SELECT 1 FROM ${table} WHERE slug = 'surface' LIMIT 1`);
+  const oldSlug = oldRows.rows[0]?.slug;
+
+  const redirectChildren = async () => {
+    let allOk = true;
+    const fks = await pool.query(
+      `SELECT c.conrelid::regclass::text AS tbl, a.attname AS col
+       FROM pg_constraint c
+       JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+       WHERE c.contype = 'f' AND c.confrelid = $1::regclass AND array_length(c.conkey, 1) = 1`,
+      [table]
+    );
+    for (const fk of fks.rows) {
+      await pool.query(
+        `UPDATE ${fk.tbl} SET "${fk.col}" = 'surface' WHERE "${fk.col}" = $1`,
+        [oldSlug]
+      ).catch((err) => { allOk = false; console.warn(`[Surface migration] No se pudo actualizar ${fk.tbl}.${fk.col}:`, err?.message); });
+    }
+    return allOk;
+  };
+
+  if (oldSlug && !newRows.rows.length) {
+    const colList = cols.map((c) => `"${c.column_name}"`).join(', ');
+    const selectExprs = cols.map((c) => {
+      if (c.column_name === 'slug') return "'surface'";
+      if (textCols.includes(c.column_name)) {
+        return surfaceLegacyTextExpr(`"${c.column_name}"`, slugLike.has(c.column_name) ? 'surface' : 'Surface');
+      }
+      return `"${c.column_name}"`;
+    }).join(', ');
+    await pool.query(
+      `INSERT INTO ${table} (${colList}) SELECT ${selectExprs} FROM ${table} WHERE slug = $1`,
+      [oldSlug]
+    );
+    const redirected = await redirectChildren();
+    if (redirected) {
+      await pool.query(`DELETE FROM ${table} WHERE slug = $1`, [oldSlug]).catch(() => {});
+    }
+  } else if (oldSlug && newRows.rows.length) {
+    const redirected = await redirectChildren();
+    if (redirected) {
+      await pool.query(`DELETE FROM ${table} WHERE slug = $1`, [oldSlug]).catch(() => {});
+    }
+  }
+
+  for (const col of textCols) {
+    const replacement = slugLike.has(col) ? 'surface' : 'Surface';
+    await pool.query(
+      `UPDATE ${table} SET "${col}" = ${surfaceLegacyTextExpr(`"${col}"`, replacement)} WHERE "${col}" ~* $1`,
+      [legacyRe]
+    ).catch((err) => console.warn(`[Surface migration] Texto ${table}.${col}:`, err?.message));
+  }
+  const jsonCols = cols.filter((c) => c.data_type === 'jsonb' || c.data_type === 'json').map((c) => c.column_name);
+  for (const col of jsonCols) {
+    await pool.query(
+      `UPDATE ${table} SET "${col}" = ${surfaceLegacyTextExpr(`"${col}"`, 'Surface')}::${cols.find((c) => c.column_name === col).data_type} WHERE "${col}"::text ~* $1`,
+      [legacyRe]
+    ).catch(() => {});
+  }
+}
+
+let surfaceLegacySchemaMigration = null;
+function ensureSurfaceLegacySchemaMigration() {
+  if (!surfaceLegacySchemaMigration) {
+    surfaceLegacySchemaMigration = (async () => {
+      try {
+        await pool.query(`
+          DO $$
+          DECLARE r RECORD; new_name TEXT;
+          BEGIN
+            FOR r IN
+              SELECT tablename AS name FROM pg_tables
+              WHERE schemaname = current_schema() AND tablename ~* '${legacyRe}'
+            LOOP
+              new_name := regexp_replace(r.name, '${legacyRe}', 'surface', 'gi');
+              IF NOT EXISTS (
+                SELECT 1 FROM pg_tables WHERE schemaname = current_schema() AND tablename = new_name
+              ) THEN
+                EXECUTE format('ALTER TABLE %I RENAME TO %I', r.name, new_name);
+              END IF;
+            END LOOP;
+            FOR r IN
+              SELECT sequencename AS name FROM pg_sequences
+              WHERE schemaname = current_schema() AND sequencename ~* '${legacyRe}'
+            LOOP
+              new_name := regexp_replace(r.name, '${legacyRe}', 'surface', 'gi');
+              IF NOT EXISTS (
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = new_name
+              ) THEN
+                EXECUTE format('ALTER SEQUENCE %I RENAME TO %I', r.name, new_name);
+              END IF;
+            END LOOP;
+            FOR r IN
+              SELECT indexname AS name FROM pg_indexes
+              WHERE schemaname = current_schema() AND indexname ~* '${legacyRe}'
+            LOOP
+              new_name := regexp_replace(r.name, '${legacyRe}', 'surface', 'gi');
+              IF NOT EXISTS (
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = new_name
+              ) THEN
+                EXECUTE format('ALTER INDEX %I RENAME TO %I', r.name, new_name);
+              END IF;
+            END LOOP;
+            FOR r IN
+              SELECT table_name, column_name AS name FROM information_schema.columns
+              WHERE table_schema = current_schema() AND column_name ~* '${legacyRe}'
+            LOOP
+              new_name := regexp_replace(r.name, '${legacyRe}', 'surface', 'gi');
+              EXECUTE format('ALTER TABLE %I RENAME COLUMN %I TO %I', r.table_name, r.name, new_name);
+            END LOOP;
+            FOR r IN
+              SELECT c.conrelid::regclass AS tbl, c.conname AS name
+              FROM pg_constraint c
+              JOIN pg_namespace n ON n.oid = c.connamespace
+              WHERE n.nspname = current_schema() AND c.conname ~* '${legacyRe}'
+            LOOP
+              new_name := regexp_replace(r.name, '${legacyRe}', 'surface', 'gi');
+              EXECUTE format('ALTER TABLE %s RENAME CONSTRAINT %I TO %I', r.tbl, r.name, new_name);
+            END LOOP;
+          END $$;
+        `);
+      } catch (err) {
+        console.error('Error en migración de esquema legacy a Surface:', err?.message || err);
+      }
+      for (const table of ['ows_projects', 'ows_admin_projects']) {
+        try {
+          await migrateSurfaceCatalogTable(table);
+        } catch (err) {
+          console.error(`[Surface migration] Catálogo ${table}:`, err?.message || err);
+        }
+      }
+    })();
+  }
+  return surfaceLegacySchemaMigration;
+}
+
 // Ensure database has is_edited column in reviews table
 pool.query(`
   ALTER TABLE ows_store_project_reviews 
@@ -412,28 +575,28 @@ app.use((err, req, res, next) => {
 
 const ENABLE_LEGACY_BALANCE_RESCUE = process.env.OP_LEGACY_BALANCE_RESCUE === '1';
 const DISABLE_OWS_REWORK_RESTRICTION = process.env.DISABLE_OWS_REWORK_RESTRICTION === '1';
-const USER_WALLET_TABLE = 'ocean_pay_user_balances';
+const USER_WALLET_TABLE = 'surface_user_balances';
 const UNIFIED_WALLET_CURRENCIES = [
   'tides',   // Divisa Premium OWS
   'gambits'  // Wilder Gambit — divisa exclusiva del juego
 ];
 
-let oceanPayTwoFactorTablesReady = false;
+let surfaceTwoFactorTablesReady = false;
 
-async function ensureOceanPayTwoFactorTables() {
-  if (oceanPayTwoFactorTablesReady) return;
+async function ensureSurfaceTwoFactorTables() {
+  if (surfaceTwoFactorTablesReady) return;
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS ocean_pay_security_settings (
-      user_id BIGINT PRIMARY KEY REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+    CREATE TABLE IF NOT EXISTS surface_security_settings (
+      user_id BIGINT PRIMARY KEY REFERENCES surface_users(id) ON DELETE CASCADE,
       two_factor_enabled BOOLEAN NOT NULL DEFAULT false,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS ocean_pay_ows_two_factor_challenges (
+    CREATE TABLE IF NOT EXISTS surface_ows_two_factor_challenges (
       id BIGSERIAL PRIMARY KEY,
       challenge_id TEXT NOT NULL UNIQUE,
-      user_id BIGINT NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id BIGINT NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       code TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
       requested_from TEXT NOT NULL DEFAULT 'ows-store',
@@ -444,16 +607,16 @@ async function ensureOceanPayTwoFactorTables() {
   `);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_op_2fa_challenges_user_status
-      ON ocean_pay_ows_two_factor_challenges(user_id, status, expires_at DESC)
+      ON surface_ows_two_factor_challenges(user_id, status, expires_at DESC)
   `);
-  oceanPayTwoFactorTablesReady = true;
+  surfaceTwoFactorTablesReady = true;
 }
 
-async function getOceanPayTwoFactorEnabled(userId) {
-  await ensureOceanPayTwoFactorTables();
+async function getSurfaceTwoFactorEnabled(userId) {
+  await ensureSurfaceTwoFactorTables();
   const { rows } = await pool.query(
     `SELECT two_factor_enabled
-     FROM ocean_pay_security_settings
+     FROM surface_security_settings
      WHERE user_id = $1
      LIMIT 1`,
     [userId]
@@ -461,13 +624,13 @@ async function getOceanPayTwoFactorEnabled(userId) {
   return rows.length ? !!rows[0].two_factor_enabled : false;
 }
 
-function getOceanPayTokenFromRequest(req) {
+function getSurfaceTokenFromRequest(req) {
   const auth = String(req.headers.authorization || '');
   if (!auth.toLowerCase().startsWith('bearer ')) return '';
   return auth.slice(7).trim();
 }
 
-function decodeOceanPayTokenOrNull(token) {
+function decodeSurfaceTokenOrNull(token) {
   if (!token) return null;
   try {
     return jwt.verify(token, getStudioSecret());
@@ -480,8 +643,8 @@ async function ensureOceanAiDmTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS ocean_ai_dm_messages (
       id             BIGSERIAL PRIMARY KEY,
-      from_user_id   INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
-      to_user_id     INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      from_user_id   INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
+      to_user_id     INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       from_username  TEXT NOT NULL,
       to_username    TEXT NOT NULL,
       body           TEXT NOT NULL,
@@ -498,43 +661,43 @@ async function ensureOceanAiDmTables() {
   `);
 }
 
-async function getOceanPayAuthedUserFromRequest(req) {
-  const token = getOceanPayTokenFromRequest(req);
-  const decoded = decodeOceanPayTokenOrNull(token);
+async function getSurfaceAuthedUserFromRequest(req) {
+  const token = getSurfaceTokenFromRequest(req);
+  const decoded = decodeSurfaceTokenOrNull(token);
   if (!decoded) return null;
   const userId = Number(decoded.id || decoded.uid || decoded.sub || 0);
   if (!userId) return null;
   const { rows } = await pool.query(
-    `SELECT id, username FROM ocean_pay_users WHERE id = $1 LIMIT 1`,
+    `SELECT id, username FROM surface_users WHERE id = $1 LIMIT 1`,
     [userId]
   );
   return rows[0] || null;
 }
 
-async function buildOceanPayLoginPayload(opUser) {
+async function buildSurfaceLoginPayload(opUser) {
   const secret = getStudioSecret();
   const token = jwt.sign({ id: opUser.id, uid: opUser.id, username: opUser.username }, secret, { expiresIn: '30d' });
 
-  const { rows: existingCards } = await pool.query('SELECT id FROM ocean_pay_cards WHERE user_id = $1', [opUser.id]);
+  const { rows: existingCards } = await pool.query('SELECT id FROM surface_cards WHERE user_id = $1', [opUser.id]);
   if (existingCards.length === 0) {
     const cardNumber = '4000' + Math.random().toString().slice(2, 14);
     const cvv = Math.floor(100 + Math.random() * 900).toString();
     const expiryDate = '12/28';
     await pool.query(
-      'INSERT INTO ocean_pay_cards (user_id, card_number, cvv, expiry_date, is_primary, card_name) VALUES ($1, $2, $3, $4, true, $5)',
+      'INSERT INTO surface_cards (user_id, card_number, cvv, expiry_date, is_primary, card_name) VALUES ($1, $2, $3, $4, true, $5)',
       [opUser.id, cardNumber, cvv, expiryDate, 'Tarjeta Principal']
     );
   } else {
     await pool.query(`
-      UPDATE ocean_pay_cards SET is_primary = true
-      WHERE id = (SELECT MIN(id) FROM ocean_pay_cards WHERE user_id = $1)
-      AND NOT EXISTS (SELECT 1 FROM ocean_pay_cards WHERE user_id = $1 AND is_primary = true)
+      UPDATE surface_cards SET is_primary = true
+      WHERE id = (SELECT MIN(id) FROM surface_cards WHERE user_id = $1)
+      AND NOT EXISTS (SELECT 1 FROM surface_cards WHERE user_id = $1 AND is_primary = true)
     `, [opUser.id]);
   }
 
   const { rows: cardRows } = await pool.query(
     `SELECT c.id, c.card_number, c.cvv, c.expiry_date, c.is_active, c.is_primary, c.card_name, c.balances
-     FROM ocean_pay_cards c WHERE c.user_id = $1`,
+     FROM surface_cards c WHERE c.user_id = $1`,
     [opUser.id]
   );
 
@@ -554,7 +717,7 @@ async function buildOceanPayLoginPayload(opUser) {
   const aquabuxBalance = Math.max(totalAquabux, parseFloat(opUser.aquabux || 0));
   const totalWildCredits = cardsWithBalances.reduce((sum, card) => sum + parseFloat(card.balances?.wildcredits || 0), 0);
 
-  const twoFactorEnabled = await getOceanPayTwoFactorEnabled(opUser.id);
+  const twoFactorEnabled = await getSurfaceTwoFactorEnabled(opUser.id);
 
   return {
     success: true,
@@ -573,28 +736,28 @@ async function buildOceanPayLoginPayload(opUser) {
   };
 }
 
-// --- Ocean Pay Authentication ---
-app.post(['/surface/register', '/ocean-pay/register'], async (req, res) => {
+// --- Surface Authentication ---
+app.post('/surface/register', async (req, res) => {
   const { username, password } = req.body;
   if (!username || !password) return res.status(400).json({ error: 'Faltan datos' });
 
   try {
-    // Check if user exists in OCEAN PAY USERS (Primary Source)
-    const existing = await pool.query('SELECT * FROM ocean_pay_users WHERE username = $1', [username]);
+    // Check if user exists in SURFACE USERS (Primary Source)
+    const existing = await pool.query('SELECT * FROM surface_users WHERE username = $1', [username]);
     if (existing.rows.length > 0) {
-      return res.status(400).json({ error: 'El usuario ya existe en Ocean Pay. Intenta iniciar sesión.' });
+      return res.status(400).json({ error: 'El usuario ya existe en Surface. Intenta iniciar sesión.' });
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
     const userUniqueId = generateUserUniqueId();
 
-    // Insert into ocean_pay_users
+    // Insert into surface_users
     // We assume the table has a password column. If not, this might fail, but it's the requested source.
     // We add error handling for missing column to be safe.
     try {
       // Usar pwd_hash que es el est??ndar en la DB
       const newUser = await pool.query(
-        'INSERT INTO ocean_pay_users (username, unique_id, pwd_hash, aquabux, ecoxionums, appbux) VALUES ($1, $2, $3, 0, 0, 0) RETURNING *',
+        'INSERT INTO surface_users (username, unique_id, pwd_hash, aquabux, ecoxionums, appbux) VALUES ($1, $2, $3, 0, 0, 0) RETURNING *',
         [username, userUniqueId, passwordHash]
       );
       const opUser = newUser.rows[0];
@@ -610,9 +773,9 @@ app.post(['/surface/register', '/ocean-pay/register'], async (req, res) => {
       });
     } catch (dbErr) {
       // Fallback for schema mismatch (e.g. if password column missing)
-      console.error("DB Error in OceanPay Register:", dbErr);
+      console.error("DB Error in Surface Register:", dbErr);
       if (dbErr.code === '42703') { // Undefined column 'password'
-        return res.status(500).json({ error: 'Error de sistema: La tabla de Ocean Pay no soporta contraseñas aún.' });
+        return res.status(500).json({ error: 'Error de sistema: La tabla de Surface no soporta contraseñas aún.' });
       }
       throw dbErr;
     }
@@ -626,7 +789,7 @@ app.post(['/surface/register', '/ocean-pay/register'], async (req, res) => {
 // Endpoint to get current user info (AquaBux, etc.)
 // [DUPLICATE ENDPOINT REMOVED] - Redirecting to line ~10663 implementation
 
-app.post(['/surface/login', '/ocean-pay/login'], async (req, res) => {
+app.post('/surface/login', async (req, res) => {
   let { username, password, client } = req.body;
 
   username = username?.trim();
@@ -638,18 +801,18 @@ app.post(['/surface/login', '/ocean-pay/login'], async (req, res) => {
   try {
     console.log(`Login attempt for: "${username}"`);
 
-    // CASE INSENSITIVE SEARCH in ocean_pay_users
-    const opRes = await pool.query('SELECT * FROM ocean_pay_users WHERE LOWER(username) = LOWER($1)', [username]);
+    // CASE INSENSITIVE SEARCH in surface_users
+    const opRes = await pool.query('SELECT * FROM surface_users WHERE LOWER(username) = LOWER($1)', [username]);
     let opUser = opRes.rows[0];
 
     if (!opUser) {
       // Debug fallback: Is it in users_nat? (Just to inform user, not to log in if strict)
       const natCheck = await pool.query('SELECT * FROM users_nat WHERE LOWER(username) = LOWER($1)', [username]);
       if (natCheck.rows.length > 0) {
-        console.log(`User ${username} found in users_nat but NOT ocean_pay_users.`);
-        return res.status(404).json({ error: 'Usuario encontrado en sistema antiguo (users_nat) pero no en Ocean Pay. Contacta soporte.' });
+        console.log(`User ${username} found in users_nat but NOT surface_users.`);
+        return res.status(404).json({ error: 'Usuario encontrado en sistema antiguo (users_nat) pero no en Surface. Contacta soporte.' });
       }
-      return res.status(404).json({ error: 'Usuario no encontrado en Ocean Pay.' });
+      return res.status(404).json({ error: 'Usuario no encontrado en Surface.' });
     }
 
     // Resolve password field
@@ -668,7 +831,7 @@ app.post(['/surface/login', '/ocean-pay/login'], async (req, res) => {
 
       // Update DB so next time it works normally
       try {
-        await pool.query('UPDATE ocean_pay_users SET password = $1 WHERE id = $2', [newHash, opUser.id]);
+        await pool.query('UPDATE surface_users SET password = $1 WHERE id = $2', [newHash, opUser.id]);
       } catch (updErr) {
         console.error('Recovery Update Failed:', updErr);
       }
@@ -682,20 +845,20 @@ app.post(['/surface/login', '/ocean-pay/login'], async (req, res) => {
         match = true;
         // Optional: Upgrade to hash if plain text matched?
         // const newHash = await bcrypt.hash(password, 10);
-        // await pool.query('UPDATE ocean_pay_users SET password = $1 WHERE id = $2', [newHash, opUser.id]);
+        // await pool.query('UPDATE surface_users SET password = $1 WHERE id = $2', [newHash, opUser.id]);
       }
     } else {
       console.log(`User ${username} has no password set in DB.`);
     }
 
     if (match) {
-      const twoFactorEnabled = await getOceanPayTwoFactorEnabled(opUser.id);
+      const twoFactorEnabled = await getSurfaceTwoFactorEnabled(opUser.id);
       const requiresOwsStoreTwoFactor = twoFactorEnabled && client === 'ows-store';
 
       if (requiresOwsStoreTwoFactor) {
-        await ensureOceanPayTwoFactorTables();
+        await ensureSurfaceTwoFactorTables();
         await pool.query(
-          `UPDATE ocean_pay_ows_two_factor_challenges
+          `UPDATE surface_ows_two_factor_challenges
            SET status = 'expired'
            WHERE user_id = $1
              AND status = 'pending'
@@ -705,7 +868,7 @@ app.post(['/surface/login', '/ocean-pay/login'], async (req, res) => {
         const challengeId = crypto.randomUUID();
         const code = String(crypto.randomInt(100000, 1000000));
         await pool.query(
-          `INSERT INTO ocean_pay_ows_two_factor_challenges (challenge_id, user_id, code, status, requested_from, expires_at)
+          `INSERT INTO surface_ows_two_factor_challenges (challenge_id, user_id, code, status, requested_from, expires_at)
            VALUES ($1, $2, $3, 'pending', 'ows-store', NOW() + INTERVAL '10 minutes')`,
           [challengeId, opUser.id, code]
         );
@@ -718,7 +881,7 @@ app.post(['/surface/login', '/ocean-pay/login'], async (req, res) => {
         });
       }
 
-      const payload = await buildOceanPayLoginPayload(opUser);
+      const payload = await buildSurfaceLoginPayload(opUser);
       return res.json(payload);
     } else {
       return res.status(401).json({ error: 'Contraseña incorrecta.' });
@@ -736,7 +899,7 @@ app.post(['/surface/login', '/ocean-pay/login'], async (req, res) => {
 
 // === REFRESH TOKEN ENDPOINT ===
 // Allows clients to silently renew an expired JWT within a 30-day grace window
-app.post('/ocean-pay/refresh-token', async (req, res) => {
+app.post('/surface/refresh-token', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader) return res.status(401).json({ error: 'Token requerido' });
@@ -763,7 +926,7 @@ app.post('/ocean-pay/refresh-token', async (req, res) => {
 
     // Verify user still exists in DB
     const userId = decoded.id || decoded.uid;
-    const { rows } = await pool.query('SELECT id, username FROM ocean_pay_users WHERE id = $1', [userId]);
+    const { rows } = await pool.query('SELECT id, username FROM surface_users WHERE id = $1', [userId]);
     if (rows.length === 0) {
       return res.status(401).json({ error: 'Usuario no encontrado', code: 'USER_NOT_FOUND' });
     }
@@ -859,41 +1022,41 @@ app.post('/tigertasks/auth/login', async (req, res) => {
   }
 });
 
-app.post('/tigertasks/link/oceanpay', async (req, res) => {
+app.post('/tigertasks/link/surface', async (req, res) => {
   const tigerUser = getTigerTasksUserFromAuthHeader(req.headers.authorization);
   if (!tigerUser) return res.status(401).json({ error: 'Token Tiger Tasks requerido' });
   const oceanUsername = String(req.body?.oceanUsername || '').trim();
   const oceanPassword = String(req.body?.oceanPassword || '').trim();
-  if (!oceanUsername || !oceanPassword) return res.status(400).json({ error: 'Credenciales de Ocean Pay requeridas' });
+  if (!oceanUsername || !oceanPassword) return res.status(400).json({ error: 'Credenciales de Surface requeridas' });
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const { rows: opRows } = await client.query(
-      'SELECT id, username, pwd_hash FROM ocean_pay_users WHERE LOWER(username)=LOWER($1) LIMIT 1',
+      'SELECT id, username, pwd_hash FROM surface_users WHERE LOWER(username)=LOWER($1) LIMIT 1',
       [oceanUsername]
     );
     if (!opRows.length) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Cuenta Ocean Pay no encontrada' });
+      return res.status(404).json({ error: 'Cuenta Surface no encontrada' });
     }
     const opUser = opRows[0];
     const ok = await bcrypt.compare(oceanPassword, String(opUser.pwd_hash || ''));
     if (!ok) {
       await client.query('ROLLBACK');
-      return res.status(401).json({ error: 'Contrase?a de Ocean Pay incorrecta' });
+      return res.status(401).json({ error: 'Contrase?a de Surface incorrecta' });
     }
 
     await client.query(
-      `INSERT INTO tiger_tasks_oceanpay_links (tiger_user_id, ocean_pay_user_id)
+      `INSERT INTO tiger_tasks_surface_links (tiger_user_id, surface_user_id)
        VALUES ($1, $2)
        ON CONFLICT (tiger_user_id)
-       DO UPDATE SET ocean_pay_user_id = EXCLUDED.ocean_pay_user_id, linked_at = NOW()`,
+       DO UPDATE SET surface_user_id = EXCLUDED.surface_user_id, linked_at = NOW()`,
       [tigerUser.id, opUser.id]
     );
     await client.query('COMMIT');
 
-    const oceanPayToken = jwt.sign(
+    const surfaceToken = jwt.sign(
       { id: opUser.id, uid: opUser.id, username: opUser.username },
       getStudioSecret(),
       { expiresIn: '30d' }
@@ -901,13 +1064,13 @@ app.post('/tigertasks/link/oceanpay', async (req, res) => {
 
     res.json({
       success: true,
-      oceanPayToken,
-      oceanPayUser: { id: opUser.id, username: opUser.username }
+      surfaceToken,
+      surfaceUser: { id: opUser.id, username: opUser.username }
     });
   } catch (e) {
     await client.query('ROLLBACK');
-    console.error('TigerTasks link OceanPay error:', e);
-    res.status(500).json({ error: 'No se pudo vincular Ocean Pay' });
+    console.error('TigerTasks link Surface error:', e);
+    res.status(500).json({ error: 'No se pudo vincular Surface' });
   } finally {
     client.release();
   }
@@ -1258,9 +1421,9 @@ async function ensureTigerAdminTables() {
       project_id VARCHAR(48) NOT NULL,
       project_name VARCHAR(120) NOT NULL,
       project_color VARCHAR(7),
-      owner_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      owner_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       owner_username VARCHAR(60) NOT NULL,
-      invitee_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      invitee_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       invitee_username VARCHAR(60) NOT NULL,
       role VARCHAR(20) NOT NULL DEFAULT 'member',
       status VARCHAR(20) NOT NULL DEFAULT 'pending',
@@ -1275,7 +1438,7 @@ async function ensureTigerAdminTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS tiger_tasks_admin_notifications (
       id SERIAL PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       kind VARCHAR(40) NOT NULL,
       title VARCHAR(140) NOT NULL,
       message VARCHAR(420),
@@ -1368,14 +1531,14 @@ async function tigerAdminNotify(client, options) {
 
 async function tigerAdminFindUser(username) {
   const { rows } = await pool.query(
-    'SELECT id, username FROM ocean_pay_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
+    'SELECT id, username FROM surface_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
     [String(username || '').trim().replace(/^@/, '')]
   );
   return rows[0] || null;
 }
 
 app.get('/tigertasks/state', async (req, res) => {
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
   if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
 
   try {
@@ -1402,7 +1565,7 @@ app.get('/tigertasks/state', async (req, res) => {
 });
 
 app.put('/tigertasks/state', async (req, res) => {
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
   if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
 
   try {
@@ -1424,7 +1587,7 @@ app.put('/tigertasks/state', async (req, res) => {
 
 
 app.get('/tigertasks/admin/overview', async (req, res) => {
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
   if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
 
   try {
@@ -1448,7 +1611,7 @@ app.get('/tigertasks/admin/overview', async (req, res) => {
 });
 
 app.post('/tigertasks/admin/invitations', async (req, res) => {
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
   if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
 
   const projectId = tigerTasksText(req.body && req.body.projectId, 48);
@@ -1467,7 +1630,7 @@ app.post('/tigertasks/admin/invitations', async (req, res) => {
   try {
     await ensureTigerAdminTables();
     const { rows: ownerRows } = await pool.query(
-      'SELECT id, username FROM ocean_pay_users WHERE id = $1 LIMIT 1',
+      'SELECT id, username FROM surface_users WHERE id = $1 LIMIT 1',
       [userId]
     );
     const ownerUser = ownerRows[0];
@@ -1545,7 +1708,7 @@ app.post('/tigertasks/admin/invitations', async (req, res) => {
 });
 
 app.post('/tigertasks/admin/invitations/:id/respond', async (req, res) => {
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
   if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
 
   const inviteId = Number(req.params.id);
@@ -1604,7 +1767,7 @@ app.post('/tigertasks/admin/invitations/:id/respond', async (req, res) => {
 });
 
 app.delete('/tigertasks/admin/invitations/:id', async (req, res) => {
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
   if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
 
   const inviteId = Number(req.params.id);
@@ -1661,7 +1824,7 @@ app.delete('/tigertasks/admin/invitations/:id', async (req, res) => {
 });
 
 app.patch('/tigertasks/admin/invitations/:id/access', async (req, res) => {
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
   if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
 
   const inviteId = Number(req.params.id);
@@ -1723,7 +1886,7 @@ app.patch('/tigertasks/admin/invitations/:id/access', async (req, res) => {
 });
 
 app.post('/tigertasks/admin/notifications/read', async (req, res) => {
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
   if (!userId) return res.status(401).json({ error: 'Inicia sesion con Surface' });
 
   try {
@@ -1768,11 +1931,11 @@ app.post('/ocean-ai/dm/send', async (req, res) => {
   const client = await pool.connect();
   try {
     await ensureOceanAiDmTables();
-    const fromUser = await resolveOceanPayUserByCredentials(client, username, password);
+    const fromUser = await resolveSurfaceUserByCredentials(client, username, password);
     if (!fromUser) return res.status(401).json({ error: 'Credenciales inválidas' });
 
     const { rows: toRows } = await client.query(
-      'SELECT id, username FROM ocean_pay_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
+      'SELECT id, username FROM surface_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
       [toUsername]
     );
     const toUser = toRows[0];
@@ -1804,7 +1967,7 @@ app.post('/ocean-ai/dm/poll', async (req, res) => {
   const client = await pool.connect();
   try {
     await ensureOceanAiDmTables();
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) return res.status(401).json({ error: 'Credenciales inválidas' });
 
     const safeSince = Number.isFinite(sinceId) && sinceId > 0 ? sinceId : 0;
@@ -1852,7 +2015,7 @@ function getLocalProjectVersion(relPath, fallback = '0.0.0') {
   }
 }
 
-const OCEAN_PAY_LOCAL_VERSION = getLocalProjectVersion('Ocean Pay/package.json', '0.0.0');
+const SURFACE_LOCAL_VERSION = getLocalProjectVersion('Surface/package.json', '0.0.0');
 
 /* ========== OWS STORE HELPERS (SEED + CHANGELOG SYNC) ========== */
 // Secreto estático propio del panel OWS (header x-ows-admin-token). A
@@ -1864,7 +2027,7 @@ const OWS_PROJECT_RELEASE_SOURCES = [
   { slug: 'ows-store', name: 'OWS Store', repo: 'OceanandWild/owsdatabase', defaultPlatforms: ['windows', 'android'] },
   { slug: 'wildweapon-mayhem', name: 'WildWeapon Mayhem', repo: 'OceanandWild/wildweapon-mayhem', defaultPlatforms: ['windows'] },
   { slug: 'savagespaceanimals', name: 'Savage Space Animals', repo: 'OceanandWild/savagespaceanimals', defaultPlatforms: ['windows'] },
-  { slug: 'oceanpay', name: 'Ocean Pay', repo: 'OceanandWild/oceanpay', defaultPlatforms: ['windows'] },
+  { slug: 'surface', name: 'Surface', repo: 'OceanandWild/surface', defaultPlatforms: ['windows'] },
   { slug: 'floretshop', name: 'Floret Shop', repo: 'OceanandWild/floretshop', defaultPlatforms: ['windows', 'android'] },
   { slug: 'wildtransfer', name: 'WildTransfer', repo: 'OceanandWild/wildtransfer', defaultPlatforms: ['windows', 'android'] },
   { slug: 'velocity-surge', name: 'Velocity Surge', repo: 'OceanandWild/velocity-surge', defaultPlatforms: ['windows'] },
@@ -2802,7 +2965,7 @@ async function ensureOwsStoreProjectsSeedData() {
             ? `${p.name} se publicara proximamente en OWS Store.`
             : `${p.name} disponible en OWS Store.`,
           url: `https://github.com/${p.repo}/releases/latest`,
-          version: p.slug === 'oceanpay' ? OCEAN_PAY_LOCAL_VERSION : '0.0.0',
+          version: p.slug === 'surface' ? SURFACE_LOCAL_VERSION : '0.0.0',
           status: isForcedComingSoon ? 'coming_soon' : 'launched',
           release_date: null,
           metadata: {
@@ -3211,7 +3374,7 @@ async function ensureOwsAdminProjectsSeedData() {
     'natbee': 'NatBee',
     'naturepedia': 'Naturepedia',
     'ocean-cinemas': 'Ocean Cinemas',
-    'oceanpay': 'Ocean Pay',
+    'surface': 'Surface',
     'savagespaceanimals': 'Savage Space Animals',
     'velocity-surge': 'Velocity Surge',
     'wild-destiny': 'Wild Destiny',
@@ -4048,6 +4211,7 @@ async function migrateLegacyOwsNewsUpdatesToTimeline() {
 }
 
 async function runDatabaseMigrations() {
+  await ensureSurfaceLegacySchemaMigration();
   console.log('Ã°Å¸â€â€ž Ejecutando migraciones de base de datos...');
 
   try {
@@ -4223,30 +4387,30 @@ async function runDatabaseMigrations() {
         OR reviewed_user_id NOT IN (SELECT id FROM users_nat)
     `).catch(() => { });
 
-    // 5. Agregar columna unique_id a ocean_pay_users si no existe
+    // 5. Agregar columna unique_id a surface_users si no existe
     await pool.query(`
-      ALTER TABLE ocean_pay_users 
+      ALTER TABLE surface_users 
       ADD COLUMN IF NOT EXISTS unique_id VARCHAR(100)
-    `).catch(() => console.log('Ã¢Å¡Â  Columna unique_id ya existe en ocean_pay_users'));
+    `).catch(() => console.log('Ã¢Å¡Â  Columna unique_id ya existe en surface_users'));
 
     // 5.1 Ocean AI Identity: role + availability + models
     await pool.query(`
-      ALTER TABLE ocean_pay_users
+      ALTER TABLE surface_users
       ADD COLUMN IF NOT EXISTS ocean_ai_role TEXT DEFAULT 'user',
       ADD COLUMN IF NOT EXISTS ocean_ai_available BOOLEAN DEFAULT false,
       ADD COLUMN IF NOT EXISTS ocean_ai_models JSONB DEFAULT '[]'::jsonb,
       ADD COLUMN IF NOT EXISTS ocean_ai_default_model TEXT DEFAULT 'dolphin10',
       ADD COLUMN IF NOT EXISTS ocean_ai_model_meta JSONB DEFAULT '{}'::jsonb,
       ADD COLUMN IF NOT EXISTS ocean_ai_status_message TEXT DEFAULT ''
-    `).catch(() => console.log('Ã¢Å¡Â  Columnas Ocean AI ya existen en ocean_pay_users'));
+    `).catch(() => console.log('Ã¢Å¡Â  Columnas Ocean AI ya existen en surface_users'));
 
     // 6. Agregar columnas de monedas si no existen
     await pool.query(`
-      ALTER TABLE ocean_pay_users 
+      ALTER TABLE surface_users 
       ADD COLUMN IF NOT EXISTS ecoxionums INTEGER DEFAULT 0,
       ADD COLUMN IF NOT EXISTS aquabux INTEGER DEFAULT 0,
       ADD COLUMN IF NOT EXISTS appbux INTEGER DEFAULT 0
-    `).catch(() => console.log('Ã¢Å¡Â  Columnas de monedas ya existen en ocean_pay_users'));
+    `).catch(() => console.log('Ã¢Å¡Â  Columnas de monedas ya existen en surface_users'));
 
     // 7. Fix command_limit_extensions foreign key and data type
     await pool.query(`
@@ -4262,20 +4426,20 @@ async function runDatabaseMigrations() {
           ALTER TABLE command_limit_extensions ALTER COLUMN user_id TYPE INTEGER USING (user_id::integer);
         END IF;
 
-        -- Add correct foreign key to ocean_pay_users
+        -- Add correct foreign key to surface_users
         IF NOT EXISTS (SELECT 1 FROM information_schema.table_constraints WHERE constraint_name = 'command_limit_extensions_user_id_ocean_fkey') THEN
           ALTER TABLE command_limit_extensions 
           ADD CONSTRAINT command_limit_extensions_user_id_ocean_fkey 
-          FOREIGN KEY (user_id) REFERENCES ocean_pay_users(id) ON DELETE CASCADE;
+          FOREIGN KEY (user_id) REFERENCES surface_users(id) ON DELETE CASCADE;
         END IF;
       END $$;
     `).catch(err => console.log('Ã¢Å¡Â  Aviso: MigraciÃ³n command_limit_extensions:', err.message));
 
-    // 8. Crear tabla ocean_pay_cards si no existe
+    // 8. Crear tabla surface_cards si no existe
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_cards (
+      CREATE TABLE IF NOT EXISTS surface_cards (
         id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
         card_number VARCHAR(16) NOT NULL UNIQUE,
         cvv VARCHAR(3) NOT NULL,
         expiry_date VARCHAR(5) NOT NULL,
@@ -4284,22 +4448,22 @@ async function runDatabaseMigrations() {
         card_name VARCHAR(50) DEFAULT 'Mi Tarjeta',
         created_at TIMESTAMP DEFAULT NOW()
       )
-    `).catch(() => console.log('Ã¢Å¡Â  Tabla ocean_pay_cards ya existe'));
+    `).catch(() => console.log('Ã¢Å¡Â  Tabla surface_cards ya existe'));
 
-    // 9. Agregar columna balances (JSONB) a ocean_pay_cards para multisaldo flexible
+    // 9. Agregar columna balances (JSONB) a surface_cards para multisaldo flexible
     await pool.query(`
-      ALTER TABLE ocean_pay_cards 
+      ALTER TABLE surface_cards 
       ADD COLUMN IF NOT EXISTS balances JSONB DEFAULT '{}'
-    `).catch(() => console.log('Ã¢Å¡Â  Columna balances ya existe en ocean_pay_cards'));
+    `).catch(() => console.log('Ã¢Å¡Â  Columna balances ya existe en surface_cards'));
 
     // 2.4 Migraciones legacy de saldos (solo si se habilita explicitamente por entorno)
     if (ENABLE_LEGACY_BALANCE_RESCUE) {
       console.log('Ejecutando migracion legacy de saldos Ecoxionums...');
       try {
         await pool.query(`
-          UPDATE ocean_pay_cards opc
+          UPDATE surface_cards opc
           SET balances = jsonb_set(COALESCE(opc.balances, '{}'::jsonb), '{ecoxionums}', to_jsonb((m.value)::numeric))
-          FROM ocean_pay_metadata m
+          FROM surface_metadata m
           WHERE opc.user_id = m.user_id
             AND m.key = 'ecoxionums'
             AND opc.is_primary = true
@@ -4308,9 +4472,9 @@ async function runDatabaseMigrations() {
         `);
 
         await pool.query(`
-          UPDATE ocean_pay_cards opc
+          UPDATE surface_cards opc
           SET balances = jsonb_set(COALESCE(opc.balances, '{}'::jsonb), '{ecoxionums}', to_jsonb(u.ecoxionums))
-          FROM ocean_pay_users u
+          FROM surface_users u
           WHERE opc.user_id = u.id
             AND opc.is_primary = true
             AND (opc.balances->>'ecoxionums' IS NULL OR (opc.balances->>'ecoxionums')::numeric = 0)
@@ -4326,7 +4490,7 @@ async function runDatabaseMigrations() {
     // 2.5. Asegurar 500 VoltBits de cortesia para Velocity Surge
     try {
       await pool.query(`
-        UPDATE ocean_pay_cards
+        UPDATE surface_cards
         SET balances = jsonb_set(COALESCE(balances, '{}'::jsonb), '{voltbit}', '500'::jsonb)
         WHERE is_primary = true
           AND (balances->>'voltbit' IS NULL OR (balances->>'voltbit')::numeric = 0)
@@ -4339,12 +4503,12 @@ async function runDatabaseMigrations() {
     // 2.6. Asegurar MayhemCoins para WildWeapon Mayhem
     try {
       await pool.query(`
-        INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+        INSERT INTO surface_card_balances (card_id, currency_type, amount)
         SELECT c.id, 'mayhemcoins', 0
-        FROM ocean_pay_cards c
+        FROM surface_cards c
         WHERE c.is_primary = true
           AND NOT EXISTS (
-            SELECT 1 FROM ocean_pay_card_balances
+            SELECT 1 FROM surface_card_balances
             WHERE card_id = c.id AND currency_type = 'mayhemcoins'
           )
         ON CONFLICT (card_id, currency_type) DO NOTHING
@@ -4361,29 +4525,29 @@ async function runDatabaseMigrations() {
         const metaKeys = ['wildcredits', 'wildgems', 'ecobooks', 'amber', 'nxb', 'voltbit', 'appbux', 'ecotokens', 'ecobits'];
         for (const key of metaKeys) {
           await pool.query(`
-            INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+            INSERT INTO surface_card_balances (card_id, currency_type, amount)
             SELECT c.id, '${key}', GREATEST(
               COALESCE((m.value)::numeric, 0),
-              COALESCE((SELECT amount FROM ocean_pay_card_balances WHERE card_id = c.id AND currency_type = '${key}'), 0)
+              COALESCE((SELECT amount FROM surface_card_balances WHERE card_id = c.id AND currency_type = '${key}'), 0)
             )
-            FROM ocean_pay_cards c
-            JOIN ocean_pay_metadata m ON m.user_id = c.user_id AND m.key = '${key}'
+            FROM surface_cards c
+            JOIN surface_metadata m ON m.user_id = c.user_id AND m.key = '${key}'
             WHERE c.is_primary = true
               AND m.value ~ '^[0-9.]+$'
             ON CONFLICT (card_id, currency_type)
-            DO UPDATE SET amount = GREATEST(ocean_pay_card_balances.amount, EXCLUDED.amount)
+            DO UPDATE SET amount = GREATEST(surface_card_balances.amount, EXCLUDED.amount)
           `).catch(e => console.log(`Migracion ${key}:`, e.message));
         }
 
         await pool.query(`
-          UPDATE ocean_pay_cards opc
+          UPDATE surface_cards opc
           SET balances = COALESCE(opc.balances, '{}'::jsonb) || (
             SELECT jsonb_object_agg(cb.currency_type, cb.amount)
-            FROM ocean_pay_card_balances cb
+            FROM surface_card_balances cb
             WHERE cb.card_id = opc.id
           )
           WHERE opc.is_primary = true
-            AND EXISTS (SELECT 1 FROM ocean_pay_card_balances WHERE card_id = opc.id)
+            AND EXISTS (SELECT 1 FROM surface_card_balances WHERE card_id = opc.id)
         `).catch(e => console.log('Sync JSONB:', e.message));
       } catch (fusionErr) {
         console.log('Aviso: error en fusion metadata -> card_balances:', fusionErr.message);
@@ -4392,32 +4556,32 @@ async function runDatabaseMigrations() {
       console.log('Se omite fusion metadata -> card_balances en arranque (anti-reset).');
     }
 
-    // 2.8. UNIFICACION DE SUSCRIPCIONES: Migrar DinoPass, NaturePass y WildShorts a ocean_pay_subscriptions
-    console.log('Ã°Å¸â€â€ž Unificando suscripciones en ocean_pay_subscriptions...');
+    // 2.8. UNIFICACION DE SUSCRIPCIONES: Migrar DinoPass, NaturePass y WildShorts a surface_subscriptions
+    console.log('Ã°Å¸â€â€ž Unificando suscripciones en surface_subscriptions...');
     try {
       // 1. Nature-Pass desde metadata
       await pool.query(`
-        INSERT INTO ocean_pay_subscriptions (user_id, project_id, plan_name, sub_name, price, currency, status, start_date)
+        INSERT INTO surface_subscriptions (user_id, project_id, plan_name, sub_name, price, currency, status, start_date)
         SELECT m.user_id, 'Naturepedia', 'Nature-Pass', 'Nature-Pass', 0, 'wildgems', 'active', m.created_at
-        FROM ocean_pay_metadata m
+        FROM surface_metadata m
         WHERE m.key = 'nature_pass' AND m.value = 'true'
         AND NOT EXISTS (
-          SELECT 1 FROM ocean_pay_subscriptions s 
+          SELECT 1 FROM surface_subscriptions s 
           WHERE s.user_id = m.user_id AND s.project_id = 'Naturepedia' AND s.plan_name = 'Nature-Pass'
         )
       `).catch(e => console.log('Ã¢Å¡Â  MigraciÃ³n Nature-Pass:', e.message));
 
       // 2. DinoPass desde metadata
       await pool.query(`
-        INSERT INTO ocean_pay_subscriptions (user_id, project_id, plan_name, sub_name, price, currency, status, start_date)
+        INSERT INTO surface_subscriptions (user_id, project_id, plan_name, sub_name, price, currency, status, start_date)
         SELECT m.user_id, 'DinoBox', 
                CASE WHEN m.value = 'elite' THEN 'DinoPass Elite' ELSE 'DinoPass Premium' END,
                CASE WHEN m.value = 'elite' THEN 'DinoPass Elite' ELSE 'DinoPass Premium' END,
                0, 'wildgems', 'active', m.created_at
-        FROM ocean_pay_metadata m
+        FROM surface_metadata m
         WHERE m.key = 'dinopass_type'
         AND NOT EXISTS (
-          SELECT 1 FROM ocean_pay_subscriptions s 
+          SELECT 1 FROM surface_subscriptions s 
           WHERE s.user_id = m.user_id AND s.project_id = 'DinoBox' 
           AND s.plan_name IN ('DinoPass Elite', 'DinoPass Premium')
         )
@@ -4425,13 +4589,13 @@ async function runDatabaseMigrations() {
 
       // 3. WildShorts Premium (desde wildshorts_subs)
       await pool.query(`
-        INSERT INTO ocean_pay_subscriptions (user_id, project_id, plan_name, sub_name, price, currency, status, start_date, end_date)
+        INSERT INTO surface_subscriptions (user_id, project_id, plan_name, sub_name, price, currency, status, start_date, end_date)
         SELECT ws.user_id, 'WildShorts', ws.plan_id, ws.plan_id, 0, 'wildgems', 
                CASE WHEN ws.active = true THEN 'active' ELSE 'cancelled' END,
                ws.starts_at, ws.ends_at
         FROM wildshorts_subs ws
         WHERE NOT EXISTS (
-          SELECT 1 FROM ocean_pay_subscriptions s 
+          SELECT 1 FROM surface_subscriptions s 
           WHERE s.user_id = ws.user_id AND s.project_id = 'WildShorts' AND s.plan_name = ws.plan_id
         )
       `).catch(e => console.log('Ã¢Å¡Â  MigraciÃ³n WildShorts:', e.message));
@@ -4440,10 +4604,10 @@ async function runDatabaseMigrations() {
 
       // Parche: Reparar registros con nulos (evitar "null" en la UI)
       await pool.query(`
-        UPDATE ocean_pay_subscriptions 
+        UPDATE surface_subscriptions 
         SET plan_name = COALESCE(plan_name, sub_name, 'SuscripciÃ³n'),
             sub_name = COALESCE(sub_name, plan_name, 'SuscripciÃ³n'),
-            project_id = COALESCE(project_id, 'Ocean Pay'),
+            project_id = COALESCE(project_id, 'Surface'),
             currency = COALESCE(currency, 'wildgems')
         WHERE plan_name IS NULL OR sub_name IS NULL OR project_id IS NULL OR currency IS NULL
       `).catch(e => console.log('Ã¢Å¡Â  Error reparando nulos en subs:', e.message));
@@ -4452,50 +4616,50 @@ async function runDatabaseMigrations() {
       console.log('Ã¢Å¡Â  Aviso: Error en unificaciÃ³n de suscripciones:', subErr.message);
     }
 
-    // 10. Crear tabla ocean_pay_card_balances para saldos por tarjeta (Legado/Compatibilidad)
+    // 10. Crear tabla surface_card_balances para saldos por tarjeta (Legado/Compatibilidad)
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_card_balances (
+      CREATE TABLE IF NOT EXISTS surface_card_balances (
         id SERIAL PRIMARY KEY,
-        card_id INTEGER NOT NULL REFERENCES ocean_pay_cards(id) ON DELETE CASCADE,
+        card_id INTEGER NOT NULL REFERENCES surface_cards(id) ON DELETE CASCADE,
         currency_type VARCHAR(50) NOT NULL,
         amount DECIMAL(20, 2) DEFAULT 0,
         UNIQUE(card_id, currency_type)
       )
-    `).catch(() => console.log('Ã¢Å¡Â  Tabla ocean_pay_card_balances ya existe'));
+    `).catch(() => console.log('Ã¢Å¡Â  Tabla surface_card_balances ya existe'));
 
-    // 10.0. Crear tabla unificada ocean_pay_wallet para TODAS las divisas de TODOS los proyectos
+    // 10.0. Crear tabla unificada surface_wallet para TODAS las divisas de TODOS los proyectos
     // Esta es la FUENTE UNICA de verdad para saldos - facilita la gestion directa
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_wallet (
+      CREATE TABLE IF NOT EXISTS surface_wallet (
         id            BIGSERIAL PRIMARY KEY,
-        user_id       BIGINT NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+        user_id       BIGINT NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
         currency      VARCHAR(50) NOT NULL,
         amount        NUMERIC(20, 2) NOT NULL DEFAULT 0,
         source        VARCHAR(50) DEFAULT 'migration',
         updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE(user_id, currency)
       )
-    `).catch(() => console.log('Ã¢Å¡Â  Tabla ocean_pay_wallet ya existe'));
+    `).catch(() => console.log('Ã¢Å¡Â  Tabla surface_wallet ya existe'));
 
     await pool.query(`
-      CREATE INDEX IF NOT EXISTS idx_ocean_pay_wallet_user ON ocean_pay_wallet(user_id)
+      CREATE INDEX IF NOT EXISTS idx_surface_wallet_user ON surface_wallet(user_id)
     `).catch(() => {});
 
     await pool.query(`
-      CREATE INDEX IF NOT EXISTS idx_ocean_pay_wallet_currency ON ocean_pay_wallet(currency)
+      CREATE INDEX IF NOT EXISTS idx_surface_wallet_currency ON surface_wallet(currency)
     `).catch(() => {});
 
-    // 10.0.1 Migrar desde ocean_pay_cards.balances (JSONB) -> wallet unificado
+    // 10.0.1 Migrar desde surface_cards.balances (JSONB) -> wallet unificado
     try {
       await pool.query(`
-        INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+        INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
         SELECT
           c.user_id,
           LOWER(kv.key) AS currency,
           GREATEST((kv.value)::numeric, 0) AS amount,
           'cards_balances' AS source,
           NOW() AS updated_at
-        FROM ocean_pay_cards c
+        FROM surface_cards c
         CROSS JOIN LATERAL jsonb_each_text(COALESCE(c.balances, '{}'::jsonb)) kv
         WHERE c.is_primary = true
           AND kv.value ~ '^-?[0-9]+(\\.[0-9]+)?$'
@@ -4504,29 +4668,29 @@ async function runDatabaseMigrations() {
               source = 'cards_balances',
               updated_at = NOW()
       `);
-      console.log('Ã¢Å"â€¦ Migracion cards.balances -> ocean_pay_wallet completada');
+      console.log('Ã¢Å"â€¦ Migracion cards.balances -> surface_wallet completada');
     } catch (walletMigErr) {
       console.log('Ã¢Å¡Â  Aviso: Error en migracion wallet:', walletMigErr.message);
     }
 
-    // 10.0.2 Migrar desde ocean_pay_card_balances (legacy) -> wallet unificado
+    // 10.0.2 Migrar desde surface_card_balances (legacy) -> wallet unificado
     try {
       await pool.query(`
-        INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+        INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
         SELECT
           c.user_id,
           LOWER(cb.currency_type) AS currency,
           GREATEST(cb.amount, 0) AS amount,
           'card_balances_legacy' AS source,
           NOW() AS updated_at
-        FROM ocean_pay_card_balances cb
-        JOIN ocean_pay_cards c ON c.id = cb.card_id
+        FROM surface_card_balances cb
+        JOIN surface_cards c ON c.id = cb.card_id
         WHERE c.is_primary = true
         ON CONFLICT (user_id, currency) DO UPDATE
-          SET amount = GREATEST(ocean_pay_wallet.amount, EXCLUDED.amount),
+          SET amount = GREATEST(surface_wallet.amount, EXCLUDED.amount),
               updated_at = NOW()
       `);
-      console.log('Ã¢Å"â€¦ Migracion card_balances -> ocean_pay_wallet completada');
+      console.log('Ã¢Å"â€¦ Migracion card_balances -> surface_wallet completada');
     } catch (cbMigErr) {
       console.log('Ã¢Å¡Â  Aviso: Error en migracion card_balances:', cbMigErr.message);
     }
@@ -4534,27 +4698,27 @@ async function runDatabaseMigrations() {
     // 10.0.3 Migrar columnas legacy de usuario (aquabux, appbux, ecoxionums) -> wallet
     try {
       await pool.query(`
-        INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+        INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
         SELECT u.id, 'aquabux', GREATEST(u.aquabux, 0), 'user_legacy', NOW()
-        FROM ocean_pay_users u WHERE u.aquabux > 0
+        FROM surface_users u WHERE u.aquabux > 0
         ON CONFLICT (user_id, currency) DO UPDATE
-          SET amount = GREATEST(ocean_pay_wallet.amount, EXCLUDED.amount), updated_at = NOW()
+          SET amount = GREATEST(surface_wallet.amount, EXCLUDED.amount), updated_at = NOW()
       `);
       await pool.query(`
-        INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+        INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
         SELECT u.id, 'appbux', GREATEST(u.appbux, 0), 'user_legacy', NOW()
-        FROM ocean_pay_users u WHERE u.appbux > 0
+        FROM surface_users u WHERE u.appbux > 0
         ON CONFLICT (user_id, currency) DO UPDATE
-          SET amount = GREATEST(ocean_pay_wallet.amount, EXCLUDED.amount), updated_at = NOW()
+          SET amount = GREATEST(surface_wallet.amount, EXCLUDED.amount), updated_at = NOW()
       `);
       await pool.query(`
-        INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+        INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
         SELECT u.id, 'ecoxionums', GREATEST(u.ecoxionums, 0), 'user_legacy', NOW()
-        FROM ocean_pay_users u WHERE u.ecoxionums > 0
+        FROM surface_users u WHERE u.ecoxionums > 0
         ON CONFLICT (user_id, currency) DO UPDATE
-          SET amount = GREATEST(ocean_pay_wallet.amount, EXCLUDED.amount), updated_at = NOW()
+          SET amount = GREATEST(surface_wallet.amount, EXCLUDED.amount), updated_at = NOW()
       `);
-      console.log('Ã¢Å"â€¦ Migracion columnas legacy usuario -> ocean_pay_wallet completada');
+      console.log('Ã¢Å"â€¦ Migracion columnas legacy usuario -> surface_wallet completada');
     } catch (userMigErr) {
       console.log('Ã¢Å¡Â  Aviso: Error en migracion user legacy:', userMigErr.message);
     }
@@ -4562,14 +4726,14 @@ async function runDatabaseMigrations() {
     // 10.0.4 Asegurar todas las divisas conocidas para todos los usuarios (aunque sean 0)
     try {
       await pool.query(`
-        INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+        INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
         SELECT
           u.id AS user_id,
           curr.currency AS currency,
           0 AS amount,
           'default' AS source,
           NOW() AS updated_at
-        FROM ocean_pay_users u
+        FROM surface_users u
         CROSS JOIN (
           SELECT unnest(ARRAY[
             'aquabux', 'appbux', 'ecoxionums', 'wildcredits', 'wildgems', 'ecobooks',
@@ -4593,7 +4757,7 @@ async function runDatabaseMigrations() {
         p_amount NUMERIC(20, 2)
       ) RETURNS VOID AS $$
       BEGIN
-        INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+        INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
         VALUES (p_user_id, LOWER(p_currency), p_amount, 'manual_update', NOW())
         ON CONFLICT (user_id, currency) DO UPDATE
           SET amount = EXCLUDED.amount,
@@ -4613,7 +4777,7 @@ async function runDatabaseMigrations() {
       DECLARE
         v_new_amount NUMERIC(20, 2);
       BEGIN
-        UPDATE ocean_pay_wallet
+        UPDATE surface_wallet
         SET amount = GREATEST(amount + p_delta, 0),
             source = 'adjustment',
             updated_at = NOW()
@@ -4621,7 +4785,7 @@ async function runDatabaseMigrations() {
         RETURNING amount INTO v_new_amount;
 
         IF v_new_amount IS NULL THEN
-          INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+          INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
           VALUES (p_user_id, LOWER(p_currency), GREATEST(p_delta, 0), 'adjustment', NOW())
           RETURNING amount INTO v_new_amount;
         END IF;
@@ -4640,7 +4804,7 @@ async function runDatabaseMigrations() {
           RETURN NEW;
         END IF;
 
-        UPDATE ocean_pay_cards c
+        UPDATE surface_cards c
         SET balances = jsonb_set(
           COALESCE(c.balances, '{}'::jsonb),
           ARRAY[LOWER(NEW.currency)]::text[],
@@ -4655,10 +4819,10 @@ async function runDatabaseMigrations() {
     `).catch(() => {});
 
     await pool.query(`
-      DROP TRIGGER IF EXISTS trg_sync_wallet_to_cards ON ocean_pay_wallet;
+      DROP TRIGGER IF EXISTS trg_sync_wallet_to_cards ON surface_wallet;
       CREATE TRIGGER trg_sync_wallet_to_cards
       AFTER INSERT OR UPDATE OF amount
-      ON ocean_pay_wallet
+      ON surface_wallet
       FOR EACH ROW
       EXECUTE FUNCTION sync_wallet_to_cards_balances();
     `).catch(() => {});
@@ -4667,7 +4831,7 @@ async function runDatabaseMigrations() {
 
     // 10.1 Unificacion de saldos en sistema por tarjeta
     try {
-      // JSONB balances -> ocean_pay_card_balances
+      // JSONB balances -> surface_card_balances
       await pool.query(`
         WITH parsed AS (
           SELECT
@@ -4677,7 +4841,7 @@ async function runDatabaseMigrations() {
               WHEN e.value ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN GREATEST((e.value)::numeric, 0)
               ELSE NULL
             END AS amount
-          FROM ocean_pay_cards c
+          FROM surface_cards c
           CROSS JOIN LATERAL jsonb_each_text(COALESCE(c.balances, '{}'::jsonb)) e
           WHERE c.is_primary = true
         ),
@@ -4690,14 +4854,14 @@ async function runDatabaseMigrations() {
           WHERE amount IS NOT NULL
           GROUP BY card_id, currency_type
         )
-        INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+        INSERT INTO surface_card_balances (card_id, currency_type, amount)
         SELECT card_id, currency_type, amount
         FROM expanded
         ON CONFLICT (card_id, currency_type)
         DO UPDATE SET amount = EXCLUDED.amount  -- cards.balances is source of truth, no GREATEST
       `);
 
-      // metadata -> ocean_pay_card_balances (legacy only, disabled by default)
+      // metadata -> surface_card_balances (legacy only, disabled by default)
       if (ENABLE_LEGACY_BALANCE_RESCUE) {
         await pool.query(`
           WITH parsed AS (
@@ -4705,8 +4869,8 @@ async function runDatabaseMigrations() {
               c.id AS card_id,
               LOWER(m.key) AS currency_type,
               GREATEST((m.value)::numeric, 0) AS amount
-            FROM ocean_pay_cards c
-            JOIN ocean_pay_metadata m ON m.user_id = c.user_id
+            FROM surface_cards c
+            JOIN surface_metadata m ON m.user_id = c.user_id
             WHERE c.is_primary = true
               AND m.value ~ '^-?[0-9]+(\\.[0-9]+)?$'
           ),
@@ -4718,16 +4882,16 @@ async function runDatabaseMigrations() {
             FROM parsed
             GROUP BY card_id, currency_type
           )
-          INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+          INSERT INTO surface_card_balances (card_id, currency_type, amount)
           SELECT card_id, currency_type, amount
           FROM dedup
           ON CONFLICT (card_id, currency_type)
-          DO UPDATE SET amount = GREATEST(ocean_pay_card_balances.amount, EXCLUDED.amount)
+          DO UPDATE SET amount = GREATEST(surface_card_balances.amount, EXCLUDED.amount)
         `);
       }
 
-      // columnas legacy de usuario -> ocean_pay_card_balances: SKIPPED at startup.
-      // Reason: ocean_pay_users.aquabux/.appbux/.ecoxionums are legacy columns that may hold
+      // columnas legacy de usuario -> surface_card_balances: SKIPPED at startup.
+      // Reason: surface_users.aquabux/.appbux/.ecoxionums are legacy columns that may hold
       // stale high values from before the unified balance system. Writing them back with
       // GREATEST() would restore balances that were legitimately spent.
       // These columns are updated by setUnifiedCardCurrencyBalance for compatibility only.
@@ -4737,11 +4901,11 @@ async function runDatabaseMigrations() {
       // so this is effectively a no-op. Still useful to keep card_balances
       // in sync as a secondary store.
       await pool.query(`
-        UPDATE ocean_pay_cards c
+        UPDATE surface_cards c
         SET balances = COALESCE(c.balances, '{}'::jsonb) || COALESCE(src.payload, '{}'::jsonb)
         FROM (
           SELECT card_id, jsonb_object_agg(currency_type, amount) AS payload
-          FROM ocean_pay_card_balances
+          FROM surface_card_balances
           GROUP BY card_id
         ) src
         WHERE src.card_id = c.id
@@ -4749,28 +4913,28 @@ async function runDatabaseMigrations() {
 
       // Fuente unificada -> metadata (compatibilidad de lectura para servicios legacy)
       await pool.query(`
-        UPDATE ocean_pay_metadata m
+        UPDATE surface_metadata m
         SET value = src.amount::text
         FROM (
           SELECT c.user_id, cb.currency_type, cb.amount
-          FROM ocean_pay_cards c
-          JOIN ocean_pay_card_balances cb ON cb.card_id = c.id
+          FROM surface_cards c
+          JOIN surface_card_balances cb ON cb.card_id = c.id
           WHERE c.is_primary = true
         ) src
         WHERE m.user_id = src.user_id
           AND LOWER(m.key) = src.currency_type
       `);
       await pool.query(`
-        INSERT INTO ocean_pay_metadata (user_id, key, value)
+        INSERT INTO surface_metadata (user_id, key, value)
         SELECT src.user_id, src.currency_type, src.amount::text
         FROM (
           SELECT c.user_id, cb.currency_type, cb.amount
-          FROM ocean_pay_cards c
-          JOIN ocean_pay_card_balances cb ON cb.card_id = c.id
+          FROM surface_cards c
+          JOIN surface_card_balances cb ON cb.card_id = c.id
           WHERE c.is_primary = true
         ) src
         WHERE NOT EXISTS (
-          SELECT 1 FROM ocean_pay_metadata m
+          SELECT 1 FROM surface_metadata m
           WHERE m.user_id = src.user_id
             AND LOWER(m.key) = src.currency_type
         )
@@ -4778,7 +4942,7 @@ async function runDatabaseMigrations() {
 
       // Mantener columnas legacy sincronizadas (solo compatibilidad)
       await pool.query(`
-        UPDATE ocean_pay_users u
+        UPDATE surface_users u
         SET
           aquabux = COALESCE(src.aquabux, u.aquabux),
           appbux = COALESCE(src.appbux, u.appbux),
@@ -4789,8 +4953,8 @@ async function runDatabaseMigrations() {
             MAX(CASE WHEN cb.currency_type = 'aquabux' THEN cb.amount END)::int AS aquabux,
             MAX(CASE WHEN cb.currency_type = 'appbux' THEN cb.amount END)::int AS appbux,
             MAX(CASE WHEN cb.currency_type = 'ecoxionums' THEN cb.amount END)::int AS ecoxionums
-          FROM ocean_pay_cards c
-          LEFT JOIN ocean_pay_card_balances cb ON cb.card_id = c.id
+          FROM surface_cards c
+          LEFT JOIN surface_card_balances cb ON cb.card_id = c.id
           WHERE c.is_primary = true
           GROUP BY c.user_id
         ) src
@@ -4801,7 +4965,7 @@ async function runDatabaseMigrations() {
       console.log('Ã¢Å¡Â  Aviso: Error en unificacion de saldos:', balanceUnifyErr.message);
     }
 
-    // 10.2 Sincronizacion bidireccional por compatibilidad (fuente principal: ocean_pay_cards.balances)
+    // 10.2 Sincronizacion bidireccional por compatibilidad (fuente principal: surface_cards.balances)
     try {
       await pool.query(`
         CREATE OR REPLACE FUNCTION sync_card_balances_from_cards_fn()
@@ -4811,9 +4975,9 @@ async function runDatabaseMigrations() {
             RETURN NEW;
           END IF;
 
-          DELETE FROM ocean_pay_card_balances WHERE card_id = NEW.id;
+          DELETE FROM surface_card_balances WHERE card_id = NEW.id;
 
-          INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+          INSERT INTO surface_card_balances (card_id, currency_type, amount)
           SELECT
             NEW.id,
             src.currency_type,
@@ -4834,10 +4998,10 @@ async function runDatabaseMigrations() {
       `);
 
       await pool.query(`
-        DROP TRIGGER IF EXISTS trg_sync_card_balances_from_cards ON ocean_pay_cards;
+        DROP TRIGGER IF EXISTS trg_sync_card_balances_from_cards ON surface_cards;
         CREATE TRIGGER trg_sync_card_balances_from_cards
         AFTER INSERT OR UPDATE OF balances
-        ON ocean_pay_cards
+        ON surface_cards
         FOR EACH ROW
         EXECUTE FUNCTION sync_card_balances_from_cards_fn();
       `);
@@ -4850,7 +5014,7 @@ async function runDatabaseMigrations() {
             RETURN NEW;
           END IF;
 
-          UPDATE ocean_pay_cards
+          UPDATE surface_cards
           SET balances = jsonb_set(
             COALESCE(balances, '{}'::jsonb),
             ARRAY[LOWER(NEW.currency_type)]::text[],
@@ -4865,10 +5029,10 @@ async function runDatabaseMigrations() {
       `);
 
       await pool.query(`
-        DROP TRIGGER IF EXISTS trg_sync_cards_from_card_balances ON ocean_pay_card_balances;
+        DROP TRIGGER IF EXISTS trg_sync_cards_from_card_balances ON surface_card_balances;
         CREATE TRIGGER trg_sync_cards_from_card_balances
         AFTER INSERT OR UPDATE OF amount
-        ON ocean_pay_card_balances
+        ON surface_card_balances
         FOR EACH ROW
         EXECUTE FUNCTION sync_cards_from_card_balances_fn();
       `);
@@ -4888,7 +5052,7 @@ async function runDatabaseMigrations() {
           END IF;
 
           SELECT id INTO v_card_id
-          FROM ocean_pay_cards
+          FROM surface_cards
           WHERE user_id = NEW.user_id
           ORDER BY is_primary DESC, id ASC
           LIMIT 1;
@@ -4901,7 +5065,7 @@ async function runDatabaseMigrations() {
           -- metadata is a legacy compat layer. cards.balances is the source of truth.
           -- Updating cards from metadata would restore spent balances.
           RETURN NEW;
-          UPDATE ocean_pay_cards  -- unreachable, kept for schema reference
+          UPDATE surface_cards  -- unreachable, kept for schema reference
           SET balances = jsonb_set(
             COALESCE(balances, '{}'::jsonb),
             ARRAY[LOWER(NEW.key)]::text[],
@@ -4916,40 +5080,40 @@ async function runDatabaseMigrations() {
       `);
 
       await pool.query(`
-        DROP TRIGGER IF EXISTS trg_sync_cards_from_metadata ON ocean_pay_metadata;
+        DROP TRIGGER IF EXISTS trg_sync_cards_from_metadata ON surface_metadata;
         CREATE TRIGGER trg_sync_cards_from_metadata
         AFTER INSERT OR UPDATE OF value
-        ON ocean_pay_metadata
+        ON surface_metadata
         FOR EACH ROW
         EXECUTE FUNCTION sync_cards_from_metadata_fn();
       `).catch(() => {});
-      console.log('Ã¢Å“â€¦ Sincronizacion de compatibilidad activada (fuente principal: ocean_pay_cards).');
+      console.log('Ã¢Å“â€¦ Sincronizacion de compatibilidad activada (fuente principal: surface_cards).');
     } catch (syncErr) {
       console.log('Ã¢Å¡Â  Aviso: Error habilitando sincronizacion de compatibilidad:', syncErr.message);
     }
 
-    // 10. AÃ±adir columnas faltantes a ocean_pay_cards
+    // 10. AÃ±adir columnas faltantes a surface_cards
     await pool.query(`
-      ALTER TABLE ocean_pay_cards 
+      ALTER TABLE surface_cards 
       ADD COLUMN IF NOT EXISTS is_primary BOOLEAN DEFAULT false,
       ADD COLUMN IF NOT EXISTS card_name VARCHAR(50) DEFAULT 'Mi Tarjeta'
         `).catch(() => { });
 
-    // 11. Asegurar columna moneda en ocean_pay_txs
+    // 11. Asegurar columna moneda en surface_txs
     await pool.query(`
-      ALTER TABLE ocean_pay_txs 
+      ALTER TABLE surface_txs 
       ADD COLUMN IF NOT EXISTS moneda VARCHAR(50) DEFAULT 'ecoxionums'
     `).catch(() => { });
 
-    // 12. Crear tabla ocean_pay_pos si no existe (POS Virtual)
+    // 12. Crear tabla surface_pos si no existe (POS Virtual)
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_pos(
+      CREATE TABLE IF NOT EXISTS surface_pos(
           id SERIAL PRIMARY KEY,
           code VARCHAR(10) UNIQUE NOT NULL,
-          sender_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
-          sender_card_id INTEGER REFERENCES ocean_pay_cards(id) ON DELETE CASCADE,
-          receiver_id INTEGER REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
-          receiver_card_id INTEGER REFERENCES ocean_pay_cards(id) ON DELETE CASCADE,
+          sender_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
+          sender_card_id INTEGER REFERENCES surface_cards(id) ON DELETE CASCADE,
+          receiver_id INTEGER REFERENCES surface_users(id) ON DELETE CASCADE,
+          receiver_card_id INTEGER REFERENCES surface_cards(id) ON DELETE CASCADE,
           amount DECIMAL(20, 2) NOT NULL,
           currency VARCHAR(50) NOT NULL,
           target_currency VARCHAR(50),
@@ -4958,13 +5122,13 @@ async function runDatabaseMigrations() {
           created_at TIMESTAMP DEFAULT NOW(),
           completed_at TIMESTAMP
       );
-    `).catch(err => console.log('Ã¢Å¡Â  Error creando ocean_pay_pos:', err.message));
+    `).catch(err => console.log('Ã¢Å¡Â  Error creando surface_pos:', err.message));
 
-    // 13. Crear tabla ocean_pay_subscriptions (VIP System)
+    // 13. Crear tabla surface_subscriptions (VIP System)
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_subscriptions(
+      CREATE TABLE IF NOT EXISTS surface_subscriptions(
         id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
         plan_name VARCHAR(50) NOT NULL,
         price DECIMAL(20, 2) NOT NULL,
         currency VARCHAR(20) DEFAULT 'wildgems',
@@ -4974,25 +5138,25 @@ async function runDatabaseMigrations() {
         auto_renew BOOLEAN DEFAULT TRUE,
         created_at TIMESTAMP DEFAULT NOW()
       );
-    `).catch(err => console.log('Ã¢Å¡Â  Error creando ocean_pay_subscriptions:', err.message));
+    `).catch(err => console.log('Ã¢Å¡Â  Error creando surface_subscriptions:', err.message));
 
-    // 14. Crear tabla ocean_pay_notifications
+    // 14. Crear tabla surface_notifications
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_notifications(
+      CREATE TABLE IF NOT EXISTS surface_notifications(
         id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
         title VARCHAR(100) NOT NULL,
         message TEXT NOT NULL,
         type VARCHAR(20) DEFAULT 'info',
         is_read BOOLEAN DEFAULT FALSE,
         created_at TIMESTAMP DEFAULT NOW()
       );
-    `).catch(err => console.log('Ã¢Å¡Â  Error creando ocean_pay_notifications:', err.message));
+    `).catch(err => console.log('Ã¢Å¡Â  Error creando surface_notifications:', err.message));
 
     // 15. Crear tabla ocean_pass
     await pool.query(`
       CREATE TABLE IF NOT EXISTS ocean_pass(
-        user_id INTEGER PRIMARY KEY REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+        user_id INTEGER PRIMARY KEY REFERENCES surface_users(id) ON DELETE CASCADE,
         is_active BOOLEAN DEFAULT FALSE,
         expiry TIMESTAMP,
         has_debt BOOLEAN DEFAULT FALSE,
@@ -5139,7 +5303,7 @@ async function runDatabaseMigrations() {
         description TEXT,
         options JSONB NOT NULL,
         is_active BOOLEAN DEFAULT TRUE,
-        requires_ocean_pay BOOLEAN DEFAULT TRUE,
+        requires_surface BOOLEAN DEFAULT TRUE,
         is_mandatory BOOLEAN DEFAULT FALSE,
         created_at TIMESTAMP DEFAULT NOW(),
         ends_at TIMESTAMP
@@ -5165,7 +5329,7 @@ async function runDatabaseMigrations() {
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS ows_poll_penalties (
-        user_id INTEGER REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+        user_id INTEGER REFERENCES surface_users(id) ON DELETE CASCADE,
         poll_id INTEGER REFERENCES ows_polls(id) ON DELETE CASCADE,
         penalty_amount NUMERIC(20,2) DEFAULT 50.00,
         created_at TIMESTAMP DEFAULT NOW(),
@@ -5226,7 +5390,7 @@ async function runDatabaseMigrations() {
       WHERE (visual_meta->>'sync_key') = 'seed:event:ows-store-update-trailer-20260324'
          OR (visual_meta->>'sync_key') = 'seed:ows-store:welcome'
          OR (visual_meta->>'sync_key') = 'seed:dinobox:launch'
-         OR (visual_meta->>'sync_key') = 'seed:oceanpay:ecoxion-integration-pack'
+         OR (visual_meta->>'sync_key') = 'seed:surface:ecoxion-integration-pack'
          OR (
               kind = 'event'
               AND LOWER(COALESCE(title, '')) LIKE '%ows store%'
@@ -5238,7 +5402,7 @@ async function runDatabaseMigrations() {
       WHERE (banner_meta->>'sync_key') = 'seed:event:ows-store-update-trailer-20260324'
          OR (banner_meta->>'sync_key') = 'seed:ows-store:welcome'
          OR (banner_meta->>'sync_key') = 'seed:dinobox:launch'
-         OR (banner_meta->>'sync_key') = 'seed:oceanpay:ecoxion-integration-pack'
+         OR (banner_meta->>'sync_key') = 'seed:surface:ecoxion-integration-pack'
          OR (
               entry_type = 'event'
               AND LOWER(COALESCE(title, '')) LIKE '%ows store%'
@@ -5401,7 +5565,7 @@ async function runDatabaseMigrations() {
       'natbee': 'NatBee',
       'naturepedia': 'Naturepedia',
       'ocean-cinemas': 'Ocean Cinemas',
-      'oceanpay': 'Ocean Pay',
+      'surface': 'Surface',
       'savagespaceanimals': 'Savage Space Animals',
       'velocity-surge': 'Velocity Surge',
       'wild-destiny': 'Wild Destiny',
@@ -5515,28 +5679,28 @@ async function runDatabaseMigrations() {
 
     // MigraciÃ³n: Asegurar columnas para Intercambio (Swap)
     await pool.query(`
-      ALTER TABLE ocean_pay_pos
+      ALTER TABLE surface_pos
       ADD COLUMN IF NOT EXISTS target_currency VARCHAR(50),
       ADD COLUMN IF NOT EXISTS is_exchange BOOLEAN DEFAULT FALSE
         `).catch(() => { });
 
-    // --- CRITICAL FIX: Add Password Column to Ocean Pay Users ---
-    // User requested that ocean_pay_users be the authority.
+    // --- CRITICAL FIX: Add Password Column to Surface Users ---
+    // User requested that surface_users be the authority.
     await pool.query(`
-      ALTER TABLE ocean_pay_users
+      ALTER TABLE surface_users
       ADD COLUMN IF NOT EXISTS password VARCHAR(255)
-      `).catch(() => console.log('Ã¢Å¡Â  Columna password ya existe en ocean_pay_users'));
+      `).catch(() => console.log('Ã¢Å¡Â  Columna password ya existe en surface_users'));
 
     // 12. Generar tarjetas para usuarios existentes que no tengan una
     const usersWithoutCard = await pool.query(`
-      SELECT id FROM ocean_pay_users 
-      WHERE id NOT IN(SELECT user_id FROM ocean_pay_cards)
+      SELECT id FROM surface_users 
+      WHERE id NOT IN(SELECT user_id FROM surface_cards)
       `);
 
     for (const user of usersWithoutCard.rows) {
       const { cardNumber, cvv, expiryDate } = generateCardDetails();
       const cardResult = await pool.query(
-        'INSERT INTO ocean_pay_cards (user_id, card_number, cvv, expiry_date, is_primary, card_name) VALUES ($1, $2, $3, $4, true, $5) RETURNING id',
+        'INSERT INTO surface_cards (user_id, card_number, cvv, expiry_date, is_primary, card_name) VALUES ($1, $2, $3, $4, true, $5) RETURNING id',
         [user.id, cardNumber, cvv, expiryDate, 'Tarjeta Principal']
       ).catch(e => { console.error('Error generando tarjeta para usuario:', user.id, e.message); return null; });
 
@@ -5546,7 +5710,7 @@ async function runDatabaseMigrations() {
         for (const curr of currencies) {
           const initialBalance = (curr === 'voltbit') ? 500 : (curr === 'ecopower' ? 100 : 0);
           await pool.query(
-            'INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+            'INSERT INTO surface_card_balances (card_id, currency_type, amount) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
             [cardResult.rows[0].id, curr, initialBalance]
           );
         }
@@ -5555,9 +5719,9 @@ async function runDatabaseMigrations() {
 
     // Asegurar WildWave Tokens en todas las tarjetas existentes
     await pool.query(`
-      INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      INSERT INTO surface_card_balances (card_id, currency_type, amount)
       SELECT c.id, 'wildwavetokens', 0
-      FROM ocean_pay_cards c
+      FROM surface_cards c
       ON CONFLICT (card_id, currency_type) DO NOTHING
     `).catch((e) => {
       console.warn('No se pudo asegurar wildwavetokens en tarjetas existentes:', e.message);
@@ -5565,11 +5729,11 @@ async function runDatabaseMigrations() {
 
     // 11. Establecer tarjeta principal para usuarios que no tengan una (CRÃTICO: Hacer esto ANTES de migrar saldos)
     await pool.query(`
-      UPDATE ocean_pay_cards c SET is_primary = true
+      UPDATE surface_cards c SET is_primary = true
       WHERE c.id = (
-      SELECT MIN(id) FROM ocean_pay_cards WHERE user_id = c.user_id
+      SELECT MIN(id) FROM surface_cards WHERE user_id = c.user_id
       ) AND NOT EXISTS(
-        SELECT 1 FROM ocean_pay_cards WHERE user_id = c.user_id AND is_primary = true
+        SELECT 1 FROM surface_cards WHERE user_id = c.user_id AND is_primary = true
       )
       `);
 
@@ -5577,28 +5741,28 @@ async function runDatabaseMigrations() {
     if (ENABLE_LEGACY_BALANCE_RESCUE) {
       console.log('Sincronizando saldos historicos con el sistema de tarjetas (legacy)...');
       await pool.query(`
-      INSERT INTO ocean_pay_card_balances(card_id, currency_type, amount)
+      INSERT INTO surface_card_balances(card_id, currency_type, amount)
       SELECT c.id, 'aquabux', u.aquabux
-      FROM ocean_pay_cards c JOIN ocean_pay_users u ON c.user_id = u.id WHERE c.is_primary = true
-      ON CONFLICT(card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount WHERE ocean_pay_card_balances.amount = 0;
+      FROM surface_cards c JOIN surface_users u ON c.user_id = u.id WHERE c.is_primary = true
+      ON CONFLICT(card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount WHERE surface_card_balances.amount = 0;
 
-      INSERT INTO ocean_pay_card_balances(card_id, currency_type, amount)
+      INSERT INTO surface_card_balances(card_id, currency_type, amount)
       SELECT c.id, 'appbux', u.appbux
-      FROM ocean_pay_cards c JOIN ocean_pay_users u ON c.user_id = u.id WHERE c.is_primary = true
-      ON CONFLICT(card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount WHERE ocean_pay_card_balances.amount = 0;
+      FROM surface_cards c JOIN surface_users u ON c.user_id = u.id WHERE c.is_primary = true
+      ON CONFLICT(card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount WHERE surface_card_balances.amount = 0;
 
-      INSERT INTO ocean_pay_card_balances(card_id, currency_type, amount)
+      INSERT INTO surface_card_balances(card_id, currency_type, amount)
       SELECT c.id, 'ecorebits', COALESCE(MAX(uc.amount), 0)
-      FROM ocean_pay_cards c
-      JOIN ocean_pay_users u ON c.user_id = u.id
+      FROM surface_cards c
+      JOIN surface_users u ON c.user_id = u.id
       LEFT JOIN user_currency uc ON u.id = uc.user_id AND uc.currency_type = 'ecocorebits'
       WHERE c.is_primary = true
       GROUP BY c.id
-      ON CONFLICT(card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount WHERE ocean_pay_card_balances.amount = 0;
+      ON CONFLICT(card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount WHERE surface_card_balances.amount = 0;
 
-      INSERT INTO ocean_pay_card_balances(card_id, currency_type, amount)
+      INSERT INTO surface_card_balances(card_id, currency_type, amount)
       SELECT c.id, 'ecopower', 100
-      FROM ocean_pay_cards c WHERE c.is_primary = true
+      FROM surface_cards c WHERE c.is_primary = true
       ON CONFLICT(card_id, currency_type) DO NOTHING;
     `);
     } else {
@@ -5612,22 +5776,22 @@ async function runDatabaseMigrations() {
 
     // Resetear saldos por tarjeta
     await pool.query(`
-      UPDATE ocean_pay_card_balances 
+      UPDATE surface_card_balances 
       SET amount = CASE 
         WHEN currency_type = 'ecopower' THEN 100 
         ELSE 0
     END
     `);
 
-    // Resetear saldos globales antiguos en ocean_pay_users
-    await pool.query(`UPDATE ocean_pay_users SET aquabux = 0, appbux = 0`);
+    // Resetear saldos globales antiguos en surface_users
+    await pool.query(`UPDATE surface_users SET aquabux = 0, appbux = 0`);
 
     // Resetear saldos en user_currency (usado para ecorebits)
     await pool.query(`UPDATE user_currency SET amount = 0`);
 
     // Resetear metadatos (wildcredits, ecoxionums, ecobooks)
     await pool.query(`
-      UPDATE ocean_pay_metadata 
+      UPDATE surface_metadata 
       SET value = '0' 
       WHERE key IN('wildcredits', 'ecoxionums', 'ecobooks')
     `);
@@ -5681,10 +5845,10 @@ app.get('/ecoconsole/health', (_req, res) => res.json({ status: 'up', service: '
    ECOCONSOLE REWORK ENDPOINTS (SKELETON)
    ========================================= */
 
-// AutenticaciÃ³n directa con Ocean Pay
+// AutenticaciÃ³n directa con Surface
 app.post('/ecoconsole/auth', async (req, res) => {
   const { token } = req.body;
-  // TODO: Validar token con Ocean Pay system
+  // TODO: Validar token con Surface system
   res.json({ success: true, message: "Placeholder: AutenticaciÃ³n exitosa" });
 });
 
@@ -6398,26 +6562,26 @@ app.post('/floret/create_preference', async (req, res) => {
   }
 });
 
-app.get('/ocean-pay/security/two-factor', async (req, res) => {
+app.get('/surface/security/two-factor', async (req, res) => {
   try {
-    const user = await getOceanPayAuthedUserFromRequest(req);
+    const user = await getSurfaceAuthedUserFromRequest(req);
     if (!user) return res.status(401).json({ error: 'No autorizado' });
-    const enabled = await getOceanPayTwoFactorEnabled(user.id);
+    const enabled = await getSurfaceTwoFactorEnabled(user.id);
     return res.json({ success: true, enabled });
   } catch (err) {
-    console.error('Error en GET /ocean-pay/security/two-factor:', err);
+    console.error('Error en GET /surface/security/two-factor:', err);
     return res.status(500).json({ error: 'Error interno' });
   }
 });
 
-app.post('/ocean-pay/security/two-factor', async (req, res) => {
+app.post('/surface/security/two-factor', async (req, res) => {
   try {
-    const user = await getOceanPayAuthedUserFromRequest(req);
+    const user = await getSurfaceAuthedUserFromRequest(req);
     if (!user) return res.status(401).json({ error: 'No autorizado' });
     const enabled = !!req.body?.enabled;
-    await ensureOceanPayTwoFactorTables();
+    await ensureSurfaceTwoFactorTables();
     await pool.query(
-      `INSERT INTO ocean_pay_security_settings (user_id, two_factor_enabled, updated_at)
+      `INSERT INTO surface_security_settings (user_id, two_factor_enabled, updated_at)
        VALUES ($1, $2, NOW())
        ON CONFLICT (user_id) DO UPDATE
        SET two_factor_enabled = EXCLUDED.two_factor_enabled,
@@ -6432,18 +6596,18 @@ app.post('/ocean-pay/security/two-factor', async (req, res) => {
         : 'Verificacion en 2 pasos desactivada para OWS Store.'
     });
   } catch (err) {
-    console.error('Error en POST /ocean-pay/security/two-factor:', err);
+    console.error('Error en POST /surface/security/two-factor:', err);
     return res.status(500).json({ error: 'Error interno' });
   }
 });
 
-app.get('/ocean-pay/security/ows-store/codes', async (req, res) => {
+app.get('/surface/security/ows-store/codes', async (req, res) => {
   try {
-    const user = await getOceanPayAuthedUserFromRequest(req);
+    const user = await getSurfaceAuthedUserFromRequest(req);
     if (!user) return res.status(401).json({ error: 'No autorizado' });
-    await ensureOceanPayTwoFactorTables();
+    await ensureSurfaceTwoFactorTables();
     await pool.query(
-      `UPDATE ocean_pay_ows_two_factor_challenges
+      `UPDATE surface_ows_two_factor_challenges
        SET status = 'expired'
        WHERE user_id = $1
          AND status = 'pending'
@@ -6452,7 +6616,7 @@ app.get('/ocean-pay/security/ows-store/codes', async (req, res) => {
     );
     const { rows } = await pool.query(
       `SELECT challenge_id, code, status, created_at, expires_at
-       FROM ocean_pay_ows_two_factor_challenges
+       FROM surface_ows_two_factor_challenges
        WHERE user_id = $1
          AND status = 'pending'
          AND expires_at > NOW()
@@ -6471,23 +6635,23 @@ app.get('/ocean-pay/security/ows-store/codes', async (req, res) => {
       }))
     });
   } catch (err) {
-    console.error('Error en GET /ocean-pay/security/ows-store/codes:', err);
+    console.error('Error en GET /surface/security/ows-store/codes:', err);
     return res.status(500).json({ error: 'Error interno' });
   }
 });
 
-app.post('/ocean-pay/ows-store/two-factor/verify', async (req, res) => {
+app.post('/surface/ows-store/two-factor/verify', async (req, res) => {
   const challengeId = String(req.body?.challenge_id || '').trim();
   const code = String(req.body?.code || '').trim();
   if (!challengeId || !code) {
     return res.status(400).json({ error: 'challenge_id y code son requeridos' });
   }
   try {
-    await ensureOceanPayTwoFactorTables();
+    await ensureSurfaceTwoFactorTables();
     const { rows } = await pool.query(
       `SELECT c.challenge_id, c.code, c.status, c.expires_at, c.user_id, u.*
-       FROM ocean_pay_ows_two_factor_challenges c
-       JOIN ocean_pay_users u ON u.id = c.user_id
+       FROM surface_ows_two_factor_challenges c
+       JOIN surface_users u ON u.id = c.user_id
        WHERE c.challenge_id = $1
        LIMIT 1`,
       [challengeId]
@@ -6497,7 +6661,7 @@ app.post('/ocean-pay/ows-store/two-factor/verify', async (req, res) => {
     if (row.status !== 'pending') return res.status(400).json({ error: 'Esta verificacion ya no esta disponible' });
     if (new Date(row.expires_at).getTime() < Date.now()) {
       await pool.query(
-        `UPDATE ocean_pay_ows_two_factor_challenges
+        `UPDATE surface_ows_two_factor_challenges
          SET status = 'expired'
          WHERE challenge_id = $1`,
         [challengeId]
@@ -6508,15 +6672,15 @@ app.post('/ocean-pay/ows-store/two-factor/verify', async (req, res) => {
       return res.status(401).json({ error: 'Codigo invalido' });
     }
     await pool.query(
-      `UPDATE ocean_pay_ows_two_factor_challenges
+      `UPDATE surface_ows_two_factor_challenges
        SET status = 'used', used_at = NOW()
        WHERE challenge_id = $1`,
       [challengeId]
     );
-    const payload = await buildOceanPayLoginPayload(row);
+    const payload = await buildSurfaceLoginPayload(row);
     return res.json(payload);
   } catch (err) {
-    console.error('Error en POST /ocean-pay/ows-store/two-factor/verify:', err);
+    console.error('Error en POST /surface/ows-store/two-factor/verify:', err);
     return res.status(500).json({ error: 'Error interno' });
   }
 });
@@ -7346,7 +7510,7 @@ pool.query(`
 
   CREATE TABLE IF NOT EXISTS ocean_cinemas_suspensions (
     id SERIAL PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
     restricted_project VARCHAR(50) NOT NULL,
     reason TEXT,
     suspended_until TIMESTAMP NOT NULL,
@@ -7409,10 +7573,10 @@ app.post('/ocean-cinemas/auth/login', async (req, res) => {
     const valid = await bcrypt.compare(password, user.password_hash);
     if (!valid) return res.status(401).json({ error: 'Usuario o contrasena incorrectos.' });
 
-    // Check active suspensions in ocean_cinemas_suspensions linked via Ocean Pay username
+    // Check active suspensions in ocean_cinemas_suspensions linked via Surface username
     const suspRes = await pool.query(
       `SELECT suspended_until, reason FROM ocean_cinemas_suspensions s
-       JOIN ocean_pay_users u ON s.user_id = u.id
+       JOIN surface_users u ON s.user_id = u.id
        WHERE LOWER(u.username) = LOWER($1) AND s.suspended_until > NOW()
        LIMIT 1`,
       [username]
@@ -7450,10 +7614,10 @@ app.get('/ocean-cinemas/auth/me', async (req, res) => {
     if (!rows.length) return res.status(404).json({ error: 'Usuario no encontrado.' });
     const user = rows[0];
 
-    // Check active suspensions in ocean_cinemas_suspensions linked via Ocean Pay username
+    // Check active suspensions in ocean_cinemas_suspensions linked via Surface username
     const suspRes = await pool.query(
       `SELECT suspended_until, reason FROM ocean_cinemas_suspensions s
-       JOIN ocean_pay_users u ON s.user_id = u.id
+       JOIN surface_users u ON s.user_id = u.id
        WHERE LOWER(u.username) = LOWER($1) AND s.suspended_until > NOW()
        LIMIT 1`,
       [user.username]
@@ -7630,9 +7794,9 @@ app.post('/ocean-cinemas/movies/exit', async (req, res) => {
     if (!userRes.rows.length) return res.status(404).json({ error: 'Usuario no encontrado.' });
     const user = userRes.rows[0];
 
-    // Obtener su ID de Ocean Pay correspondiente para vincular notificaciones y la suspensión real
-    const opRes = await pool.query('SELECT id, aquabux FROM ocean_pay_users WHERE LOWER(username) = LOWER($1)', [user.username]);
-    if (!opRes.rows.length) return res.status(404).json({ error: 'Usuario no vinculado a Ocean Pay.' });
+    // Obtener su ID de Surface correspondiente para vincular notificaciones y la suspensión real
+    const opRes = await pool.query('SELECT id, aquabux FROM surface_users WHERE LOWER(username) = LOWER($1)', [user.username]);
+    if (!opRes.rows.length) return res.status(404).json({ error: 'Usuario no vinculado a Surface.' });
     const opUser = opRes.rows[0];
 
     const activeSuspension = await pool.query(
@@ -7706,7 +7870,7 @@ app.post('/ocean-cinemas/movies/exit', async (req, res) => {
         res._suspReason = suspReason;
       }
 
-      // Actualizar el balance unificado del usuario en Ocean Pay (AquaBux)
+      // Actualizar el balance unificado del usuario en Surface (AquaBux)
       // La tabla wallet unificada manda sobre fuentes legacy
       const opClient = await pool.connect();
       try {
@@ -7715,7 +7879,7 @@ app.post('/ocean-cinemas/movies/exit', async (req, res) => {
         if (typeof setUnifiedBalance === 'function') {
           await setUnifiedBalance(opClient, opUser.id, 'aquabux', newBalance);
         } else {
-          await opClient.query('UPDATE ocean_pay_users SET aquabux = $1 WHERE id = $2', [newBalance, opUser.id]);
+          await opClient.query('UPDATE surface_users SET aquabux = $1 WHERE id = $2', [newBalance, opUser.id]);
         }
         await opClient.query('COMMIT');
       } catch (err) {
@@ -7725,9 +7889,9 @@ app.post('/ocean-cinemas/movies/exit', async (req, res) => {
         opClient.release();
       }
 
-      // Insertar la notificación en Ocean Pay para que aparezca en el panel de notificaciones de Ocean Pay / Ocean Cinemas
+      // Insertar la notificación en Surface para que aparezca en el panel de notificaciones de Surface / Ocean Cinemas
       await pool.query(
-        `INSERT INTO ocean_pay_notifications (user_id, type, title, message)
+        `INSERT INTO surface_notifications (user_id, type, title, message)
          VALUES ($1, 'warning', 'Alerta de Comportamiento: Ocean Cinemas', $2)`,
         [opUser.id, notificationText]
       );
@@ -7743,7 +7907,7 @@ app.post('/ocean-cinemas/movies/exit', async (req, res) => {
         if (typeof setUnifiedBalance === 'function') {
           await setUnifiedBalance(opClient, opUser.id, 'aquabux', newBalance);
         } else {
-          await opClient.query('UPDATE ocean_pay_users SET aquabux = $1 WHERE id = $2', [newBalance, opUser.id]);
+          await opClient.query('UPDATE surface_users SET aquabux = $1 WHERE id = $2', [newBalance, opUser.id]);
         }
         await opClient.query('COMMIT');
       } catch (err) {
@@ -7905,8 +8069,8 @@ app.get('/ocean-cinemas/export-draft', handleDraftExportGet);
 app.delete('/api/ocean-cinemas/export-draft', handleDraftExportDelete);
 app.delete('/ocean-cinemas/export-draft', handleDraftExportDelete);
 
-// Obtener suspensiones del usuario autenticado de Ocean Pay
-app.get('/ocean-pay/suspensions', async (req, res) => {
+// Obtener suspensiones del usuario autenticado de Surface
+app.get('/surface/suspensions', async (req, res) => {
   try {
     const token = parseStudioAuthToken(req);
     const decoded = decodeStudioTokenOrNull(token);
@@ -7931,7 +8095,7 @@ app.get('/ocean-pay/suspensions', async (req, res) => {
 
     res.json({ success: true, suspensions });
   } catch (err) {
-    console.error('Error en GET /ocean-pay/suspensions:', err);
+    console.error('Error en GET /surface/suspensions:', err);
     res.status(500).json({ error: 'Error interno' });
   }
 });
@@ -8313,8 +8477,8 @@ app.post('/floret/products/:id/mark-sold-out', async (req, res) => {
   }
 });
 
-// Servir archivos estáticos de Ocean Pay
-app.use('/ocean-pay', express.static(join(__dirname, 'Ocean Pay'), { maxAge: '1h' }));
+// Servir archivos estáticos de Surface
+app.use('/surface', express.static(join(__dirname, 'web', 'OWS', 'Surface'), { maxAge: '1h' }));
 
 // ===== OWS ADMIN PANEL SYSTEM (STRICT VERIFICATION & LOCKOUT) =====
 const adminLockouts = new Map();
@@ -8467,10 +8631,10 @@ app.post('/ows-admin-panel/login', checkAdminLockout, async (req, res) => {
       }
     }
 
-    // Cuentas administradoras de Ocean Pay: entran al panel con su propia
+    // Cuentas administradoras de Surface: entran al panel con su propia
     // contraseña (la misma tabla que valida el desbloqueo del CLI). El Paso 1
     // (secreto administrativo) y el Paso 2 (desafío) siguen igual para todos.
-    const { rows } = await pool.query('SELECT * FROM ocean_pay_users WHERE LOWER(username) = LOWER($1)', [username.trim()]);
+    const { rows } = await pool.query('SELECT * FROM surface_users WHERE LOWER(username) = LOWER($1)', [username.trim()]);
     const account = rows[0];
     const accountIsAdmin = Boolean(account && (account.is_admin === true || userLower === 'oceanandwild'));
     if (account && accountIsAdmin) {
@@ -8510,8 +8674,8 @@ app.post('/ows-admin-panel/login', checkAdminLockout, async (req, res) => {
     if (account) {
       const isBanned = recordAdminFailure(req);
       return res.status(403).json({
-        error: isBanned ? 'Demasiados intentos fallidos. Has sido bloqueado por 15 minutos.' : 'ACCESO DENEGADO. Esta es una cuenta normal de Ocean Pay. El Panel de Administración de OWS está reservado para las cuentas administradoras.',
-        isOceanPayUser: true,
+        error: isBanned ? 'Demasiados intentos fallidos. Has sido bloqueado por 15 minutos.' : 'ACCESO DENEGADO. Esta es una cuenta normal de Surface. El Panel de Administración de OWS está reservado para las cuentas administradoras.',
+        isSurfaceUser: true,
         attemptsLeft: MAX_ADMIN_FAILURES - (adminFailedAttempts.get(ip) || 0)
       });
     }
@@ -8703,12 +8867,12 @@ app.post('/ows-admin-panel/extend-session', async (req, res) => {
   try {
     await client.query('BEGIN');
     const { rows: owRows } = await client.query(
-      'SELECT id FROM ocean_pay_users WHERE LOWER(username) = $1 LIMIT 1',
+      'SELECT id FROM surface_users WHERE LOWER(username) = $1 LIMIT 1',
       ['oceanandwild']
     );
     if (!owRows.length) {
       await client.query('ROLLBACK');
-      return res.status(500).json({ error: 'Cuenta administradora no encontrada en Ocean Pay.' });
+      return res.status(500).json({ error: 'Cuenta administradora no encontrada en Surface.' });
     }
     const owUserId = owRows[0].id;
     const currentBalance = await getUnifiedBalance(client, owUserId, EXTENSION_CURRENCY);
@@ -8891,10 +9055,10 @@ let owsAdminUsersColumnsReady = false;
 
 async function ensureOwsAdminUsersColumns() {
   if (owsAdminUsersColumnsReady) return;
-  await pool.query(`ALTER TABLE ocean_pay_users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE`);
-  await pool.query(`ALTER TABLE ocean_pay_users ADD COLUMN IF NOT EXISTS password VARCHAR(255)`);
+  await pool.query(`ALTER TABLE surface_users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE`);
+  await pool.query(`ALTER TABLE surface_users ADD COLUMN IF NOT EXISTS password VARCHAR(255)`);
   // La cuenta principal siempre es admin, aunque el flag se haya creado recién.
-  await pool.query(`UPDATE ocean_pay_users SET is_admin = TRUE WHERE LOWER(username) = 'oceanandwild'`);
+  await pool.query(`UPDATE surface_users SET is_admin = TRUE WHERE LOWER(username) = 'oceanandwild'`);
   owsAdminUsersColumnsReady = true;
 }
 
@@ -8929,7 +9093,7 @@ async function getAdminUserBalancesMap(client, userIds) {
   try {
     const { rows } = await client.query(
       `SELECT user_id, currency, amount
-         FROM ocean_pay_wallet
+         FROM surface_wallet
         WHERE user_id = ANY($1::bigint[])
           AND currency IN ('gambits', 'tides')`,
       [ids]
@@ -8970,7 +9134,7 @@ app.get('/ows-admin-panel/users/stats', async (req, res) => {
         COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE is_admin = TRUE OR LOWER(username) = 'oceanandwild')::int AS admins,
         COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '7 days')::int AS last_week
-      FROM ocean_pay_users
+      FROM surface_users
     `);
     const total = Number(rows[0]?.total || 0);
     const admins = Number(rows[0]?.admins || 0);
@@ -9004,14 +9168,14 @@ app.get('/ows-admin-panel/users', async (req, res) => {
     params.push(limit, offset);
     const { rows } = await pool.query(
       `SELECT id, username, is_admin, created_at
-       FROM ocean_pay_users
+       FROM surface_users
        ${where}
        ORDER BY id ASC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
     const { rows: countRows } = await pool.query(
-      `SELECT COUNT(*)::int AS total FROM ocean_pay_users ${where}`,
+      `SELECT COUNT(*)::int AS total FROM surface_users ${where}`,
       search ? [params[0]] : []
     );
     const balances = await getAdminUserBalancesMap(pool, rows.map((row) => row.id));
@@ -9049,14 +9213,14 @@ app.post('/ows-admin-panel/users', async (req, res) => {
   try {
     await ensureOwsAdminUsersColumns();
     const { rows: exists } = await pool.query(
-      'SELECT id FROM ocean_pay_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
+      'SELECT id FROM surface_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
       [username]
     );
     if (exists.length) return res.status(409).json({ error: `El usuario "${username}" ya existe.` });
     const pwdHash = await bcrypt.hash(password, 10);
     const uniqueId = generateUserUniqueId();
     const { rows } = await pool.query(
-      `INSERT INTO ocean_pay_users (username, unique_id, pwd_hash, password, is_admin)
+      `INSERT INTO surface_users (username, unique_id, pwd_hash, password, is_admin)
        VALUES ($1, $2, $3, $3, $4)
        RETURNING id, username, is_admin, created_at`,
       [username, uniqueId, pwdHash, Boolean(isAdmin)]
@@ -9080,7 +9244,7 @@ app.patch('/ows-admin-panel/users/:id', async (req, res) => {
   if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'ID inválido.' });
   try {
     await ensureOwsAdminUsersColumns();
-    const { rows } = await pool.query('SELECT * FROM ocean_pay_users WHERE id = $1 LIMIT 1', [id]);
+    const { rows } = await pool.query('SELECT * FROM surface_users WHERE id = $1 LIMIT 1', [id]);
     const target = rows[0];
     if (!target) return res.status(404).json({ error: 'Usuario no encontrado.' });
     const isTargetOwner = String(target.username || '').trim().toLowerCase() === 'oceanandwild';
@@ -9097,7 +9261,7 @@ app.patch('/ows-admin-panel/users/:id', async (req, res) => {
         return res.status(403).json({ error: 'No se puede renombrar la cuenta principal.' });
       }
       const { rows: clash } = await pool.query(
-        'SELECT id FROM ocean_pay_users WHERE LOWER(username) = LOWER($1) AND id <> $2 LIMIT 1',
+        'SELECT id FROM surface_users WHERE LOWER(username) = LOWER($1) AND id <> $2 LIMIT 1',
         [nu, id]
       );
       if (clash.length) return res.status(409).json({ error: `El usuario "${nu}" ya está en uso.` });
@@ -9110,7 +9274,7 @@ app.patch('/ows-admin-panel/users/:id', async (req, res) => {
       const hash = await bcrypt.hash(np, 10);
       addSet('pwd_hash =', hash);
       // Columna legacy `password`: se actualiza si existe (ignorar si no).
-      try { await pool.query('UPDATE ocean_pay_users SET password = $1 WHERE id = $2', [hash, id]); } catch (_) {}
+      try { await pool.query('UPDATE surface_users SET password = $1 WHERE id = $2', [hash, id]); } catch (_) {}
     }
 
     if (req.body?.is_admin !== undefined || req.body?.isAdmin !== undefined) {
@@ -9139,7 +9303,7 @@ app.patch('/ows-admin-panel/users/:id', async (req, res) => {
     let updated;
     if (updates.length) {
       const { rows } = await pool.query(
-        `UPDATE ocean_pay_users SET ${updates.join(', ')} WHERE id = ${params.length + 1}
+        `UPDATE surface_users SET ${updates.join(', ')} WHERE id = ${params.length + 1}
          RETURNING id, username, is_admin, created_at`,
         [...params, id]
       );
@@ -9168,12 +9332,12 @@ app.delete('/ows-admin-panel/users/:id', async (req, res) => {
   if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'ID inválido.' });
   try {
     await ensureOwsAdminUsersColumns();
-    const { rows } = await pool.query('SELECT id, username FROM ocean_pay_users WHERE id = $1 LIMIT 1', [id]);
+    const { rows } = await pool.query('SELECT id, username FROM surface_users WHERE id = $1 LIMIT 1', [id]);
     if (!rows.length) return res.status(404).json({ error: 'Usuario no encontrado.' });
     if (String(rows[0].username || '').trim().toLowerCase() === 'oceanandwild') {
       return res.status(403).json({ error: 'No se puede eliminar la cuenta principal.' });
     }
-    await pool.query('DELETE FROM ocean_pay_users WHERE id = $1', [id]);
+    await pool.query('DELETE FROM surface_users WHERE id = $1', [id]);
     console.log(`[OWS ADMIN] Usuario #${id} (${rows[0].username}) eliminado por OceanandWild.`);
     return res.json({ success: true });
   } catch (err) {
@@ -9204,19 +9368,19 @@ app.delete('/floret/products/:id', async (req, res) => {
 });
 
 
-// ===== OCEAN PAY - MODO OFFLINE (SIN INTERNET) =====
-// Ocean Pay funciona completamente sin internet usando localStorage
-app.get('/ocean-pay/index.html', (_req, res) => {
+// ===== SURFACE - MODO OFFLINE (SIN INTERNET) =====
+// Surface funciona completamente sin internet usando localStorage
+app.get('/surface/index.html', (_req, res) => {
   try {
-    const html = fs.readFileSync(join(__dirname, 'Ocean Pay', 'index.html'), 'utf-8');
+    const html = fs.readFileSync(join(__dirname, 'web', 'OWS', 'Surface', 'index.html'), 'utf-8');
     res.type('html').send(html);
   } catch (e) {
     res.status(404).send('Archivo no encontrado');
   }
 });
 
-// Servir archivos estáticos de Ocean Pay
-app.use('/ocean-pay', express.static(join(__dirname, 'Ocean Pay'), { maxAge: '1h' }));
+// Servir archivos estáticos de Surface
+app.use('/surface', express.static(join(__dirname, 'web', 'OWS', 'Surface'), { maxAge: '1h' }));
 
 // Script compartido para bloqueo por rework/indisponibilidad (consumible por cualquier proyecto)
 app.get('/shared/ows-project-guard.js', (_req, res) => {
@@ -9321,7 +9485,7 @@ app.get('/turbopoder', (_req, res) => res.redirect('/rincon-turbopoder/'));
 
 // ===== WEB/OWS FRONTEND (desarrollo local) =====
 // Sirve web/OWS en http://localhost:3000/ows para no usar file:// (que causa
-// CORS "file:///ocean-pay/login" y "file: URLs are treated as unique origins").
+// CORS "file:///surface/login" y "file: URLs are treated as unique origins").
 // En Render (owsdatabase) esa carpeta no existe y el bloque se omite sin error.
 try {
   const owsWebDir = join(__dirname, 'web', 'OWS');
@@ -9351,7 +9515,7 @@ try {
 app.post('/api/wild-transfer/upload', wildTransferUpload.array('files', 10), async (req, res) => {
   if (!req.files || req.files.length === 0) return res.status(400).json({ error: 'No se subieron archivos' });
   const totalBytes = req.files.reduce((sum, f) => sum + Number(f.size || 0), 0);
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
   let reward = null;
   if (userId) {
     const rewardAmount = computeWildTransferReward(totalBytes, req.files.length, 'upload');
@@ -9430,7 +9594,7 @@ app.get('/api/wild-transfer/download-file/:filename', async (req, res) => {
   const filePath = join(__dirname, 'uploads', 'wild-transfer', filename);
   if (fs.existsSync(filePath)) {
     const originalName = filename.split('-').slice(2).join('-');
-    const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
+    const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
     if (userId) {
       const stats = fs.statSync(filePath);
       const rewardAmount = computeWildTransferReward(Number(stats.size || 0), 1, 'receive');
@@ -9495,7 +9659,7 @@ const WT_PLAN_MAP = new Map(WT_WEEKLY_PLANS.map((p) => [p.id, p]));
 const WT_META_CURRENCIES = new Set(['amber', 'ecotokens']);
 let wtSubscriptionColumnsCache = { expiresAt: 0, columns: new Set() };
 
-function getOceanPayUserIdFromAuthHeader(authHeader) {
+function getSurfaceUserIdFromAuthHeader(authHeader) {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   try {
     const token = authHeader.substring(7);
@@ -9541,7 +9705,7 @@ async function awardWildTransferCurrency(userId, amount, reason, extraMeta = {})
 
     const { rows: cards } = await client.query(
       `SELECT id
-       FROM ocean_pay_cards
+       FROM surface_cards
        WHERE user_id = $1 AND COALESCE(is_active, true) = true
        ORDER BY is_primary DESC, id ASC
        LIMIT 1
@@ -9556,7 +9720,7 @@ async function awardWildTransferCurrency(userId, amount, reason, extraMeta = {})
 
     const cardId = Number(cards[0].id);
     await client.query(
-      `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      `INSERT INTO surface_card_balances (card_id, currency_type, amount)
        VALUES ($1, $2, 0)
        ON CONFLICT (card_id, currency_type) DO NOTHING`,
       [cardId, WT_RELAY_CURRENCY]
@@ -9564,7 +9728,7 @@ async function awardWildTransferCurrency(userId, amount, reason, extraMeta = {})
 
     const { rows: balanceRows } = await client.query(
       `SELECT amount
-       FROM ocean_pay_card_balances
+       FROM surface_card_balances
        WHERE card_id = $1 AND currency_type = $2
        FOR UPDATE`,
       [cardId, WT_RELAY_CURRENCY]
@@ -9573,14 +9737,14 @@ async function awardWildTransferCurrency(userId, amount, reason, extraMeta = {})
     const newBalance = previousBalance + safeAmount;
 
     await client.query(
-      `UPDATE ocean_pay_card_balances
+      `UPDATE surface_card_balances
        SET amount = $1
        WHERE card_id = $2 AND currency_type = $3`,
       [newBalance, cardId, WT_RELAY_CURRENCY]
     );
 
     await client.query(
-      `UPDATE ocean_pay_cards
+      `UPDATE surface_cards
        SET balances = jsonb_set(
          COALESCE(balances, '{}'::jsonb),
          '{relayshards}',
@@ -9592,13 +9756,13 @@ async function awardWildTransferCurrency(userId, amount, reason, extraMeta = {})
     );
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, reason || 'Recompensa WildTransfer', safeAmount, 'WildTransfer', WT_RELAY_CURRENCY]
     );
 
     await client.query(
-      `INSERT INTO ocean_pay_notifications (user_id, type, title, message)
+      `INSERT INTO surface_notifications (user_id, type, title, message)
        VALUES ($1, 'success', $2, $3)`,
       [
         userId,
@@ -9639,7 +9803,7 @@ async function getWtSubscriptionColumnSet() {
     `SELECT column_name
      FROM information_schema.columns
      WHERE table_schema = 'public'
-       AND table_name = 'ocean_pay_subscriptions'`
+       AND table_name = 'surface_subscriptions'`
   );
   const set = new Set(rows.map((r) => String(r.column_name || '').toLowerCase()));
   wtSubscriptionColumnsCache = {
@@ -9683,7 +9847,7 @@ async function cancelLegacyWildTransferSubscriptions({ userId = null, client = n
     }
 
     const { rowCount } = await db.query(
-      `UPDATE ocean_pay_subscriptions
+      `UPDATE surface_subscriptions
        SET ${setClauses.join(', ')}
        WHERE ${whereClauses.join(' AND ')}`,
       params
@@ -9691,7 +9855,7 @@ async function cancelLegacyWildTransferSubscriptions({ userId = null, client = n
 
     if (rowCount > 0 && Number.isFinite(Number(userId)) && Number(userId) > 0) {
       await db.query(
-        `INSERT INTO ocean_pay_notifications (user_id, type, title, message)
+        `INSERT INTO surface_notifications (user_id, type, title, message)
          VALUES ($1, 'info', $2, $3)`,
         [
           Number(userId),
@@ -9723,8 +9887,8 @@ app.get('/wildtransfer/subscription/plans', (_req, res) => {
 
 app.get('/wildtransfer/subscription/status', async (req, res) => {
   try {
-    const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
-    if (!userId) return res.status(401).json({ error: 'Token de Ocean Pay requerido' });
+    const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
+    if (!userId) return res.status(401).json({ error: 'Token de Surface requerido' });
     await cancelLegacyWildTransferSubscriptions({ userId });
 
     const columns = await getWtSubscriptionColumnSet();
@@ -9739,7 +9903,7 @@ app.get('/wildtransfer/subscription/status', async (req, res) => {
 
     const { rows: cardRows } = await pool.query(
       `SELECT id, card_name, is_primary
-       FROM ocean_pay_cards
+       FROM surface_cards
        WHERE user_id = $1 AND COALESCE(is_active, true) = true
        ORDER BY is_primary DESC, id ASC`,
       [userId]
@@ -9747,7 +9911,7 @@ app.get('/wildtransfer/subscription/status', async (req, res) => {
 
     const { rows: subRows } = await pool.query(
       `SELECT *, ${expiryExpr} AS effective_end_date
-       FROM ocean_pay_subscriptions
+       FROM surface_subscriptions
        WHERE user_id = $1
          AND LOWER(COALESCE(project_id, '')) = LOWER($2)
          AND LOWER(COALESCE(currency, '')) = LOWER($3)
@@ -9789,8 +9953,8 @@ app.get('/wildtransfer/subscription/status', async (req, res) => {
 });
 
 app.post('/wildtransfer/subscription/checkout', async (req, res) => {
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
-  if (!userId) return res.status(401).json({ error: 'Token de Ocean Pay requerido' });
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
+  if (!userId) return res.status(401).json({ error: 'Token de Surface requerido' });
 
   const planId = String(req.body?.planId || '').trim();
   const currency = WT_RELAY_CURRENCY;
@@ -9810,14 +9974,14 @@ app.post('/wildtransfer/subscription/checkout', async (req, res) => {
 
     const { rows: cards } = await client.query(
       `SELECT id, card_name, is_primary
-       FROM ocean_pay_cards
+       FROM surface_cards
        WHERE user_id = $1 AND COALESCE(is_active, true) = true
        ORDER BY is_primary DESC, id ASC`,
       [userId]
     );
     if (cards.length === 0) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'No tienes una tarjeta activa en Ocean Pay' });
+      return res.status(400).json({ error: 'No tienes una tarjeta activa en Surface' });
     }
 
     const selectedCard = cards.find((c) => Number(c.id) === preferredCardId)
@@ -9833,14 +9997,14 @@ app.post('/wildtransfer/subscription/checkout', async (req, res) => {
 
     if (WT_META_CURRENCIES.has(currency)) {
       await client.query(
-        `INSERT INTO ocean_pay_metadata (user_id, key, value)
+        `INSERT INTO surface_metadata (user_id, key, value)
          VALUES ($1, $2, '0')
          ON CONFLICT (user_id, key) DO NOTHING`,
         [userId, currency]
       );
       const { rows: metaRows } = await client.query(
         `SELECT value
-         FROM ocean_pay_metadata
+         FROM surface_metadata
          WHERE user_id = $1 AND key = $2
          FOR UPDATE`,
         [userId, currency]
@@ -9852,21 +10016,21 @@ app.post('/wildtransfer/subscription/checkout', async (req, res) => {
       }
       newBalance = currentBalance - price;
       await client.query(
-        `UPDATE ocean_pay_metadata
+        `UPDATE surface_metadata
          SET value = $1
          WHERE user_id = $2 AND key = $3`,
         [String(newBalance), userId, currency]
       );
     } else {
       await client.query(
-        `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+        `INSERT INTO surface_card_balances (card_id, currency_type, amount)
          VALUES ($1, $2, 0)
          ON CONFLICT (card_id, currency_type) DO NOTHING`,
         [selectedCard.id, currency]
       );
       const { rows: balRows } = await client.query(
         `SELECT amount
-         FROM ocean_pay_card_balances
+         FROM surface_card_balances
          WHERE card_id = $1 AND currency_type = $2
          FOR UPDATE`,
         [selectedCard.id, currency]
@@ -9878,7 +10042,7 @@ app.post('/wildtransfer/subscription/checkout', async (req, res) => {
       }
       newBalance = currentBalance - price;
       await client.query(
-        `UPDATE ocean_pay_card_balances
+        `UPDATE surface_card_balances
          SET amount = $1
          WHERE card_id = $2 AND currency_type = $3`,
         [newBalance, selectedCard.id, currency]
@@ -9899,7 +10063,7 @@ app.post('/wildtransfer/subscription/checkout', async (req, res) => {
 
     const { rows: existingRows } = await client.query(
       `SELECT id, ${expiryExpr} AS effective_end_date
-       FROM ocean_pay_subscriptions
+       FROM surface_subscriptions
        WHERE user_id = $1
          AND LOWER(COALESCE(project_id, '')) = LOWER($2)
          AND LOWER(COALESCE(currency, '')) = LOWER($3)
@@ -9945,7 +10109,7 @@ app.post('/wildtransfer/subscription/checkout', async (req, res) => {
       updateValues.push(existing.id);
 
       const updateSql = `
-        UPDATE ocean_pay_subscriptions
+        UPDATE surface_subscriptions
         SET ${updateFields.join(', ')}
         WHERE id = $${updateValues.length}
         RETURNING id`;
@@ -9980,7 +10144,7 @@ app.post('/wildtransfer/subscription/checkout', async (req, res) => {
       }
       const placeholders = insertVals.map((_, idx) => `$${idx + 1}`).join(', ');
       const insertSql = `
-        INSERT INTO ocean_pay_subscriptions (${insertCols.join(', ')})
+        INSERT INTO surface_subscriptions (${insertCols.join(', ')})
         VALUES (${placeholders})
         RETURNING id`;
       const { rows: inserted } = await client.query(insertSql, insertVals);
@@ -9988,13 +10152,13 @@ app.post('/wildtransfer/subscription/checkout', async (req, res) => {
     }
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, `Suscripcion semanal: ${plan.label}`, -price, WT_PROJECT_ID, currency]
     );
 
     await client.query(
-      `INSERT INTO ocean_pay_notifications (user_id, type, title, message)
+      `INSERT INTO surface_notifications (user_id, type, title, message)
        VALUES ($1, $2, $3, $4)`,
       [
         userId,
@@ -10006,7 +10170,7 @@ app.post('/wildtransfer/subscription/checkout', async (req, res) => {
 
     const { rows: finalRows } = await client.query(
       `SELECT *, ${expiryExpr} AS effective_end_date
-       FROM ocean_pay_subscriptions
+       FROM surface_subscriptions
        WHERE id = $1
        LIMIT 1`,
       [subscriptionId]
@@ -10108,7 +10272,7 @@ async function getTtSubscriptionColumnSet() {
     `SELECT column_name
      FROM information_schema.columns
      WHERE table_schema = 'public'
-       AND table_name = 'ocean_pay_subscriptions'`
+       AND table_name = 'surface_subscriptions'`
   );
   const set = new Set(rows.map((r) => String(r.column_name || '').toLowerCase()));
   ttSubscriptionColumnsCache = {
@@ -10122,7 +10286,7 @@ async function ensureTigerCardBalance(client, userId, lockRow = false) {
   const lock = lockRow ? 'FOR UPDATE' : '';
   const { rows: cards } = await client.query(
     `SELECT id
-     FROM ocean_pay_cards
+     FROM surface_cards
      WHERE user_id = $1 AND COALESCE(is_active, true) = true
      ORDER BY is_primary DESC, id ASC
      LIMIT 1
@@ -10132,7 +10296,7 @@ async function ensureTigerCardBalance(client, userId, lockRow = false) {
   if (!cards.length) return null;
   const cardId = Number(cards[0].id);
   await client.query(
-    `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+    `INSERT INTO surface_card_balances (card_id, currency_type, amount)
      VALUES ($1, $2, 0)
      ON CONFLICT (card_id, currency_type) DO NOTHING`,
     [cardId, TT_CURRENCY]
@@ -10147,7 +10311,7 @@ async function getTigerBalanceForUser(userId) {
     if (!cardId) return 0;
     const { rows } = await client.query(
       `SELECT amount
-       FROM ocean_pay_card_balances
+       FROM surface_card_balances
        WHERE card_id = $1 AND currency_type = $2
        LIMIT 1`,
       [cardId, TT_CURRENCY]
@@ -10171,7 +10335,7 @@ async function awardTigerCurrency({ userId, amount, claimType, claimKey, reason 
     const cardId = await ensureTigerCardBalance(client, safeUserId, true);
     if (!cardId) {
       await client.query('ROLLBACK');
-      return { awarded: false, error: 'No tienes tarjeta activa en Ocean Pay' };
+      return { awarded: false, error: 'No tienes tarjeta activa en Surface' };
     }
 
     if (claimType === 'task_complete') {
@@ -10204,7 +10368,7 @@ async function awardTigerCurrency({ userId, amount, claimType, claimKey, reason 
 
     const { rows: balanceRows } = await client.query(
       `SELECT amount
-       FROM ocean_pay_card_balances
+       FROM surface_card_balances
        WHERE card_id = $1 AND currency_type = $2
        FOR UPDATE`,
       [cardId, TT_CURRENCY]
@@ -10213,13 +10377,13 @@ async function awardTigerCurrency({ userId, amount, claimType, claimKey, reason 
     const newBalance = previousBalance + safeAmount;
 
     await client.query(
-      `UPDATE ocean_pay_card_balances
+      `UPDATE surface_card_balances
        SET amount = $1
        WHERE card_id = $2 AND currency_type = $3`,
       [newBalance, cardId, TT_CURRENCY]
     );
     await client.query(
-      `UPDATE ocean_pay_cards
+      `UPDATE surface_cards
        SET balances = jsonb_set(
          COALESCE(balances, '{}'::jsonb),
          '{tigrys}',
@@ -10230,12 +10394,12 @@ async function awardTigerCurrency({ userId, amount, claimType, claimKey, reason 
       [newBalance, cardId]
     );
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [safeUserId, reason || 'Recompensa Tiger Tasks', safeAmount, TT_PROJECT_ID, TT_CURRENCY]
     );
     await client.query(
-      `INSERT INTO ocean_pay_notifications (user_id, type, title, message)
+      `INSERT INTO surface_notifications (user_id, type, title, message)
        VALUES ($1, 'success', $2, $3)`,
       [safeUserId, 'Tigrys recibidos', `Ganaste +${safeAmount} TIGRYS en Tiger Tasks.`]
     ).catch(() => null);
@@ -10253,8 +10417,8 @@ async function awardTigerCurrency({ userId, amount, claimType, claimKey, reason 
 
 app.get('/tiger-tasks/wallet', async (req, res) => {
   try {
-    const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
-    if (!userId) return res.status(401).json({ error: 'Token de Ocean Pay requerido' });
+    const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
+    if (!userId) return res.status(401).json({ error: 'Token de Surface requerido' });
     const balance = await getTigerBalanceForUser(userId);
     res.json({ success: true, currency: TT_CURRENCY, balance });
   } catch (e) {
@@ -10265,8 +10429,8 @@ app.get('/tiger-tasks/wallet', async (req, res) => {
 
 app.post('/tiger-tasks/rewards/daily', async (req, res) => {
   try {
-    const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
-    if (!userId) return res.status(401).json({ error: 'Token de Ocean Pay requerido' });
+    const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
+    if (!userId) return res.status(401).json({ error: 'Token de Surface requerido' });
     const claimKey = new Date().toISOString().slice(0, 10);
     const result = await awardTigerCurrency({
       userId,
@@ -10290,8 +10454,8 @@ app.post('/tiger-tasks/rewards/daily', async (req, res) => {
 
 app.post('/tiger-tasks/rewards/task-complete', async (req, res) => {
   try {
-    const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
-    if (!userId) return res.status(401).json({ error: 'Token de Ocean Pay requerido' });
+    const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
+    if (!userId) return res.status(401).json({ error: 'Token de Surface requerido' });
     const taskId = String(req.body?.taskId || '').trim();
     if (!taskId) return res.status(400).json({ error: 'taskId requerido' });
     const claimKey = `${new Date().toISOString().slice(0, 10)}:${taskId}`;
@@ -10329,8 +10493,8 @@ app.get('/tiger-tasks/subscription/plans', (_req, res) => {
 
 app.get('/tiger-tasks/subscription/status', async (req, res) => {
   try {
-    const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
-    if (!userId) return res.status(401).json({ error: 'Token de Ocean Pay requerido' });
+    const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
+    if (!userId) return res.status(401).json({ error: 'Token de Surface requerido' });
     const columns = await getTtSubscriptionColumnSet();
     const hasEndDate = columns.has('end_date');
     const hasNextPayment = columns.has('next_payment');
@@ -10343,7 +10507,7 @@ app.get('/tiger-tasks/subscription/status', async (req, res) => {
 
     const { rows } = await pool.query(
       `SELECT *, ${expiryExpr} AS effective_end_date
-       FROM ocean_pay_subscriptions
+       FROM surface_subscriptions
        WHERE user_id = $1
          AND LOWER(COALESCE(project_id, '')) = LOWER($2)
          AND LOWER(COALESCE(currency, '')) = LOWER($3)
@@ -10381,8 +10545,8 @@ app.get('/tiger-tasks/subscription/status', async (req, res) => {
 });
 
 app.post('/tiger-tasks/subscription/checkout', async (req, res) => {
-  const userId = getOceanPayUserIdFromAuthHeader(req.headers.authorization);
-  if (!userId) return res.status(401).json({ error: 'Token de Ocean Pay requerido' });
+  const userId = getSurfaceUserIdFromAuthHeader(req.headers.authorization);
+  if (!userId) return res.status(401).json({ error: 'Token de Surface requerido' });
 
   const planId = String(req.body?.planId || '').trim();
   const plan = TT_PLAN_MAP.get(planId);
@@ -10399,12 +10563,12 @@ app.post('/tiger-tasks/subscription/checkout', async (req, res) => {
     const cardId = await ensureTigerCardBalance(client, userId, true);
     if (!cardId) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'No tienes tarjeta activa en Ocean Pay' });
+      return res.status(400).json({ error: 'No tienes tarjeta activa en Surface' });
     }
 
     const { rows: balRows } = await client.query(
       `SELECT amount
-       FROM ocean_pay_card_balances
+       FROM surface_card_balances
        WHERE card_id = $1 AND currency_type = $2
        FOR UPDATE`,
       [cardId, TT_CURRENCY]
@@ -10416,13 +10580,13 @@ app.post('/tiger-tasks/subscription/checkout', async (req, res) => {
     }
     const newBalance = currentBalance - price;
     await client.query(
-      `UPDATE ocean_pay_card_balances
+      `UPDATE surface_card_balances
        SET amount = $1
        WHERE card_id = $2 AND currency_type = $3`,
       [newBalance, cardId, TT_CURRENCY]
     );
     await client.query(
-      `UPDATE ocean_pay_cards
+      `UPDATE surface_cards
        SET balances = jsonb_set(
          COALESCE(balances, '{}'::jsonb),
          '{tigrys}',
@@ -10447,7 +10611,7 @@ app.post('/tiger-tasks/subscription/checkout', async (req, res) => {
 
     const { rows: existingRows } = await client.query(
       `SELECT id, ${expiryExpr} AS effective_end_date
-       FROM ocean_pay_subscriptions
+       FROM surface_subscriptions
        WHERE user_id = $1
          AND LOWER(COALESCE(project_id, '')) = LOWER($2)
          AND LOWER(COALESCE(currency, '')) = LOWER($3)
@@ -10492,7 +10656,7 @@ app.post('/tiger-tasks/subscription/checkout', async (req, res) => {
       }
       updateValues.push(existing.id);
       const { rows: updated } = await client.query(
-        `UPDATE ocean_pay_subscriptions
+        `UPDATE surface_subscriptions
          SET ${updateFields.join(', ')}
          WHERE id = $${updateValues.length}
          RETURNING id`,
@@ -10528,7 +10692,7 @@ app.post('/tiger-tasks/subscription/checkout', async (req, res) => {
       }
       const placeholders = insertVals.map((_, idx) => `$${idx + 1}`).join(', ');
       const { rows: inserted } = await client.query(
-        `INSERT INTO ocean_pay_subscriptions (${insertCols.join(', ')})
+        `INSERT INTO surface_subscriptions (${insertCols.join(', ')})
          VALUES (${placeholders})
          RETURNING id`,
         insertVals
@@ -10537,12 +10701,12 @@ app.post('/tiger-tasks/subscription/checkout', async (req, res) => {
     }
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, `SuscripciÃ¯Â¿Â½n semanal: ${plan.label}`, -price, TT_PROJECT_ID, TT_CURRENCY]
     );
     await client.query(
-      `INSERT INTO ocean_pay_notifications (user_id, type, title, message)
+      `INSERT INTO surface_notifications (user_id, type, title, message)
        VALUES ($1, 'success', $2, $3)`,
       [userId, 'Tiger Tasks suscripciÃ¯Â¿Â½n activa', `Tu plan ${plan.label} estÃ¯Â¿Â½ activo hasta ${finalEnd.toLocaleString('es-ES')}.`]
     ).catch(() => null);
@@ -10587,7 +10751,7 @@ app.get('/oceanic-ethernet/index.html', (_req, res) => {
 });
 
 // Endpoint para sincronizar WildCredits desde Wild Explorer
-app.post('/ocean-pay/wildcredits/sync', async (req, res) => {
+app.post('/surface/wildcredits/sync', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -10598,7 +10762,7 @@ app.post('/ocean-pay/wildcredits/sync', async (req, res) => {
   try {
     const decoded = jwt.verify(token, getStudioSecret());
     userId = (decoded.id || decoded.uid);
-    // Asegurar que userId sea un entero (el id de ocean_pay_users es INTEGER)
+    // Asegurar que userId sea un entero (el id de surface_users es INTEGER)
     userId = parseInt(userId) || userId;
   } catch (e) {
     return res.status(401).json({ error: 'Token inválido' });
@@ -10614,7 +10778,7 @@ app.post('/ocean-pay/wildcredits/sync', async (req, res) => {
   try {
     // Asegurar que la tabla existe con el esquema correcto (INTEGER)
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_metadata(
+      CREATE TABLE IF NOT EXISTS surface_metadata(
         user_id INTEGER NOT NULL,
         key TEXT NOT NULL,
         value TEXT NOT NULL,
@@ -10624,15 +10788,15 @@ app.post('/ocean-pay/wildcredits/sync', async (req, res) => {
 
     // Intentar actualizar o insertar
     await pool.query(`
-      INSERT INTO ocean_pay_metadata(user_id, key, value)
+      INSERT INTO surface_metadata(user_id, key, value)
     VALUES($1, 'wildcredits', $2)
       ON CONFLICT(user_id, key) 
       DO UPDATE SET value = $2
       `, [userId, wildCreditsValue.toString()]);
 
-    // ADICIONAL: Actualizar el balance en la tarjeta principal para que Ocean Pay lo vea de inmediato
+    // ADICIONAL: Actualizar el balance en la tarjeta principal para que Surface lo vea de inmediato
     await pool.query(`
-      UPDATE ocean_pay_cards 
+      UPDATE surface_cards 
       SET balances = jsonb_set(COALESCE(balances, '{}':: jsonb), '{wildcredits}', to_jsonb($2:: numeric))
       WHERE user_id = $1 AND is_primary = true
       `, [userId, wildCreditsValue]);
@@ -10642,10 +10806,10 @@ app.post('/ocean-pay/wildcredits/sync', async (req, res) => {
     // Si hay un error de tipo de dato (tabla existe con UUID), intentar recrearla
     if (e.code === '22P02' || e.message.includes('uuid')) {
       try {
-        console.log('Recreando tabla ocean_pay_metadata con INTEGER...');
-        await pool.query('DROP TABLE IF EXISTS ocean_pay_metadata CASCADE');
+        console.log('Recreando tabla surface_metadata con INTEGER...');
+        await pool.query('DROP TABLE IF EXISTS surface_metadata CASCADE');
         await pool.query(`
-          CREATE TABLE ocean_pay_metadata(
+          CREATE TABLE surface_metadata(
         user_id INTEGER NOT NULL,
         key TEXT NOT NULL,
         value TEXT NOT NULL,
@@ -10653,19 +10817,19 @@ app.post('/ocean-pay/wildcredits/sync', async (req, res) => {
       )
       `);
         await pool.query(`
-          INSERT INTO ocean_pay_metadata(user_id, key, value)
+          INSERT INTO surface_metadata(user_id, key, value)
     VALUES($1, 'wildcredits', $2)
       `, [userId, wildCreditsValue.toString()]);
         res.json({ success: true, wildcredits: wildCreditsValue });
       } catch (e2) {
-        console.error('Error recreando tabla ocean_pay_metadata:', e2);
+        console.error('Error recreando tabla surface_metadata:', e2);
         res.status(500).json({ error: 'Error interno' });
       }
     } else if (e.code === '42P01') {
       // Si la tabla no existe, crearla
       try {
         await pool.query(`
-          CREATE TABLE ocean_pay_metadata(
+          CREATE TABLE surface_metadata(
         user_id INTEGER NOT NULL,
         key TEXT NOT NULL,
         value TEXT NOT NULL,
@@ -10673,12 +10837,12 @@ app.post('/ocean-pay/wildcredits/sync', async (req, res) => {
       )
       `);
         await pool.query(`
-          INSERT INTO ocean_pay_metadata(user_id, key, value)
+          INSERT INTO surface_metadata(user_id, key, value)
     VALUES($1, 'wildcredits', $2)
       `, [userId, wildCreditsValue.toString()]);
         res.json({ success: true, wildcredits: wildCreditsValue });
       } catch (e2) {
-        console.error('Error creando tabla ocean_pay_metadata:', e2);
+        console.error('Error creando tabla surface_metadata:', e2);
         res.status(500).json({ error: 'Error interno' });
       }
     } else {
@@ -10689,7 +10853,7 @@ app.post('/ocean-pay/wildcredits/sync', async (req, res) => {
 });
 
 // Endpoint para obtener WildCredits desde el servidor
-app.get('/ocean-pay/wildcredits/balance', async (req, res) => {
+app.get('/surface/wildcredits/balance', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -10700,7 +10864,7 @@ app.get('/ocean-pay/wildcredits/balance', async (req, res) => {
   try {
     const decoded = jwt.verify(token, getStudioSecret());
     userId = (decoded.id || decoded.uid);
-    // Asegurar que userId sea un entero (el id de ocean_pay_users es INTEGER)
+    // Asegurar que userId sea un entero (el id de surface_users es INTEGER)
     userId = parseInt(userId) || userId;
   } catch (e) {
     return res.status(401).json({ error: 'Token inválido' });
@@ -10708,7 +10872,7 @@ app.get('/ocean-pay/wildcredits/balance', async (req, res) => {
 
   try {
     const { rows } = await pool.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'wildcredits'
       `, [userId]);
 
@@ -10726,7 +10890,7 @@ app.get('/ocean-pay/wildcredits/balance', async (req, res) => {
 });
 
 /* ===== WILDSHORTS - WILDGEMS ===== */
-// Endpoint para obtener WildGems desde Ocean Pay
+// Endpoint para obtener WildGems desde Surface
 app.get('/wildshorts/wildgems/balance', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -10745,7 +10909,7 @@ app.get('/wildshorts/wildgems/balance', async (req, res) => {
 
   try {
     const { rows } = await pool.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'wildgems'
       `, [userId]);
 
@@ -10787,7 +10951,7 @@ app.post('/wildshorts/wildgems/sync', async (req, res) => {
 
   try {
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_metadata(
+      CREATE TABLE IF NOT EXISTS surface_metadata(
         user_id INTEGER NOT NULL,
         key TEXT NOT NULL,
         value TEXT NOT NULL,
@@ -10796,7 +10960,7 @@ app.post('/wildshorts/wildgems/sync', async (req, res) => {
       `);
 
     await pool.query(`
-      INSERT INTO ocean_pay_metadata(user_id, key, value)
+      INSERT INTO surface_metadata(user_id, key, value)
     VALUES($1, 'wildgems', $2)
       ON CONFLICT(user_id, key) 
       DO UPDATE SET value = $2
@@ -10837,7 +11001,7 @@ app.post('/wildshorts/wildgems/change', async (req, res) => {
 
     // Obtener saldo actual
     const { rows } = await client.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'wildgems'
       FOR UPDATE
       `, [userId]);
@@ -10852,7 +11016,7 @@ app.post('/wildshorts/wildgems/change', async (req, res) => {
 
     // Actualizar saldo
     await client.query(`
-      INSERT INTO ocean_pay_metadata(user_id, key, value)
+      INSERT INTO surface_metadata(user_id, key, value)
     VALUES($1, 'wildgems', $2)
       ON CONFLICT(user_id, key) 
       DO UPDATE SET value = $2
@@ -10860,13 +11024,13 @@ app.post('/wildshorts/wildgems/change', async (req, res) => {
 
     // Registrar transacción
     await client.query(`
-      INSERT INTO ocean_pay_txs(user_id, concepto, monto, origen, moneda)
+      INSERT INTO surface_txs(user_id, concepto, monto, origen, moneda)
     VALUES($1, $2, $3, $4, 'WG')
       ON CONFLICT DO NOTHING
       `, [userId, concepto, amount, origen]).catch(async () => {
       // Si falla por falta de columna moneda, intentar sin ella
       await client.query(`
-        INSERT INTO ocean_pay_txs(user_id, concepto, monto, origen)
+        INSERT INTO surface_txs(user_id, concepto, monto, origen)
     VALUES($1, $2, $3, $4)
       `, [userId, concepto, amount, origen]);
     });
@@ -10902,7 +11066,7 @@ app.get('/dinobox/amber/balance', async (req, res) => {
 
   try {
     const { rows } = await pool.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'amber'
       `, [userId]);
 
@@ -10944,7 +11108,7 @@ app.post('/dinobox/amber/sync', async (req, res) => {
 
   try {
     await pool.query(`
-      INSERT INTO ocean_pay_metadata(user_id, key, value)
+      INSERT INTO surface_metadata(user_id, key, value)
     VALUES($1, 'amber', $2)
       ON CONFLICT(user_id, key) 
       DO UPDATE SET value = $2
@@ -10976,7 +11140,7 @@ app.get('/wild-savage/ecotokens/balance', async (req, res) => {
 
   try {
     const { rows } = await pool.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'ecotokens'
       `, [userId]);
 
@@ -11018,7 +11182,7 @@ app.post('/wild-savage/ecotokens/sync', async (req, res) => {
 
   try {
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_metadata(
+      CREATE TABLE IF NOT EXISTS surface_metadata(
         user_id INTEGER NOT NULL,
         key TEXT NOT NULL,
         value TEXT NOT NULL,
@@ -11027,7 +11191,7 @@ app.post('/wild-savage/ecotokens/sync', async (req, res) => {
       `);
 
     await pool.query(`
-      INSERT INTO ocean_pay_metadata(user_id, key, value)
+      INSERT INTO surface_metadata(user_id, key, value)
     VALUES($1, 'ecotokens', $2)
       ON CONFLICT(user_id, key) 
       DO UPDATE SET value = $2
@@ -11068,7 +11232,7 @@ app.post('/wild-savage/ecotokens/change', async (req, res) => {
 
     // Obtener saldo actual
     const { rows } = await client.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'ecotokens'
       FOR UPDATE
       `, [userId]);
@@ -11083,7 +11247,7 @@ app.post('/wild-savage/ecotokens/change', async (req, res) => {
 
     // Actualizar saldo
     await client.query(`
-      INSERT INTO ocean_pay_metadata(user_id, key, value)
+      INSERT INTO surface_metadata(user_id, key, value)
     VALUES($1, 'ecotokens', $2)
       ON CONFLICT(user_id, key) 
       DO UPDATE SET value = $2
@@ -11091,12 +11255,12 @@ app.post('/wild-savage/ecotokens/change', async (req, res) => {
 
     // Registrar transacción
     await client.query(`
-      INSERT INTO ocean_pay_txs(user_id, concepto, monto, origen, moneda)
+      INSERT INTO surface_txs(user_id, concepto, monto, origen, moneda)
     VALUES($1, $2, $3, $4, 'ET')
       ON CONFLICT DO NOTHING
       `, [userId, concepto, amount, origen]).catch(async () => {
       await client.query(`
-        INSERT INTO ocean_pay_txs(user_id, concepto, monto, origen)
+        INSERT INTO surface_txs(user_id, concepto, monto, origen)
     VALUES($1, $2, $3, $4)
       `, [userId, concepto, amount, origen]);
     });
@@ -11141,7 +11305,7 @@ app.post('/wildshorts/subscribe', async (req, res) => {
 
     // Obtener saldo de WildGems
     const { rows: gemsRows } = await client.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'wildgems'
       FOR UPDATE
     `, [userId]);
@@ -11171,7 +11335,7 @@ app.post('/wildshorts/subscribe', async (req, res) => {
     if (paymentMethod === 'weekly') {
       const newBalance = currentGems - planPrice;
       await client.query(`
-        INSERT INTO ocean_pay_metadata(user_id, key, value)
+        INSERT INTO surface_metadata(user_id, key, value)
     VALUES($1, 'wildgems', $2)
         ON CONFLICT(user_id, key) 
         DO UPDATE SET value = $2
@@ -11179,11 +11343,11 @@ app.post('/wildshorts/subscribe', async (req, res) => {
 
       // Registrar transacción
       await client.query(`
-        INSERT INTO ocean_pay_txs(user_id, concepto, monto, origen, moneda)
+        INSERT INTO surface_txs(user_id, concepto, monto, origen, moneda)
     VALUES($1, $2, $3, $4, 'WG')
       `, [userId, `Suscripción ${planId} (WildShorts) - Semanal`, -planPrice, 'WildShorts']).catch(async () => {
         await client.query(`
-          INSERT INTO ocean_pay_txs(user_id, concepto, monto, origen)
+          INSERT INTO surface_txs(user_id, concepto, monto, origen)
     VALUES($1, $2, $3, $4)
         `, [userId, `Suscripción ${planId} (WildShorts) - Semanal`, -planPrice, 'WildShorts']);
       });
@@ -11392,7 +11556,7 @@ app.post('/wildshorts/wildgems/claim', async (req, res) => {
     const { rows: columnCheck } = await pool.query(`
       SELECT column_name 
       FROM information_schema.columns 
-      WHERE table_name = 'ocean_pay_txs' AND column_name = 'moneda'
+      WHERE table_name = 'surface_txs' AND column_name = 'moneda'
       `);
     hasMonedaColumn = columnCheck.length > 0;
   } catch (checkError) {
@@ -11437,7 +11601,7 @@ app.post('/wildshorts/wildgems/claim', async (req, res) => {
 
     // Obtener saldo actual
     const { rows: gemsRows } = await client.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'wildgems'
       FOR UPDATE
       `, [userId]);
@@ -11447,7 +11611,7 @@ app.post('/wildshorts/wildgems/claim', async (req, res) => {
 
     // Actualizar saldo
     await client.query(`
-      INSERT INTO ocean_pay_metadata(user_id, key, value)
+      INSERT INTO surface_metadata(user_id, key, value)
     VALUES($1, 'wildgems', $2)
       ON CONFLICT(user_id, key) 
       DO UPDATE SET value = $2
@@ -11462,12 +11626,12 @@ app.post('/wildshorts/wildgems/claim', async (req, res) => {
     // Insertar transacción según la estructura de la tabla (ya sabemos si tiene moneda)
     if (hasMonedaColumn) {
       await client.query(`
-        INSERT INTO ocean_pay_txs(user_id, concepto, monto, origen, moneda)
+        INSERT INTO surface_txs(user_id, concepto, monto, origen, moneda)
     VALUES($1, $2, $3, $4, 'WG')
       `, [userId, conceptos[type] || `Recompensa ${type} (WildShorts)`, gemsAmount, 'WildShorts']);
     } else {
       await client.query(`
-        INSERT INTO ocean_pay_txs(user_id, concepto, monto, origen)
+        INSERT INTO surface_txs(user_id, concepto, monto, origen)
     VALUES($1, $2, $3, $4)
       `, [userId, conceptos[type] || `Recompensa ${type} (WildShorts)`, gemsAmount, 'WildShorts']);
     }
@@ -11589,7 +11753,7 @@ app.post('/ssa/cosmicdust/sync', async (req, res) => {
     await client.query('BEGIN');
 
     const { rows: cards } = await client.query(
-      'SELECT id, balances FROM ocean_pay_cards WHERE user_id = $1 AND is_primary = true FOR UPDATE',
+      'SELECT id, balances FROM surface_cards WHERE user_id = $1 AND is_primary = true FOR UPDATE',
       [userId]
     );
     if (!cards.length) {
@@ -11600,17 +11764,17 @@ app.post('/ssa/cosmicdust/sync', async (req, res) => {
     const cardId = cards[0].id;
     const balances = cards[0].balances || {};
     balances.cosmicdust = nextDust;
-    await client.query('UPDATE ocean_pay_cards SET balances = $1 WHERE id = $2', [balances, cardId]);
+    await client.query('UPDATE surface_cards SET balances = $1 WHERE id = $2', [balances, cardId]);
 
     await client.query(
-      `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      `INSERT INTO surface_card_balances (card_id, currency_type, amount)
        VALUES ($1, 'cosmicdust', $2)
        ON CONFLICT (card_id, currency_type) DO UPDATE SET amount = $2`,
       [cardId, nextDust]
     );
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, 0, 'Savage Space Animals', 'CD')`,
       [userId, `${concept} (saldo: ${nextDust})`]
     );
@@ -11644,8 +11808,8 @@ app.get('/ssa/cosmicdust/balance', async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT cb.amount
-       FROM ocean_pay_cards c
-       LEFT JOIN ocean_pay_card_balances cb
+       FROM surface_cards c
+       LEFT JOIN surface_card_balances cb
          ON cb.card_id = c.id AND cb.currency_type = 'cosmicdust'
        WHERE c.user_id = $1 AND c.is_primary = true
        LIMIT 1`,
@@ -11664,7 +11828,7 @@ app.get('/ssa/cosmicdust/balance', async (req, res) => {
 // Sincronizar MayhemCoins desde WildWeapon Mayhem
 app.post('/wildweapon/mayhemcoins/sync', async (req, res) => {
   const authHeader = req.headers.authorization
-    || (req.headers['x-ocean-pay-token'] ? `Bearer ${req.headers['x-ocean-pay-token']}` : null);
+    || (req.headers['x-surface-token'] ? `Bearer ${req.headers['x-surface-token']}` : null);
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
   }
@@ -11692,7 +11856,7 @@ app.post('/wildweapon/mayhemcoins/sync', async (req, res) => {
 
     // Obtener tarjeta principal
     const { rows: cards } = await client.query(
-      'SELECT id, balances FROM ocean_pay_cards WHERE user_id = $1 AND is_primary = true FOR UPDATE',
+      'SELECT id, balances FROM surface_cards WHERE user_id = $1 AND is_primary = true FOR UPDATE',
       [userId]
     );
 
@@ -11706,11 +11870,11 @@ app.post('/wildweapon/mayhemcoins/sync', async (req, res) => {
 
     // Actualizar JSONB
     balances.mayhemcoins = mcValue;
-    await client.query('UPDATE ocean_pay_cards SET balances = $1 WHERE id = $2', [balances, cardId]);
+    await client.query('UPDATE surface_cards SET balances = $1 WHERE id = $2', [balances, cardId]);
 
     // Actualizar tabla SQL
     await client.query(`
-      INSERT INTO ocean_pay_card_balances(card_id, currency_type, amount)
+      INSERT INTO surface_card_balances(card_id, currency_type, amount)
     VALUES($1, 'mayhemcoins', $2)
       ON CONFLICT(card_id, currency_type)
       DO UPDATE SET amount = $2
@@ -11730,7 +11894,7 @@ app.post('/wildweapon/mayhemcoins/sync', async (req, res) => {
 // Obtener balance de MayhemCoins
 app.get('/wildweapon/mayhemcoins/balance', async (req, res) => {
   const authHeader = req.headers.authorization
-    || (req.headers['x-ocean-pay-token'] ? `Bearer ${req.headers['x-ocean-pay-token']}` : null);
+    || (req.headers['x-surface-token'] ? `Bearer ${req.headers['x-surface-token']}` : null);
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
   }
@@ -11747,8 +11911,8 @@ app.get('/wildweapon/mayhemcoins/balance', async (req, res) => {
 
   try {
     const { rows } = await pool.query(`
-      SELECT cb.amount FROM ocean_pay_card_balances cb
-      JOIN ocean_pay_cards c ON cb.card_id = c.id
+      SELECT cb.amount FROM surface_card_balances cb
+      JOIN surface_cards c ON cb.card_id = c.id
       WHERE c.user_id = $1 AND c.is_primary = true AND cb.currency_type = 'mayhemcoins'
       `, [userId]);
 
@@ -11763,7 +11927,7 @@ app.get('/wildweapon/mayhemcoins/balance', async (req, res) => {
 // Cambiar MayhemCoins (ganar/gastar)
 app.post('/wildweapon/mayhemcoins/change', async (req, res) => {
   const authHeader = req.headers.authorization
-    || (req.headers['x-ocean-pay-token'] ? `Bearer ${req.headers['x-ocean-pay-token']}` : null);
+    || (req.headers['x-surface-token'] ? `Bearer ${req.headers['x-surface-token']}` : null);
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
   }
@@ -11787,7 +11951,7 @@ app.post('/wildweapon/mayhemcoins/change', async (req, res) => {
 
     // Obtener tarjeta principal
     const { rows: cards } = await client.query(
-      'SELECT id, balances FROM ocean_pay_cards WHERE user_id = $1 AND is_primary = true FOR UPDATE',
+      'SELECT id, balances FROM surface_cards WHERE user_id = $1 AND is_primary = true FOR UPDATE',
       [userId]
     );
 
@@ -11801,7 +11965,7 @@ app.post('/wildweapon/mayhemcoins/change', async (req, res) => {
 
     // Obtener saldo actual de la tabla SQL (fuente de verdad)
     const { rows: balRows } = await client.query(
-      "SELECT amount FROM ocean_pay_card_balances WHERE card_id = $1 AND currency_type = 'mayhemcoins' FOR UPDATE",
+      "SELECT amount FROM surface_card_balances WHERE card_id = $1 AND currency_type = 'mayhemcoins' FOR UPDATE",
       [cardId]
     );
 
@@ -11817,11 +11981,11 @@ app.post('/wildweapon/mayhemcoins/change', async (req, res) => {
 
     // Actualizar JSONB
     balances.mayhemcoins = newBalance;
-    await client.query('UPDATE ocean_pay_cards SET balances = $1 WHERE id = $2', [balances, cardId]);
+    await client.query('UPDATE surface_cards SET balances = $1 WHERE id = $2', [balances, cardId]);
 
     // Actualizar tabla SQL
     await client.query(`
-      INSERT INTO ocean_pay_card_balances(card_id, currency_type, amount)
+      INSERT INTO surface_card_balances(card_id, currency_type, amount)
     VALUES($1, 'mayhemcoins', $2)
       ON CONFLICT(card_id, currency_type)
       DO UPDATE SET amount = $2
@@ -11829,7 +11993,7 @@ app.post('/wildweapon/mayhemcoins/change', async (req, res) => {
 
     // Registrar transacción
     await client.query(`
-      INSERT INTO ocean_pay_txs(user_id, concepto, monto, origen, moneda)
+      INSERT INTO surface_txs(user_id, concepto, monto, origen, moneda)
     VALUES($1, $2, $3, $4, 'MC')
       `, [userId, concepto, amount, origen]);
 
@@ -11885,7 +12049,7 @@ function getWildWeaponStorePackAvailability(pack) {
 
 // Catalogo de tienda WildWeapon (compra con Tides)
 app.get('/wildweapon/store/catalog', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) {
     return res.status(401).json({ error: 'Token requerido' });
   }
@@ -11895,7 +12059,7 @@ app.get('/wildweapon/store/catalog', async (req, res) => {
     const tidesBalance = await getUnifiedBalance(client, userId, 'tides');
     const { rows } = await client.query(
       `SELECT key, value
-         FROM ocean_pay_metadata
+         FROM surface_metadata
         WHERE user_id = $1
           AND key LIKE 'wildweapon_store_pack_%'`,
       [userId]
@@ -11928,7 +12092,7 @@ app.get('/wildweapon/store/catalog', async (req, res) => {
 
 // Comprar paquete de tienda WildWeapon con Tides
 app.post('/wildweapon/store/purchase', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token requerido' });
 
   const packId = String(req.body?.packId || '').trim();
@@ -11946,7 +12110,7 @@ app.post('/wildweapon/store/purchase', async (req, res) => {
     const ownedKey = `wildweapon_store_pack_${pack.id}`;
     const { rows: ownedRows } = await client.query(
       `SELECT value
-         FROM ocean_pay_metadata
+         FROM surface_metadata
         WHERE user_id = $1 AND key = $2
         FOR UPDATE`,
       [userId, ownedKey]
@@ -11966,21 +12130,21 @@ app.post('/wildweapon/store/purchase', async (req, res) => {
 
     await setUnifiedBalance(client, userId, 'tides', newBalance);
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, `WildWeapon Pack: ${pack.name}`, -Number(pack.price || 0), 'WildWeapon Store', 'tides']
     );
 
     if (ownedRows.length > 0) {
       await client.query(
-        `UPDATE ocean_pay_metadata
+        `UPDATE surface_metadata
             SET value = 'true'
           WHERE user_id = $1 AND key = $2`,
         [userId, ownedKey]
       );
     } else {
       await client.query(
-        `INSERT INTO ocean_pay_metadata (user_id, key, value)
+        `INSERT INTO surface_metadata (user_id, key, value)
          VALUES ($1, $2, 'true')`,
         [userId, ownedKey]
       );
@@ -12004,7 +12168,7 @@ app.post('/wildweapon/store/purchase', async (req, res) => {
 /* ===== ECOXION - ECOXIONUMS ===== */
 
 // Cambiar Ecoxionums (ganar/gastar) usando fuente unificada por tarjeta
-app.post('/ocean-pay/ecoxionums/change', async (req, res) => {
+app.post('/surface/ecoxionums/change', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -12055,7 +12219,7 @@ app.post('/ocean-pay/ecoxionums/change', async (req, res) => {
     });
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [authUserId, concepto, delta, origen, 'EX']
     );
@@ -12064,7 +12228,7 @@ app.post('/ocean-pay/ecoxionums/change', async (req, res) => {
     return res.json({ success: true, newBalance });
   } catch (e) {
     await client.query('ROLLBACK');
-    console.error('Error en /ocean-pay/ecoxionums/change:', e);
+    console.error('Error en /surface/ecoxionums/change:', e);
     return res.status(500).json({ error: 'Error interno' });
   } finally {
     client.release();
@@ -12072,7 +12236,7 @@ app.post('/ocean-pay/ecoxionums/change', async (req, res) => {
 });
 
 // Endpoint para obtener balance de Ecoxionums (Estandarizado a Cards)
-app.get('/ocean-pay/ecoxionums/balance', async (req, res) => {
+app.get('/surface/ecoxionums/balance', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -12109,8 +12273,8 @@ app.get('/ocean-pay/ecoxionums/balance', async (req, res) => {
 // Earned by playing: wins, brilliant moves, etc.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// GET /ocean-pay/gambits/balance  →  { gambits: number }
-app.get(['/surface/gambits/balance', '/ocean-pay/gambits/balance'], async (req, res) => {
+// GET /surface/gambits/balance  →  { gambits: number }
+app.get('/surface/gambits/balance', async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -12136,8 +12300,8 @@ app.get(['/surface/gambits/balance', '/ocean-pay/gambits/balance'], async (req, 
   }
 });
 
-// GET /ocean-pay/tides/balance  →  { tides: number }
-app.get(['/surface/tides/balance', '/ocean-pay/tides/balance'], async (req, res) => {
+// GET /surface/tides/balance  →  { tides: number }
+app.get('/surface/tides/balance', async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -12163,10 +12327,10 @@ app.get(['/surface/tides/balance', '/ocean-pay/tides/balance'], async (req, res)
   }
 });
 
-// POST /ocean-pay/gambits/earn  →  { success, gambits: newBalance, earned: amount }
+// POST /surface/gambits/earn  →  { success, gambits: newBalance, earned: amount }
 // Body: { amount: number, reason?: string }
 // Called by Wilder Gambit when player wins, executes brilliant moves, etc.
-app.post('/ocean-pay/gambits/earn', async (req, res) => {
+app.post('/surface/gambits/earn', async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -12210,11 +12374,11 @@ app.post('/ocean-pay/gambits/earn', async (req, res) => {
 });
 
 // Compatibilidad legacy para clientes que aÃ¯Â¿Â½n usan este endpoint (ej. WildShorts)
-// y endpoint general usado por Ocean Pay / Velocity Surge.
+// y endpoint general usado por Surface / Velocity Surge.
 // ── Wilder Gambit · Pase de temporada (Gambito Real) ──────────────────────
 // El precio y el cobro viven AQUÍ: el cliente solo lo pinta. El descuento de
 // Tides y la marca de propiedad se hacen en la misma transacción, contra el
-// saldo real de la cuenta Ocean Pay.
+// saldo real de la cuenta Surface.
 const WILDER_GAMBIT_SEASON = { season: 1, priceTides: 400 };
 
 function decodeWilderGambitUser(req) {
@@ -12233,16 +12397,16 @@ function decodeWilderGambitUser(req) {
 async function ensureWilderGambitSeasonTable(client) {
   await client.query(`
     CREATE TABLE IF NOT EXISTS wilder_gambit_season_pass (
-      user_id      INTEGER PRIMARY KEY REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id      INTEGER PRIMARY KEY REFERENCES surface_users(id) ON DELETE CASCADE,
       season       INTEGER NOT NULL DEFAULT 1,
       price_tides  INTEGER NOT NULL DEFAULT 0,
       purchased_at TIMESTAMP DEFAULT NOW()
     )`);
 }
 
-// GET /ocean-pay/wilder-gambit/season-pass
+// GET /surface/wilder-gambit/season-pass
 // → { success, owned, season, priceTides, tides, username }
-app.get('/ocean-pay/wilder-gambit/season-pass', async (req, res) => {
+app.get('/surface/wilder-gambit/season-pass', async (req, res) => {
   const userId = decodeWilderGambitUser(req);
   if (!userId) return res.status(401).json({ error: 'Token inválido' });
 
@@ -12254,7 +12418,7 @@ app.get('/ocean-pay/wilder-gambit/season-pass', async (req, res) => {
       [userId, WILDER_GAMBIT_SEASON.season]
     );
     const tides = await getUnifiedBalance(client, userId, 'tides');
-    const user = await client.query('SELECT username FROM ocean_pay_users WHERE id = $1', [userId]);
+    const user = await client.query('SELECT username FROM surface_users WHERE id = $1', [userId]);
     return res.json({
       success: true,
       owned: owned.rows.length > 0,
@@ -12271,9 +12435,9 @@ app.get('/ocean-pay/wilder-gambit/season-pass', async (req, res) => {
   }
 });
 
-// POST /ocean-pay/wilder-gambit/season-pass/purchase  (body vacío)
+// POST /surface/wilder-gambit/season-pass/purchase  (body vacío)
 // Cobro idempotente: si ya es tuyo no descuenta dos veces.
-app.post('/ocean-pay/wilder-gambit/season-pass/purchase', async (req, res) => {
+app.post('/surface/wilder-gambit/season-pass/purchase', async (req, res) => {
   const userId = decodeWilderGambitUser(req);
   if (!userId) return res.status(401).json({ error: 'Token inválido' });
 
@@ -12316,7 +12480,7 @@ app.post('/ocean-pay/wilder-gambit/season-pass/purchase', async (req, res) => {
       [userId, season, price]
     );
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, `Wilder Gambit · Gambito Real (Temporada ${season})`, -price, 'Wilder Gambit', 'tides']
     ).catch(() => {});
@@ -12329,7 +12493,7 @@ app.post('/ocean-pay/wilder-gambit/season-pass/purchase', async (req, res) => {
     });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
-    console.error('Error en POST /ocean-pay/wilder-gambit/season-pass/purchase:', err);
+    console.error('Error en POST /surface/wilder-gambit/season-pass/purchase:', err);
     return res.status(500).json({ error: 'Error interno al cobrar el Gambito Real' });
   } finally {
     client.release();
@@ -12606,7 +12770,7 @@ app.delete('/wilder-gambit/announcements/:id', async (req, res) => {
   }
 });
 
-app.post(['/ocean-pay/cards/change-balance', '/ocean-pay/currency/change'], async (req, res) => {
+app.post(['/surface/cards/change-balance', '/surface/currency/change'], async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -12627,7 +12791,7 @@ app.post(['/ocean-pay/cards/change-balance', '/ocean-pay/currency/change'], asyn
   const currencyType = String(req.body?.currencyType || req.body?.currency || '').trim().toLowerCase();
   const delta = Number(req.body?.amount);
   const concepto = String(req.body?.concepto || 'OperaciÃ¯Â¿Â½n').trim() || 'OperaciÃ¯Â¿Â½n';
-  const origen = String(req.body?.origen || 'Ocean Pay').trim() || 'Ocean Pay';
+  const origen = String(req.body?.origen || 'Surface').trim() || 'Surface';
   const cardNumberRaw = req.body?.cardNumber;
   const cardNumber = cardNumberRaw == null ? '' : String(cardNumberRaw).trim();
   const cardIdFromBody = Number(req.body?.cardId);
@@ -12649,7 +12813,7 @@ app.post(['/ocean-pay/cards/change-balance', '/ocean-pay/currency/change'], asyn
     if (Number.isFinite(cardIdFromBody) && cardIdFromBody > 0) {
       const { rows } = await client.query(
         `SELECT id
-         FROM ocean_pay_cards
+         FROM surface_cards
          WHERE id = $1 AND user_id = $2 AND COALESCE(is_active, true) = true
          FOR UPDATE`,
         [cardIdFromBody, userId]
@@ -12658,7 +12822,7 @@ app.post(['/ocean-pay/cards/change-balance', '/ocean-pay/currency/change'], asyn
     } else if (cardNumber) {
       const { rows } = await client.query(
         `SELECT id
-         FROM ocean_pay_cards
+         FROM surface_cards
          WHERE user_id = $1 AND card_number = $2 AND COALESCE(is_active, true) = true
          LIMIT 1
          FOR UPDATE`,
@@ -12698,12 +12862,12 @@ app.post(['/ocean-pay/cards/change-balance', '/ocean-pay/currency/change'], asyn
 
     const txCurrency = txCurrencyCodeByType[currencyType] || currencyType.toUpperCase().slice(0, 10);
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, concepto, delta, origen, txCurrency]
     ).catch(async () => {
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen)
          VALUES ($1, $2, $3, $4)`,
         [userId, concepto, delta, origen]
       );
@@ -12719,7 +12883,7 @@ app.post(['/ocean-pay/cards/change-balance', '/ocean-pay/currency/change'], asyn
     });
   } catch (e) {
     await client.query('ROLLBACK');
-    console.error('Error en /ocean-pay/cards/change-balance:', e);
+    console.error('Error en /surface/cards/change-balance:', e);
     return res.status(500).json({ error: 'Error interno' });
   } finally {
     client.release();
@@ -12728,7 +12892,7 @@ app.post(['/ocean-pay/cards/change-balance', '/ocean-pay/currency/change'], asyn
 
 
 // ---------------------------------------------------------------------------
-// POST /ocean-pay/p2p/send  -  Surface (antes Ocean Pay): envio entre jugadores
+// POST /surface/p2p/send  -  Surface: envio entre jugadores
 //
 // body: { toUsername, currency: 'tides' | 'gambits', amount, fee? }
 //
@@ -12736,7 +12900,7 @@ app.post(['/ocean-pay/cards/change-balance', '/ocean-pay/currency/change'], asyn
 // acredita el monto (sin comision) al destinatario. La comision queda en la
 // plataforma, como hasta ahora: el cliente la anuncia y aca se valida.
 // ---------------------------------------------------------------------------
-app.post(['/surface/p2p/send', '/ocean-pay/p2p/send'], async (req, res) => {
+app.post('/surface/p2p/send', async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -12780,7 +12944,7 @@ app.post(['/surface/p2p/send', '/ocean-pay/p2p/send'], async (req, res) => {
     // Resolver destinatario y despues bloquear ambas cuentas en orden de id:
     // asi dos envios cruzados (A->B y B->A) no se traban entre si.
     const { rows: targetRows } = await client.query(
-      'SELECT id, username FROM ocean_pay_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
+      'SELECT id, username FROM surface_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
       [toUsername]
     );
     if (!targetRows.length) {
@@ -12796,7 +12960,7 @@ app.post(['/surface/p2p/send', '/ocean-pay/p2p/send'], async (req, res) => {
 
     const lockIds = [senderId, targetId].sort((a, b) => a - b);
     const { rows: lockedRows } = await client.query(
-      'SELECT id, username FROM ocean_pay_users WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE',
+      'SELECT id, username FROM surface_users WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE',
       [lockIds]
     );
     if (lockedRows.length !== 2) {
@@ -12827,13 +12991,13 @@ app.post(['/surface/p2p/send', '/ocean-pay/p2p/send'], async (req, res) => {
     const targetNote = 'Recibido de @' + senderName;
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [senderId, senderNote, -totalDebit, 'Surface P2P', txCode]
     );
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [targetId, targetNote, amount, 'Surface P2P', txCode]
     );
@@ -12854,7 +13018,7 @@ app.post(['/surface/p2p/send', '/ocean-pay/p2p/send'], async (req, res) => {
     });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
-    console.error('Error en POST /ocean-pay/p2p/send:', err);
+    console.error('Error en POST /surface/p2p/send:', err);
     return res.status(500).json({ error: 'Error interno al enviar' });
   } finally {
     client.release();
@@ -12863,11 +13027,11 @@ app.post(['/surface/p2p/send', '/ocean-pay/p2p/send'], async (req, res) => {
 
 
 // ---------------------------------------------------------------------------
-// GET /ocean-pay/activity/overview  -  Surface: resumen de actividad
+// GET /surface/activity/overview  -  Surface: resumen de actividad
 //
 // Devuelve, para el usuario del token, los gastos e ingresos que tuvo en
 // CUALQUIER juego del ecosistema que use las divisas de OWS. La fuente es la
-// tabla unificada ocean_pay_txs: los juegos escriben ahi con su propio
+// tabla unificada surface_txs: los juegos escriben ahi con su propio
 // `origen` (WildWeapon Mayhem, Wild Fireworks, WildShorts, WildWave, ...) y su
 // `moneda`, asi que el resumen por juego/divisa sale de una sola consulta.
 //
@@ -12889,7 +13053,7 @@ const SURFACE_CURRENCY_BUCKET_SQL = `CASE
       ELSE LOWER(COALESCE(moneda, ''))
     END`;
 
-app.get(['/surface/activity/overview', '/ocean-pay/activity/overview'], async (req, res) => {
+app.get('/surface/activity/overview', async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -12925,7 +13089,7 @@ app.get(['/surface/activity/overview', '/ocean-pay/activity/overview'], async (r
                 SUM(CASE WHEN monto > 0 AND created_at >= NOW() - INTERVAL '7 days' THEN monto ELSE 0 END) AS received_week,
                 COUNT(*) AS movs,
                 MAX(created_at) AS last_at
-         FROM ocean_pay_txs
+         FROM surface_txs
          WHERE user_id = $1
          GROUP BY 1
          ORDER BY spent DESC`,
@@ -12938,7 +13102,7 @@ app.get(['/surface/activity/overview', '/ocean-pay/activity/overview'], async (r
                 SUM(CASE WHEN monto > 0 THEN monto ELSE 0 END) AS received,
                 COUNT(*) AS movs,
                 MAX(created_at) AS last_at
-         FROM ocean_pay_txs
+         FROM surface_txs
          WHERE user_id = $1
          GROUP BY 1, 2
          ORDER BY spent DESC, last_at DESC NULLS LAST
@@ -12947,7 +13111,7 @@ app.get(['/surface/activity/overview', '/ocean-pay/activity/overview'], async (r
       ),
       pool.query(
         `SELECT id, concepto, monto, origen, COALESCE(moneda, '') AS moneda, created_at
-         FROM ocean_pay_txs
+         FROM surface_txs
          WHERE user_id = $1
          ORDER BY created_at DESC NULLS LAST, id DESC
          LIMIT 12`,
@@ -12992,7 +13156,7 @@ app.get(['/surface/activity/overview', '/ocean-pay/activity/overview'], async (r
       recent,
     });
   } catch (err) {
-    console.error('Error en GET /ocean-pay/activity/overview:', err);
+    console.error('Error en GET /surface/activity/overview:', err);
     return res.status(500).json({ error: 'Error al obtener la actividad' });
   }
 });
@@ -13015,7 +13179,7 @@ app.get(['/surface/activity/overview', '/ocean-pay/activity/overview'], async (r
 //
 // La validacion NO se confia al cliente: el POST vuelve a leer saldo, gasto
 // del periodo y topes dentro de una transaccion con lock por usuario. El
-// movimiento se inserta en ocean_pay_txs con el `origen` del juego, asi que
+// movimiento se inserta en surface_txs con el `origen` del juego, asi que
 // aparece en Surface > Transacciones como cualquier otra operacion.
 //
 // Normalizacion de divisa: la columna `moneda` llega como 'gambits', 'GAMBITS',
@@ -13242,7 +13406,7 @@ async function getSurfacePeriodSpent(client, userId, period) {
     `SELECT
         COALESCE(SUM(CASE WHEN LOWER(COALESCE(moneda, '')) LIKE 'gambit%' THEN -monto ELSE 0 END), 0) AS gambits,
         COALESCE(SUM(CASE WHEN LOWER(COALESCE(moneda, '')) LIKE 'tide%'   THEN -monto ELSE 0 END), 0) AS tides
-       FROM ocean_pay_txs
+       FROM surface_txs
       WHERE user_id = $1
         AND monto < 0
         AND created_at >= ${startSql}`,
@@ -13452,7 +13616,7 @@ app.get('/surface/checkout/session', async (req, res) => {
     await ensureSurfaceCheckoutSettingsTable();
 
     const userRes = await pool.query(
-      `SELECT id, username FROM ocean_pay_users WHERE id = $1 LIMIT 1`,
+      `SELECT id, username FROM surface_users WHERE id = $1 LIMIT 1`,
       [auth.id]
     );
     if (!userRes.rows.length) {
@@ -13546,7 +13710,7 @@ app.post('/surface/checkout/purchase', async (req, res) => {
     );
 
     const userRes = await client.query(
-      `SELECT id, username FROM ocean_pay_users WHERE id = $1 LIMIT 1`,
+      `SELECT id, username FROM surface_users WHERE id = $1 LIMIT 1`,
       [auth.id]
     );
     if (!userRes.rows.length) {
@@ -13594,7 +13758,7 @@ app.post('/surface/checkout/purchase', async (req, res) => {
 
     const moneda = currency === 'tides' ? 'TIDES' : 'GAMBITS';
     const { rows: txRows } = await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, created_at`,
       [auth.id, productName, -amount, origin, moneda]
@@ -13832,7 +13996,7 @@ app.post('/ows-store/projects/:slug/changelog', async (req, res) => {
 
 // Guardar/Actualizar presentación (propietario o colaborador puede guardar)
 app.post('/biopresentations/save', async (req, res) => {
-  const user = await getOceanPayAuthedUserFromRequest(req);
+  const user = await getSurfaceAuthedUserFromRequest(req);
   if (!user) return res.status(401).json({ success: false, message: "No autorizado" });
   
   const { doc_id, title, document_data } = req.body;
@@ -13870,7 +14034,7 @@ app.post('/biopresentations/save', async (req, res) => {
 
 // Cargar una presentación (propietario o colaborador)
 app.get('/biopresentations/load/:id', async (req, res) => {
-  const user = await getOceanPayAuthedUserFromRequest(req);
+  const user = await getSurfaceAuthedUserFromRequest(req);
   if (!user) return res.status(401).json({ success: false, message: "No autorizado" });
   
   const docId = Number(req.params.id || 0);
@@ -13883,7 +14047,7 @@ app.get('/biopresentations/load/:id', async (req, res) => {
               u.username AS author_username,
               d.user_id = $2 AS is_owner
        FROM ows_biopresentations_docs d
-       JOIN ocean_pay_users u ON u.id = d.user_id
+       JOIN surface_users u ON u.id = d.user_id
        LEFT JOIN ows_biopresentations_collaborators c ON c.doc_id = d.id AND c.user_id = $2
        WHERE d.id = $1 AND (d.user_id = $2 OR c.user_id IS NOT NULL)
        LIMIT 1`,
@@ -13896,7 +14060,7 @@ app.get('/biopresentations/load/:id', async (req, res) => {
     // Obtener lista de colaboradores
     const { rows: collabs } = await pool.query(
       `SELECT u.username, u.id FROM ows_biopresentations_collaborators c
-       JOIN ocean_pay_users u ON u.id = c.user_id
+       JOIN surface_users u ON u.id = c.user_id
        WHERE c.doc_id = $1 ORDER BY c.added_at ASC`,
       [docId]
     );
@@ -13910,7 +14074,7 @@ app.get('/biopresentations/load/:id', async (req, res) => {
 
 // Listar presentaciones del usuario (propias + compartidas con él)
 app.get('/biopresentations/my-docs', async (req, res) => {
-  const user = await getOceanPayAuthedUserFromRequest(req);
+  const user = await getSurfaceAuthedUserFromRequest(req);
   if (!user) return res.status(401).json({ success: false, message: "No autorizado" });
 
   try {
@@ -13919,7 +14083,7 @@ app.get('/biopresentations/my-docs', async (req, res) => {
               u.username AS author_username,
               (d.user_id = $1) AS is_owner
        FROM ows_biopresentations_docs d
-       JOIN ocean_pay_users u ON u.id = d.user_id
+       JOIN surface_users u ON u.id = d.user_id
        LEFT JOIN ows_biopresentations_collaborators c ON c.doc_id = d.id AND c.user_id = $1
        WHERE d.user_id = $1 OR c.user_id IS NOT NULL
        ORDER BY d.updated_at DESC`,
@@ -13932,9 +14096,9 @@ app.get('/biopresentations/my-docs', async (req, res) => {
   }
 });
 
-// Compartir una presentación con otro usuario de Ocean Pay
+// Compartir una presentación con otro usuario de Surface
 app.post('/biopresentations/share', async (req, res) => {
-  const user = await getOceanPayAuthedUserFromRequest(req);
+  const user = await getSurfaceAuthedUserFromRequest(req);
   if (!user) return res.status(401).json({ success: false, message: "No autorizado" });
 
   const { doc_id, username } = req.body;
@@ -13950,10 +14114,10 @@ app.post('/biopresentations/share', async (req, res) => {
 
     // Buscar el usuario por username
     const { rows: targetUser } = await pool.query(
-      "SELECT id, username FROM ocean_pay_users WHERE username = $1 LIMIT 1",
+      "SELECT id, username FROM surface_users WHERE username = $1 LIMIT 1",
       [username.trim()]
     );
-    if (targetUser.length === 0) return res.status(404).json({ success: false, message: `Usuario '${username}' no encontrado en Ocean Pay` });
+    if (targetUser.length === 0) return res.status(404).json({ success: false, message: `Usuario '${username}' no encontrado en Surface` });
     if (targetUser[0].id === user.id) return res.status(400).json({ success: false, message: "No puedes compartir contigo mismo" });
 
     // Agregar colaborador (si ya existe, ignorar duplicado)
@@ -14046,7 +14210,7 @@ function issueWildFireworksToken(user) {
       id: Number(user.id),
       uid: Number(user.id),
       username: String(user.username || ''),
-      oceanPayUserId: Number(user.ocean_pay_user_id || 0),
+      surfaceUserId: Number(user.surface_user_id || 0),
       scope: 'wildfireworks'
     },
     secret,
@@ -14058,7 +14222,7 @@ async function ensureWildFireworksTables(client) {
   await client.query(`
     CREATE TABLE IF NOT EXISTS wild_fireworks_users (
       id SERIAL PRIMARY KEY,
-      ocean_pay_user_id INT NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      surface_user_id INT NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       username VARCHAR(40) NOT NULL,
       password_hash TEXT NOT NULL,
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -14082,8 +14246,8 @@ async function ensureWildFireworksTables(client) {
   `);
 
   await client.query(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_wf_users_ocean_pay
-    ON wild_fireworks_users (ocean_pay_user_id)
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_wf_users_surface
+    ON wild_fireworks_users (surface_user_id)
   `);
 }
 
@@ -14142,7 +14306,7 @@ function sanitizeCoralBits(value) {
 async function getPrimaryCardWithBalances(client, userId) {
   const { rows } = await client.query(
     `SELECT id, balances
-       FROM ocean_pay_cards
+       FROM surface_cards
       WHERE user_id = $1
       ORDER BY is_primary DESC, created_at ASC, id ASC
       LIMIT 1`,
@@ -14156,7 +14320,7 @@ async function getCoralBitsBalanceForUser(client, userId) {
   if (!card?.id) return 0;
   const { rows } = await client.query(
     `SELECT amount
-       FROM ocean_pay_card_balances
+       FROM surface_card_balances
       WHERE card_id = $1
         AND currency_type = $2
       LIMIT 1`,
@@ -14167,14 +14331,14 @@ async function getCoralBitsBalanceForUser(client, userId) {
   return Math.max(tableBal, jsonBal);
 }
 
-async function resolveOceanPayUserByCredentials(client, username, password) {
+async function resolveSurfaceUserByCredentials(client, username, password) {
   const normalizedUser = String(username || '').trim();
   const rawPassword = String(password || '').trim();
   if (!normalizedUser || !rawPassword) return null;
 
   const { rows } = await client.query(
     `SELECT id, username, pwd_hash, password
-       FROM ocean_pay_users
+       FROM surface_users
       WHERE LOWER(username) = LOWER($1)
       LIMIT 1`,
     [normalizedUser]
@@ -14206,7 +14370,7 @@ async function resolveOceanPayUserByCredentials(client, username, password) {
 async function getOceanAiActiveSubscription(client, userId) {
   const { rows } = await client.query(
     `SELECT id, plan_name, sub_name, project_id, price, currency, end_date, interval_days
-       FROM ocean_pay_subscriptions
+       FROM surface_subscriptions
       WHERE user_id = $1
         AND project_id = $2
       ORDER BY end_date DESC NULLS LAST, id DESC
@@ -14650,7 +14814,7 @@ app.get('/project-commerce/:slug/offers', async (req, res) => {
   const includeInactive = parseOfferBoolean(req.query.include_inactive, false);
   const hidePurchased = parseOfferBoolean(req.query.hide_purchased, false);
   const nowIso = new Date().toISOString();
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
 
   try {
     const values = [projectSlug, nowIso];
@@ -14733,7 +14897,7 @@ app.get('/project-commerce/offers/catalog', async (req, res) => {
   const includeInactive = parseOfferBoolean(req.query.include_inactive, false);
   const hidePurchased = parseOfferBoolean(req.query.hide_purchased, true);
   const nowIso = new Date().toISOString();
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
 
   try {
     const values = [nowIso];
@@ -14888,7 +15052,7 @@ app.post('/project-commerce/:slug/offers', async (req, res) => {
 });
 
 app.post('/project-commerce/:slug/offers/:offerCode/purchase', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
   const projectSlug = normalizeCommerceProjectSlug(req.params.slug);
   const offerCode = String(req.params.offerCode || '').trim().toLowerCase();
@@ -14961,7 +15125,7 @@ app.post('/project-commerce/:slug/offers/:offerCode/purchase', async (req, res) 
     await setUnifiedBalance(client, userId, currency, newBalance);
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [
         userId,
@@ -15026,7 +15190,7 @@ app.post('/project-commerce/:slug/offers/:offerCode/purchase', async (req, res) 
 });
 
 app.get('/project-commerce/:slug/purchases/pending', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
   const projectSlug = normalizeCommerceProjectSlug(req.params.slug);
   if (!projectSlug) return res.status(400).json({ error: 'slug requerido' });
@@ -15063,7 +15227,7 @@ app.get('/project-commerce/:slug/purchases/pending', async (req, res) => {
 });
 
 app.post('/project-commerce/:slug/purchases/claim', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
   const projectSlug = normalizeCommerceProjectSlug(req.params.slug);
   if (!projectSlug) return res.status(400).json({ error: 'slug requerido' });
@@ -15145,7 +15309,7 @@ const OWS_PROJECT_UNAVAILABLE_STATUS_SET = new Set(['unavailable', 'indisponible
 function normalizeOwsProjectRef(value) {
   const raw = String(value || '').trim().toLowerCase();
   if (!raw) return '';
-  if (raw === 'oceanpay' || raw === 'ocean-pay' || raw === 'ocean pay') return 'oceanpay';
+  if (raw === 'surface' || raw === 'surface' || raw === 'surface') return 'surface';
   if (raw === 'owsstore' || raw === 'ows-store' || raw === 'ows store') return 'ows-store';
   if (raw === 'floret shop' || raw === 'floret-shop') return 'floretshop';
   if (raw === 'savage-space-animals' || raw === 'savage space animals' || raw === 'ssa') return 'savagespaceanimals';
@@ -15351,7 +15515,7 @@ app.get('/ows-store/projects', async (req, res) => {
     const canonicalSlugFromProject = (project) => {
       const slug = String(project?.slug || '').toLowerCase().trim();
       const name = String(project?.name || '').toLowerCase().trim();
-      if (slug === 'ocean-pay' || slug === 'oceanpay' || name === 'ocean pay') return 'oceanpay';
+      if (slug === 'surface' || slug === 'surface' || name === 'surface') return 'surface';
       if (slug === 'floret-shop' || slug === 'floretshop' || name === 'floret shop') return 'floretshop';
       if (slug === 'savage-space-animals' || slug === 'savagespaceanimals' || slug === 'ssa' || name === 'savage space animals') return 'savagespaceanimals';
       if (slug === 'wild-transfer' || slug === 'wildtransfer' || name === 'wildtransfer' || name === 'wild transfer') return 'wildtransfer';
@@ -15749,7 +15913,7 @@ app.get('/ocean-ai/ows-store/context', async (_req, res) => {
     const canonicalProjectSlugForOceanAi = (value) => {
       const slug = String(value || '').trim().toLowerCase();
       if (!slug) return '';
-      if (slug === 'ocean-pay' || slug === 'oceanpay') return 'oceanpay';
+      if (slug === 'surface' || slug === 'surface') return 'surface';
       if (slug === 'floret-shop' || slug === 'floretshop') return 'floretshop';
       if (slug === 'savage-space-animals' || slug === 'savagespaceanimals' || slug === 'ssa') return 'savagespaceanimals';
       if (slug === 'wild-transfer' || slug === 'wildtransfer') return 'wildtransfer';
@@ -27002,7 +27166,7 @@ app.get('/ows-store/banners', async (req, res) => {
 
 // GET /api/ows-store/polls - Lista pública de encuestas activas
 app.get('/api/ows-store/polls', async (req, res) => {
-  const username = String(req.query.username || '').trim(); // Ocean Pay username
+  const username = String(req.query.username || '').trim(); // Surface username
   try {
     const { rows: polls } = await pool.query(
       `SELECT id, title, description, options, is_mandatory, ends_at 
@@ -27069,21 +27233,21 @@ app.get('/api/ows-store/polls', async (req, res) => {
 // POST /api/ows-store/polls/:id/vote - Registrar voto en una encuesta
 app.post('/api/ows-store/polls/:id/vote', async (req, res) => {
   const pollId = parseInt(req.params.id, 10);
-  const username = String(req.body.username || '').trim(); // Ocean Pay username
+  const username = String(req.body.username || '').trim(); // Surface username
   const optionIdx = parseInt(req.body.option_idx ?? -1, 10);
   const ipAddress = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '';
 
   if (isNaN(pollId)) return res.status(400).json({ error: 'ID de encuesta inválido' });
-  if (!username) return res.status(401).json({ error: 'Debes estar vinculado a Ocean Pay para votar' });
+  if (!username) return res.status(401).json({ error: 'Debes estar vinculado a Surface para votar' });
 
   try {
-    // Verificar si el usuario existe en Ocean Pay
+    // Verificar si el usuario existe en Surface
     const { rows: opUser } = await pool.query(
-      `SELECT id FROM ocean_pay_users WHERE username = $1`,
+      `SELECT id FROM surface_users WHERE username = $1`,
       [username]
     );
     if (!opUser.length) {
-      return res.status(400).json({ error: 'Usuario de Ocean Pay no válido' });
+      return res.status(400).json({ error: 'Usuario de Surface no válido' });
     }
 
     // Obtener encuesta
@@ -27166,13 +27330,13 @@ app.post('/ows-store/projects/:slug/reviews', async (req, res) => {
   if (isNaN(rating) || rating < 1 || rating > 5) return res.status(400).json({ error: 'Calificación inválida (debe ser entre 1 y 5).' });
 
   try {
-    // Validar si el usuario de Ocean Pay existe
+    // Validar si el usuario de Surface existe
     const { rows: opUser } = await pool.query(
-      `SELECT id FROM ocean_pay_users WHERE username = $1`,
+      `SELECT id FROM surface_users WHERE username = $1`,
       [username]
     );
     if (!opUser.length) {
-      return res.status(400).json({ error: 'Usuario de Ocean Pay no válido.' });
+      return res.status(400).json({ error: 'Usuario de Surface no válido.' });
     }
 
     // Check if the user already reviewed this project
@@ -27211,13 +27375,13 @@ app.delete('/ows-store/projects/:slug/reviews', async (req, res) => {
   if (!username) return res.status(401).json({ error: 'Usuario requerido.' });
 
   try {
-    // Validar si el usuario de Ocean Pay existe
+    // Validar si el usuario de Surface existe
     const { rows: opUser } = await pool.query(
-      `SELECT id FROM ocean_pay_users WHERE username = $1`,
+      `SELECT id FROM surface_users WHERE username = $1`,
       [username]
     );
     if (!opUser.length) {
-      return res.status(400).json({ error: 'Usuario de Ocean Pay no válido.' });
+      return res.status(400).json({ error: 'Usuario de Surface no válido.' });
     }
 
     await pool.query(
@@ -27239,7 +27403,7 @@ app.get('/api/ows-admin/polls', async (req, res) => {
   if (!requireOwsStoreAdmin(req, res)) return;
   try {
     const { rows: polls } = await pool.query(
-      `SELECT id, title, description, options, is_active, requires_ocean_pay, is_mandatory, created_at, ends_at 
+      `SELECT id, title, description, options, is_active, requires_surface, is_mandatory, created_at, ends_at 
          FROM ows_polls 
         ORDER BY created_at DESC`
     );
@@ -27276,7 +27440,7 @@ app.get('/api/ows-admin/polls', async (req, res) => {
         description: poll.description,
         options: optionsArr,
         is_active: poll.is_active === true,
-        requires_ocean_pay: poll.requires_ocean_pay === true,
+        requires_surface: poll.requires_surface === true,
         is_mandatory: poll.is_mandatory === true,
         created_at: poll.created_at,
         ends_at: poll.ends_at,
@@ -28079,8 +28243,8 @@ app.delete('/ows-news/legacy/:id', async (req, res) => {
 app.get('/ows-store/github/repos/:owner/:repo', githubProxyHandler);
 app.get('/ows-store/github/repos/:owner/:repo/*', githubProxyHandler);
 
-// Perfil Ocean Pay usado por apps (cards + balances unificados)
-app.get(['/surface/me', '/ocean-pay/me'], async (req, res) => {
+// Perfil Surface usado por apps (cards + balances unificados)
+app.get('/surface/me', async (req, res) => {
   const token = parseStudioAuthToken(req);
   let decoded = decodeStudioTokenOrNull(token);
   let freshToken = null;
@@ -28098,7 +28262,7 @@ app.get(['/surface/me', '/ocean-pay/me'], async (req, res) => {
         if (!expiredAt || (now - expiredAt.getTime() <= gracePeriodMs)) {
           // User still has valid session within grace period — auto-refresh
           const { rows: userRows } = await pool.query(
-            'SELECT id, username FROM ocean_pay_users WHERE id = $1 LIMIT 1',
+            'SELECT id, username FROM surface_users WHERE id = $1 LIMIT 1',
             [userId]
           );
           if (userRows.length) {
@@ -28122,7 +28286,7 @@ app.get(['/surface/me', '/ocean-pay/me'], async (req, res) => {
   try {
     const userRes = await pool.query(
       `SELECT id, username, unique_id, created_at, aquabux, ecoxionums, appbux
-       FROM ocean_pay_users
+       FROM surface_users
        WHERE id = $1
        LIMIT 1`,
       [userId]
@@ -28137,8 +28301,8 @@ app.get(['/surface/me', '/ocean-pay/me'], async (req, res) => {
            jsonb_object_agg(b.currency_type, b.amount) FILTER (WHERE b.currency_type IS NOT NULL),
            '{}'::jsonb
          ) AS balance_map
-       FROM ocean_pay_cards c
-       LEFT JOIN ocean_pay_card_balances b ON b.card_id = c.id
+       FROM surface_cards c
+       LEFT JOIN surface_card_balances b ON b.card_id = c.id
        WHERE c.user_id = $1 AND c.is_active = true
        GROUP BY c.id
        ORDER BY c.is_primary DESC, c.id ASC`,
@@ -28166,7 +28330,7 @@ app.get(['/surface/me', '/ocean-pay/me'], async (req, res) => {
       ...walletBalances
     };
 
-    const twoFactorEnabled = await getOceanPayTwoFactorEnabled(user.id);
+    const twoFactorEnabled = await getSurfaceTwoFactorEnabled(user.id);
 
     const response = {
       success: true,
@@ -28189,7 +28353,7 @@ app.get(['/surface/me', '/ocean-pay/me'], async (req, res) => {
 
     return res.json(response);
   } catch (err) {
-    console.error('Error en GET /ocean-pay/me:', err);
+    console.error('Error en GET /surface/me:', err);
     return res.status(500).json({ error: 'Error interno' });
   }
 });
@@ -28363,7 +28527,7 @@ async function ensureUntamedReelsTables() {
   if (untamedReelsTablesReady) return;
   await pool.query(`
     CREATE TABLE IF NOT EXISTS untamed_reels_daily_rewards (
-      user_id BIGINT PRIMARY KEY REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id BIGINT PRIMARY KEY REFERENCES surface_users(id) ON DELETE CASCADE,
       streak_count INTEGER NOT NULL DEFAULT 0,
       total_claims INTEGER NOT NULL DEFAULT 0,
       last_claim_at TIMESTAMPTZ,
@@ -28559,7 +28723,7 @@ async function ensureUntamedReelsCurrencyBalance(client, userId, forUpdate = fal
 }
 
 app.get(['/untamed-reels/profile', '/biomeverse-fortune/profile'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const client = await pool.connect();
@@ -28584,7 +28748,7 @@ app.get(['/untamed-reels/profile', '/biomeverse-fortune/profile'], async (req, r
 });
 
 app.get(['/untamed-reels/daily-reward/status', '/biomeverse-fortune/daily-reward/status'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const client = await pool.connect();
@@ -28627,7 +28791,7 @@ app.get(['/untamed-reels/daily-reward/status', '/biomeverse-fortune/daily-reward
 });
 
 app.post(['/untamed-reels/daily-reward/claim', '/biomeverse-fortune/daily-reward/claim'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const client = await pool.connect();
@@ -28695,7 +28859,7 @@ app.post(['/untamed-reels/daily-reward/claim', '/biomeverse-fortune/daily-reward
 
     await setUnifiedBalance(client, userId, UNTAMED_REELS_CURRENCY, nextBalance);
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, `${UNTAMED_REELS_GAME_NAME} - Daily Reward`, rewardAmount, UNTAMED_REELS_GAME_NAME, UNTAMED_REELS_CURRENCY]
     );
@@ -28733,7 +28897,7 @@ app.post(['/untamed-reels/daily-reward/claim', '/biomeverse-fortune/daily-reward
 });
 
 app.post(['/untamed-reels/spin', '/biomeverse-fortune/spin'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const safeBet = Math.floor(Number(req.body?.bet || 0));
@@ -28782,14 +28946,14 @@ app.post(['/untamed-reels/spin', '/biomeverse-fortune/spin'], async (req, res) =
     await setUnifiedBalance(client, userId, UNTAMED_REELS_CURRENCY, nextBalance);
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, `${UNTAMED_REELS_GAME_NAME} - Spin`, -safeBet, UNTAMED_REELS_GAME_NAME, UNTAMED_REELS_CURRENCY]
     );
 
     if (win > 0) {
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
          VALUES ($1, $2, $3, $4, $5)`,
         [userId, `${UNTAMED_REELS_GAME_NAME} - Win`, win, UNTAMED_REELS_GAME_NAME, UNTAMED_REELS_CURRENCY]
       );
@@ -28837,7 +29001,7 @@ app.post('/wildfireworks/auth/register', async (req, res) => {
   const password = sanitizeWildFireworksPassword(req.body?.password);
 
   if (!oceanUsername || !oceanPassword || !username || !password) {
-    return res.status(400).json({ error: 'Ocean Pay y cuenta WildFireworks son requeridos' });
+    return res.status(400).json({ error: 'Surface y cuenta WildFireworks son requeridos' });
   }
   if (username.length < 3 || password.length < 4) {
     return res.status(400).json({ error: 'Credenciales de WildFireworks invalidas' });
@@ -28848,19 +29012,19 @@ app.post('/wildfireworks/auth/register', async (req, res) => {
     await client.query('BEGIN');
     await ensureWildFireworksTables(client);
 
-    const oceanUser = await resolveOceanPayUserByCredentials(client, oceanUsername, oceanPassword);
+    const oceanUser = await resolveSurfaceUserByCredentials(client, oceanUsername, oceanPassword);
     if (!oceanUser?.id) {
       await client.query('ROLLBACK');
-      return res.status(401).json({ error: 'Credenciales de Ocean Pay invalidas' });
+      return res.status(401).json({ error: 'Credenciales de Surface invalidas' });
     }
 
     const { rows: opLinkedRows } = await client.query(
-      `SELECT id FROM wild_fireworks_users WHERE ocean_pay_user_id = $1 LIMIT 1`,
+      `SELECT id FROM wild_fireworks_users WHERE surface_user_id = $1 LIMIT 1`,
       [Number(oceanUser.id)]
     );
     if (opLinkedRows.length) {
       await client.query('ROLLBACK');
-      return res.status(409).json({ error: 'Esta cuenta de Ocean Pay ya esta vinculada a WildFireworks' });
+      return res.status(409).json({ error: 'Esta cuenta de Surface ya esta vinculada a WildFireworks' });
     }
 
     const { rows: sameUserRows } = await client.query(
@@ -28874,9 +29038,9 @@ app.post('/wildfireworks/auth/register', async (req, res) => {
 
     const passwordHash = await bcrypt.hash(password, 10);
     const { rows: userRows } = await client.query(
-      `INSERT INTO wild_fireworks_users (ocean_pay_user_id, username, password_hash)
+      `INSERT INTO wild_fireworks_users (surface_user_id, username, password_hash)
        VALUES ($1, $2, $3)
-       RETURNING id, ocean_pay_user_id, username, created_at`,
+       RETURNING id, surface_user_id, username, created_at`,
       [Number(oceanUser.id), username, passwordHash]
     );
     const wfUser = userRows[0];
@@ -28905,7 +29069,7 @@ app.post('/wildfireworks/auth/register', async (req, res) => {
       linked: true,
       sparks: syncedSparks,
       tides: oceanTides,
-      oceanPay: { id: Number(oceanUser.id), username: oceanUser.username },
+      surface: { id: Number(oceanUser.id), username: oceanUser.username },
       wildfireworks: { id: Number(wfUser.id), username: wfUser.username, created_at: wfUser.created_at }
     });
   } catch (err) {
@@ -28924,7 +29088,7 @@ app.post('/wildfireworks/auth/login', async (req, res) => {
   const password = sanitizeWildFireworksPassword(req.body?.password);
 
   if (!oceanUsername || !oceanPassword || !username || !password) {
-    return res.status(400).json({ error: 'Ocean Pay y cuenta WildFireworks son requeridos' });
+    return res.status(400).json({ error: 'Surface y cuenta WildFireworks son requeridos' });
   }
 
   const client = await pool.connect();
@@ -28932,14 +29096,14 @@ app.post('/wildfireworks/auth/login', async (req, res) => {
     await client.query('BEGIN');
     await ensureWildFireworksTables(client);
 
-    const oceanUser = await resolveOceanPayUserByCredentials(client, oceanUsername, oceanPassword);
+    const oceanUser = await resolveSurfaceUserByCredentials(client, oceanUsername, oceanPassword);
     if (!oceanUser?.id) {
       await client.query('ROLLBACK');
-      return res.status(401).json({ error: 'Credenciales de Ocean Pay invalidas' });
+      return res.status(401).json({ error: 'Credenciales de Surface invalidas' });
     }
 
     const { rows } = await client.query(
-      `SELECT id, ocean_pay_user_id, username, password_hash, created_at
+      `SELECT id, surface_user_id, username, password_hash, created_at
        FROM wild_fireworks_users
        WHERE LOWER(username) = LOWER($1)
        LIMIT 1`,
@@ -28958,9 +29122,9 @@ app.post('/wildfireworks/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Credenciales de WildFireworks invalidas' });
     }
 
-    if (Number(wfUser.ocean_pay_user_id) !== Number(oceanUser.id)) {
+    if (Number(wfUser.surface_user_id) !== Number(oceanUser.id)) {
       await client.query('ROLLBACK');
-      return res.status(403).json({ error: 'La cuenta WildFireworks no coincide con esta cuenta Ocean Pay' });
+      return res.status(403).json({ error: 'La cuenta WildFireworks no coincide con esta cuenta Surface' });
     }
 
     const { rows: profileRows } = await client.query(
@@ -28994,7 +29158,7 @@ app.post('/wildfireworks/auth/login', async (req, res) => {
       linked: true,
       sparks: syncedSparks,
       tides: walletTides,
-      oceanPay: { id: Number(oceanUser.id), username: oceanUser.username },
+      surface: { id: Number(oceanUser.id), username: oceanUser.username },
       wildfireworks: { id: Number(wfUser.id), username: wfUser.username, created_at: wfUser.created_at }
     });
   } catch (err) {
@@ -29020,7 +29184,7 @@ app.get('/wildfireworks/profile', async (req, res) => {
     await ensureWildFireworksTables(client);
 
     const { rows } = await client.query(
-      `SELECT wu.id, wu.username, wu.ocean_pay_user_id, wu.created_at,
+      `SELECT wu.id, wu.username, wu.surface_user_id, wu.created_at,
               wp.sparks, wp.last_sync_at
        FROM wild_fireworks_users wu
        LEFT JOIN wild_fireworks_profiles wp ON wp.user_id = wu.id
@@ -29034,7 +29198,7 @@ app.get('/wildfireworks/profile', async (req, res) => {
     }
 
     const row = rows[0];
-    const opUserId = Number(row.ocean_pay_user_id || 0);
+    const opUserId = Number(row.surface_user_id || 0);
     const profileSparks = sanitizeSparksBalance(row.sparks, 0);
     const walletSparks = sanitizeSparksBalance(await getUnifiedBalance(client, opUserId, 'sparks'), 0);
     const walletTides = Math.max(0, Math.floor(Number(await getUnifiedBalance(client, opUserId, 'tides')) || 0));
@@ -29061,7 +29225,7 @@ app.get('/wildfireworks/profile', async (req, res) => {
       linked: true,
       sparks: syncedSparks,
       tides: walletTides,
-      oceanPay: { id: opUserId },
+      surface: { id: opUserId },
       wildfireworks: {
         id: Number(row.id),
         username: String(row.username || ''),
@@ -29092,7 +29256,7 @@ app.post('/wildfireworks/sparks/sync', async (req, res) => {
     await ensureWildFireworksTables(client);
 
     const { rows } = await client.query(
-      `SELECT wu.id, wu.ocean_pay_user_id, wu.username, wp.sparks
+      `SELECT wu.id, wu.surface_user_id, wu.username, wp.sparks
        FROM wild_fireworks_users wu
        LEFT JOIN wild_fireworks_profiles wp ON wp.user_id = wu.id
        WHERE wu.id = $1
@@ -29105,7 +29269,7 @@ app.post('/wildfireworks/sparks/sync', async (req, res) => {
     }
 
     const row = rows[0];
-    const opUserId = Number(row.ocean_pay_user_id || 0);
+    const opUserId = Number(row.surface_user_id || 0);
     const profileSparks = sanitizeSparksBalance(row.sparks, 0);
     const walletSparks = sanitizeSparksBalance(await getUnifiedBalance(client, opUserId, 'sparks'), 0);
     const walletTides = Math.max(0, Math.floor(Number(await getUnifiedBalance(client, opUserId, 'tides')) || 0));
@@ -29136,7 +29300,7 @@ app.post('/wildfireworks/sparks/sync', async (req, res) => {
         id: Number(row.id),
         username: String(row.username || '')
       },
-      oceanPay: { id: opUserId }
+      surface: { id: opUserId }
     });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -29166,7 +29330,7 @@ app.post('/wildfireworks/tides/spend', async (req, res) => {
     await ensureWildFireworksTables(client);
 
     const { rows } = await client.query(
-      `SELECT wu.id, wu.username, wu.ocean_pay_user_id
+      `SELECT wu.id, wu.username, wu.surface_user_id
        FROM wild_fireworks_users wu
        WHERE wu.id = $1
        LIMIT 1`,
@@ -29178,7 +29342,7 @@ app.post('/wildfireworks/tides/spend', async (req, res) => {
     }
 
     const wfUser = rows[0];
-    const opUserId = Number(wfUser.ocean_pay_user_id || 0);
+    const opUserId = Number(wfUser.surface_user_id || 0);
     const currentTides = Math.max(0, Math.floor(Number(await getUnifiedBalance(client, opUserId, 'tides')) || 0));
     if (currentTides < amount) {
       await client.query('ROLLBACK');
@@ -29192,7 +29356,7 @@ app.post('/wildfireworks/tides/spend', async (req, res) => {
     const nextTides = currentTides - amount;
     await setUnifiedBalance(client, opUserId, 'tides', nextTides);
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [
         opUserId,
@@ -29208,7 +29372,7 @@ app.post('/wildfireworks/tides/spend', async (req, res) => {
       success: true,
       spent: amount,
       tides: nextTides,
-      oceanPay: { id: opUserId },
+      surface: { id: opUserId },
       wildfireworks: {
         id: Number(wfUser.id),
         username: String(wfUser.username || '')
@@ -29223,8 +29387,8 @@ app.post('/wildfireworks/tides/spend', async (req, res) => {
   }
 });
 
-// Ocean AI -> Ocean Pay bridge (credenciales Ocean Pay)
-app.post('/ocean-ai/connect-ocean-pay', async (req, res) => {
+// Ocean AI -> Surface bridge (credenciales Surface)
+app.post('/ocean-ai/connect-surface', async (req, res) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '').trim();
   if (!username || !password) {
@@ -29233,9 +29397,9 @@ app.post('/ocean-ai/connect-ocean-pay', async (req, res) => {
 
   const client = await pool.connect();
   try {
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) {
-      return res.status(401).json({ error: 'Credenciales de Ocean Pay invÃ¯Â¿Â½lidas' });
+      return res.status(401).json({ error: 'Credenciales de Surface invÃ¯Â¿Â½lidas' });
     }
     const coralBits = await getCoralBitsBalanceForUser(client, user.id);
     return res.json({
@@ -29246,8 +29410,8 @@ app.post('/ocean-ai/connect-ocean-pay', async (req, res) => {
       coralBits
     });
   } catch (err) {
-    console.error('Error en POST /ocean-ai/connect-ocean-pay:', err);
-    return res.status(500).json({ error: 'Error interno al conectar Ocean Pay' });
+    console.error('Error en POST /ocean-ai/connect-surface:', err);
+    return res.status(500).json({ error: 'Error interno al conectar Surface' });
   } finally {
     client.release();
   }
@@ -29262,9 +29426,9 @@ app.post('/ocean-ai/subscriptions/status', async (req, res) => {
 
   const client = await pool.connect();
   try {
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) {
-      return res.status(401).json({ error: 'Credenciales de Ocean Pay invÃ¯Â¿Â½lidas' });
+      return res.status(401).json({ error: 'Credenciales de Surface invÃ¯Â¿Â½lidas' });
     }
     const sub = await getOceanAiActiveSubscription(client, user.id);
     const plan = sub ? (getOceanAiPlanByName(sub.plan_name) || null) : null;
@@ -29305,16 +29469,16 @@ app.post('/ocean-ai/subscriptions/subscribe', async (req, res) => {
 
   const client = await pool.connect();
   try {
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) {
-      return res.status(401).json({ error: 'Credenciales de Ocean Pay invÃ¯Â¿Â½lidas' });
+      return res.status(401).json({ error: 'Credenciales de Surface invÃ¯Â¿Â½lidas' });
     }
 
     await client.query('BEGIN');
     const card = await getPrimaryCardWithBalances(client, user.id);
     if (!card?.id) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Usuario sin tarjeta principal en Ocean Pay' });
+      return res.status(404).json({ error: 'Usuario sin tarjeta principal en Surface' });
     }
 
     const currentBal = await getUnifiedCardCurrencyBalance(client, Number(card.id), OCEAN_AI_CURRENCY, true);
@@ -29337,7 +29501,7 @@ app.post('/ocean-ai/subscriptions/subscribe', async (req, res) => {
 
     if (activeSub?.id) {
       await client.query(
-        `UPDATE ocean_pay_subscriptions
+        `UPDATE surface_subscriptions
             SET plan_name = $1,
                 sub_name = $2,
                 price = $3,
@@ -29352,7 +29516,7 @@ app.post('/ocean-ai/subscriptions/subscribe', async (req, res) => {
       );
     } else {
       await client.query(
-        `INSERT INTO ocean_pay_subscriptions
+        `INSERT INTO surface_subscriptions
           (user_id, card_id, project_id, sub_name, plan_name, price, currency, interval_days, end_date, next_payment, status)
          VALUES
           ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'active')`,
@@ -29382,7 +29546,7 @@ app.post('/ocean-ai/subscriptions/subscribe', async (req, res) => {
   }
 });
 
-// Endpoint para Ocean AI: sincroniza saldo de Coral Bits por usuario/contraseÃ¯Â¿Â½a de Ocean Pay
+// Endpoint para Ocean AI: sincroniza saldo de Coral Bits por usuario/contraseÃ¯Â¿Â½a de Surface
 app.post('/ocean-ai/coralbits/sync', async (req, res) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '').trim();
@@ -29393,20 +29557,20 @@ app.post('/ocean-ai/coralbits/sync', async (req, res) => {
 
   const client = await pool.connect();
   try {
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) {
-      return res.status(401).json({ error: 'Credenciales de Ocean Pay invÃ¯Â¿Â½lidas' });
+      return res.status(401).json({ error: 'Credenciales de Surface invÃ¯Â¿Â½lidas' });
     }
 
     await client.query('BEGIN');
     const card = await getPrimaryCardWithBalances(client, user.id);
     if (!card?.id) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Usuario sin tarjeta principal en Ocean Pay' });
+      return res.status(404).json({ error: 'Usuario sin tarjeta principal en Surface' });
     }
 
     await client.query(
-      `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      `INSERT INTO surface_card_balances (card_id, currency_type, amount)
        VALUES ($1, $2, $3)
        ON CONFLICT (card_id, currency_type)
        DO UPDATE SET amount = EXCLUDED.amount`,
@@ -29414,7 +29578,7 @@ app.post('/ocean-ai/coralbits/sync', async (req, res) => {
     );
 
     await client.query(
-      `UPDATE ocean_pay_cards
+      `UPDATE surface_cards
           SET balances = jsonb_set(
             COALESCE(balances, '{}'::jsonb),
             $2::text[],
@@ -29442,7 +29606,7 @@ app.post('/ocean-ai/coralbits/sync', async (req, res) => {
   }
 });
 
-// Endpoint para Ocean AI: consulta saldo por usuario/contraseÃ¯Â¿Â½a de Ocean Pay
+// Endpoint para Ocean AI: consulta saldo por usuario/contraseÃ¯Â¿Â½a de Surface
 app.post('/ocean-ai/coralbits/balance', async (req, res) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '').trim();
@@ -29452,9 +29616,9 @@ app.post('/ocean-ai/coralbits/balance', async (req, res) => {
 
   const client = await pool.connect();
   try {
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) {
-      return res.status(401).json({ error: 'Credenciales de Ocean Pay invÃ¯Â¿Â½lidas' });
+      return res.status(401).json({ error: 'Credenciales de Surface invÃ¯Â¿Â½lidas' });
     }
     const coralBits = await getCoralBitsBalanceForUser(client, user.id);
     return res.json({
@@ -29520,9 +29684,9 @@ function getAurexPackageById(packageId) {
   return AUREX_PACKAGES.find((pkg) => pkg.id === key) || null;
 }
 
-async function ensureOceanPayGlobalGoalTables(client) {
+async function ensureSurfaceGlobalGoalTables(client) {
   await client.query(`
-    CREATE TABLE IF NOT EXISTS ocean_pay_global_goals (
+    CREATE TABLE IF NOT EXISTS surface_global_goals (
       id SERIAL PRIMARY KEY,
       slug TEXT NOT NULL UNIQUE,
       title TEXT NOT NULL,
@@ -29541,9 +29705,9 @@ async function ensureOceanPayGlobalGoalTables(client) {
   `);
 
   await client.query(`
-    CREATE TABLE IF NOT EXISTS ocean_pay_global_goal_claims (
-      goal_id INTEGER NOT NULL REFERENCES ocean_pay_global_goals(id) ON DELETE CASCADE,
-      user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+    CREATE TABLE IF NOT EXISTS surface_global_goal_claims (
+      goal_id INTEGER NOT NULL REFERENCES surface_global_goals(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       claimed_at TIMESTAMP NOT NULL DEFAULT NOW(),
       PRIMARY KEY (goal_id, user_id)
     );
@@ -29587,10 +29751,10 @@ function expandGoalCurrencyAliases(currencies) {
 }
 
 async function getActiveGlobalGoal(client) {
-  await ensureOceanPayGlobalGoalTables(client);
+  await ensureSurfaceGlobalGoalTables(client);
   const { rows } = await client.query(
     `SELECT *
-       FROM ocean_pay_global_goals
+       FROM surface_global_goals
       WHERE status = 'active'
         AND starts_at <= NOW()
         AND (ends_at IS NULL OR ends_at >= NOW())
@@ -29610,7 +29774,7 @@ async function computeGlobalGoalProgress(client, goal) {
 
   const { rows } = await client.query(
     `SELECT COALESCE(SUM(ABS(COALESCE(t.monto, 0))), 0)::numeric AS total
-       FROM ocean_pay_txs t
+       FROM surface_txs t
       WHERE LOWER(COALESCE(t.moneda, '')) = ANY($1::text[])
         AND t.created_at >= $2
         AND ($3::timestamp IS NULL OR t.created_at <= $3)
@@ -29641,7 +29805,7 @@ function serializeOceanPassRow(row) {
   };
 }
 
-function getAuthenticatedOceanPayUserId(req) {
+function getAuthenticatedSurfaceUserId(req) {
   const token = parseStudioAuthToken(req);
   const decoded = decodeStudioTokenOrNull(token);
   if (!decoded) return 0;
@@ -29652,7 +29816,7 @@ function getAuthenticatedOceanPayUserId(req) {
 async function getPrimaryCardForOceanPassUser(client, userId) {
   const { rows } = await client.query(
     `SELECT id
-       FROM ocean_pay_cards
+       FROM surface_cards
       WHERE user_id = $1
       ORDER BY is_primary DESC, created_at ASC, id ASC
       LIMIT 1`,
@@ -29664,7 +29828,7 @@ async function getPrimaryCardForOceanPassUser(client, userId) {
 async function checkAndApplyMandatoryPollDebts(userId) {
   try {
     const { rows: userRows } = await pool.query(
-      `SELECT username FROM ocean_pay_users WHERE id = $1`,
+      `SELECT username FROM surface_users WHERE id = $1`,
       [userId]
     );
     if (!userRows.length) return;
@@ -29719,8 +29883,8 @@ async function checkAndApplyMandatoryPollDebts(userId) {
 }
 
 // Estado de Ocean Pass (fallback seguro para clientes)
-app.get('/ocean-pay/pass/status', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.get('/surface/pass/status', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   try {
@@ -29757,14 +29921,14 @@ app.get('/ocean-pay/pass/status', async (req, res) => {
 
     return res.json(serializeOceanPassRow(rows[0]));
   } catch (err) {
-    console.error('Error en GET /ocean-pay/pass/status:', err);
+    console.error('Error en GET /surface/pass/status:', err);
     return res.status(500).json({ error: 'Error interno' });
   }
 });
 
 // Activar/renovar suscripcion Ocean Pass (obligatoria, sin misiones)
-app.post('/ocean-pay/pass/activate', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post('/surface/pass/activate', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const requestedCurrency = String(req.body?.currency || '').trim().toLowerCase();
@@ -29780,12 +29944,12 @@ app.post('/ocean-pay/pass/activate', async (req, res) => {
     const primaryCard = await getPrimaryCardForOceanPassUser(client, userId);
     if (!primaryCard?.id) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'No tienes una tarjeta principal activa en Ocean Pay' });
+      return res.status(404).json({ error: 'No tienes una tarjeta principal activa en Surface' });
     }
 
     const { rows: balRows } = await client.query(
       `SELECT amount
-         FROM ocean_pay_card_balances
+         FROM surface_card_balances
         WHERE card_id = $1 AND currency_type = $2
         FOR UPDATE`,
       [primaryCard.id, price.currency]
@@ -29797,10 +29961,10 @@ app.post('/ocean-pay/pass/activate', async (req, res) => {
     }
 
     await client.query(
-      `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      `INSERT INTO surface_card_balances (card_id, currency_type, amount)
        VALUES ($1, $2, $3)
        ON CONFLICT (card_id, currency_type)
-       DO UPDATE SET amount = ocean_pay_card_balances.amount - $3`,
+       DO UPDATE SET amount = surface_card_balances.amount - $3`,
       [primaryCard.id, price.currency, price.amount]
     );
 
@@ -29837,7 +30001,7 @@ app.post('/ocean-pay/pass/activate', async (req, res) => {
     );
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, `Ocean Pass - Suscripcion (${OCEAN_PASS_PLAN.durationDays} dias)`, -price.amount, 'Ocean Pass', price.currency]
     );
@@ -29855,7 +30019,7 @@ app.post('/ocean-pay/pass/activate', async (req, res) => {
     return res.json({ success: true, ...serializeOceanPassRow(passRows[0]) });
   } catch (err) {
     await client.query('ROLLBACK');
-    console.error('Error en POST /ocean-pay/pass/activate:', err);
+    console.error('Error en POST /surface/pass/activate:', err);
     return res.status(500).json({ error: 'No se pudo activar Ocean Pass' });
   } finally {
     client.release();
@@ -29863,15 +30027,15 @@ app.post('/ocean-pay/pass/activate', async (req, res) => {
 });
 
 // Compatibilidad: track no-op (misiones desactivadas por modelo de suscripcion)
-app.post('/ocean-pay/pass/track', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post('/surface/pass/track', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
   return res.json({ success: true, tracked: false, mode: 'subscription' });
 });
 
 // Pagar deuda legacy de Ocean Pass
-app.post('/ocean-pay/pass/pay-debt', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post('/surface/pass/pay-debt', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const requestedCurrency = String(req.body?.currency || '').trim().toLowerCase();
@@ -29902,12 +30066,12 @@ app.post('/ocean-pay/pass/pay-debt', async (req, res) => {
     const primaryCard = await getPrimaryCardForOceanPassUser(client, userId);
     if (!primaryCard?.id) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'No tienes una tarjeta principal activa en Ocean Pay' });
+      return res.status(404).json({ error: 'No tienes una tarjeta principal activa en Surface' });
     }
 
     const { rows: balRows } = await client.query(
       `SELECT amount
-         FROM ocean_pay_card_balances
+         FROM surface_card_balances
         WHERE card_id = $1 AND currency_type = $2
         FOR UPDATE`,
       [primaryCard.id, requestedCurrency]
@@ -29919,10 +30083,10 @@ app.post('/ocean-pay/pass/pay-debt', async (req, res) => {
     }
 
     await client.query(
-      `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      `INSERT INTO surface_card_balances (card_id, currency_type, amount)
        VALUES ($1, $2, 0)
        ON CONFLICT (card_id, currency_type)
-       DO UPDATE SET amount = ocean_pay_card_balances.amount - $3`,
+       DO UPDATE SET amount = surface_card_balances.amount - $3`,
       [primaryCard.id, requestedCurrency, debtAmount]
     );
 
@@ -29936,7 +30100,7 @@ app.post('/ocean-pay/pass/pay-debt', async (req, res) => {
     );
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, 'Ocean Pass - Pago de deuda', -debtAmount, 'Ocean Pass', requestedCurrency]
     );
@@ -29945,7 +30109,7 @@ app.post('/ocean-pay/pass/pay-debt', async (req, res) => {
     return res.json({ success: true, paid: debtAmount, currency: requestedCurrency });
   } catch (err) {
     await client.query('ROLLBACK');
-    console.error('Error en POST /ocean-pay/pass/pay-debt:', err);
+    console.error('Error en POST /surface/pass/pay-debt:', err);
     return res.status(500).json({ error: 'No se pudo pagar la deuda' });
   } finally {
     client.release();
@@ -29953,8 +30117,8 @@ app.post('/ocean-pay/pass/pay-debt', async (req, res) => {
 });
 
 // Reclamar regalo de Ocean Pass (cada 24h, 750 en divisa elegida)
-app.post('/ocean-pay/pass/claim-reward', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post('/surface/pass/claim-reward', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const currency = String(req.body?.currency || '').trim().toLowerCase();
@@ -29990,15 +30154,15 @@ app.post('/ocean-pay/pass/claim-reward', async (req, res) => {
     const primaryCard = await getPrimaryCardForOceanPassUser(client, userId);
     if (!primaryCard?.id) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'No tienes una tarjeta principal activa en Ocean Pay' });
+      return res.status(404).json({ error: 'No tienes una tarjeta principal activa en Surface' });
     }
 
     const rewardAmount = OCEAN_PASS_PLAN.rewardAmount;
     await client.query(
-      `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      `INSERT INTO surface_card_balances (card_id, currency_type, amount)
        VALUES ($1, $2, $3)
        ON CONFLICT (card_id, currency_type)
-       DO UPDATE SET amount = ocean_pay_card_balances.amount + $3`,
+       DO UPDATE SET amount = surface_card_balances.amount + $3`,
       [primaryCard.id, currency, rewardAmount]
     );
 
@@ -30010,7 +30174,7 @@ app.post('/ocean-pay/pass/claim-reward', async (req, res) => {
     );
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, 'Ocean Pass - Regalo diario', rewardAmount, 'Ocean Pass', currency]
     );
@@ -30019,7 +30183,7 @@ app.post('/ocean-pay/pass/claim-reward', async (req, res) => {
     return res.json({ success: true, amount: rewardAmount, currency, rewardEveryHours: OCEAN_PASS_PLAN.rewardEveryHours });
   } catch (err) {
     await client.query('ROLLBACK');
-    console.error('Error en POST /ocean-pay/pass/claim-reward:', err);
+    console.error('Error en POST /surface/pass/claim-reward:', err);
     return res.status(500).json({ error: 'No se pudo reclamar la recompensa' });
   } finally {
     client.release();
@@ -31146,15 +31310,15 @@ app.post('/ows-store/android/check-update', async (req, res) => {
 
 /* ----------  APPBUX ENDPOINTS  ---------- */
 // Obtener balance de AppBux
-app.get('/ocean-pay/appbux/:userId', async (req, res) => {
+app.get('/surface/appbux/:userId', async (req, res) => {
   try {
     const { userId } = req.params;
 
     // Obtener el balance de AppBux solo de la tarjeta primaria
     const { rows } = await pool.query(`
       SELECT COALESCE(opcb.amount, 0) as total 
-      FROM ocean_pay_card_balances opcb
-      JOIN ocean_pay_cards opc ON opcb.card_id = opc.id
+      FROM surface_card_balances opcb
+      JOIN surface_cards opc ON opcb.card_id = opc.id
       WHERE opc.user_id = $1 AND opcb.currency_type = 'appbux'
       ORDER BY opc.is_primary DESC, opc.id ASC
       LIMIT 1
@@ -31162,13 +31326,13 @@ app.get('/ocean-pay/appbux/:userId', async (req, res) => {
 
     res.json({ appbux: parseFloat(rows[0]?.total || 0) });
   } catch (err) {
-    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /ocean-pay/appbux/:userId', err);
+    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /surface/appbux/:userId', err);
     res.status(500).json({ error: 'Error interno' });
   }
 });
 
 // Cambiar balance de AppBux
-app.post('/ocean-pay/appbux/change', async (req, res) => {
+app.post('/surface/appbux/change', async (req, res) => {
   const { userId, amount, concepto = 'Operación', origen = 'AllApp', cardId } = req.body;
 
   if (!userId || amount === undefined) {
@@ -31183,14 +31347,14 @@ app.post('/ocean-pay/appbux/change', async (req, res) => {
     let targetCardId = cardId;
     if (!targetCardId) {
       const { rows: primaryRows } = await client.query(
-        'SELECT id FROM ocean_pay_cards WHERE user_id = $1 AND is_primary = true',
+        'SELECT id FROM surface_cards WHERE user_id = $1 AND is_primary = true',
         [userId]
       );
       if (primaryRows.length > 0) {
         targetCardId = primaryRows[0].id;
       } else {
         const { rows: firstCardRows } = await client.query(
-          'SELECT id FROM ocean_pay_cards WHERE user_id = $1 LIMIT 1',
+          'SELECT id FROM surface_cards WHERE user_id = $1 LIMIT 1',
           [userId]
         );
         if (firstCardRows.length > 0) targetCardId = firstCardRows[0].id;
@@ -31206,7 +31370,7 @@ app.post('/ocean-pay/appbux/change', async (req, res) => {
     if (amount < 0) {
       const { rows: balanceRows } = await client.query(
         `SELECT COALESCE(amount, 0) as current_balance 
-         FROM ocean_pay_card_balances 
+         FROM surface_card_balances 
          WHERE card_id = $1 AND currency_type = 'appbux'`,
         [targetCardId]
       );
@@ -31224,28 +31388,28 @@ app.post('/ocean-pay/appbux/change', async (req, res) => {
 
     // 3. Update legacy user table total balance (for compatibility)
     await client.query(
-      'UPDATE ocean_pay_users SET appbux = appbux + $1 WHERE id = $2',
+      'UPDATE surface_users SET appbux = appbux + $1 WHERE id = $2',
       [amount, userId]
     );
 
     // 4. Update card balance
     await client.query(`
-      INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      INSERT INTO surface_card_balances (card_id, currency_type, amount)
       VALUES ($1, 'appbux', $2)
       ON CONFLICT (card_id, currency_type)
-      DO UPDATE SET amount = ocean_pay_card_balances.amount + $2
+      DO UPDATE SET amount = surface_card_balances.amount + $2
     `, [targetCardId, amount]);
 
     // 5. Register transaction
     try {
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
          VALUES ($1, $2, $3, $4, 'ABX')`,
         [userId, concepto, amount, origen]
       );
     } catch (e) {
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen)
          VALUES ($1, $2, $3, $4)`,
         [userId, concepto, amount, origen]
       );
@@ -31254,8 +31418,8 @@ app.post('/ocean-pay/appbux/change', async (req, res) => {
     // 6. Calculate return balance (Primary Card only)
     const { rows: totalRows } = await client.query(`
       SELECT COALESCE(opcb.amount, 0) as total 
-      FROM ocean_pay_card_balances opcb
-      JOIN ocean_pay_cards opc ON opcb.card_id = opc.id
+      FROM surface_card_balances opcb
+      JOIN surface_cards opc ON opcb.card_id = opc.id
       WHERE opc.user_id = $1 AND opcb.currency_type = 'appbux'
       ORDER BY opc.is_primary DESC, opc.id ASC
       LIMIT 1
@@ -31267,17 +31431,17 @@ app.post('/ocean-pay/appbux/change', async (req, res) => {
     res.json({ success: true, newBalance });
   } catch (err) {
     await client.query('ROLLBACK');
-    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /ocean-pay/appbux/change:', err);
+    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /surface/appbux/change:', err);
     res.status(500).json({ error: 'Error interno' });
   } finally {
     client.release();
   }
 });
 
-/* ----------  OCEAN PAY V2 ENDPOINTS  ---------- */
+/* ----------  SURFACE V2 ENDPOINTS  ---------- */
 
 // 1. Transferencia entre tarjetas propias
-app.post('/ocean-pay/transfer', async (req, res) => {
+app.post('/surface/transfer', async (req, res) => {
   const { userId, fromCardId, toCardId, currency, amount } = req.body;
 
   if (!userId || !fromCardId || !toCardId || !currency || amount <= 0) {
@@ -31294,7 +31458,7 @@ app.post('/ocean-pay/transfer', async (req, res) => {
 
     // Verificar propiedad de tarjetas
     const { rows: cards } = await client.query(
-      'SELECT id, user_id FROM ocean_pay_cards WHERE id IN ($1, $2)',
+      'SELECT id, user_id FROM surface_cards WHERE id IN ($1, $2)',
       [fromCardId, toCardId]
     );
 
@@ -31305,7 +31469,7 @@ app.post('/ocean-pay/transfer', async (req, res) => {
 
     // Verificar saldo origen
     const { rows: balanceRows } = await client.query(
-      'SELECT amount FROM ocean_pay_card_balances WHERE card_id = $1 AND currency_type = $2',
+      'SELECT amount FROM surface_card_balances WHERE card_id = $1 AND currency_type = $2',
       [fromCardId, currency]
     );
     const currentBalance = parseFloat(balanceRows[0]?.amount || 0);
@@ -31317,23 +31481,23 @@ app.post('/ocean-pay/transfer', async (req, res) => {
 
     // Descontar origen
     await client.query(`
-      INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      INSERT INTO surface_card_balances (card_id, currency_type, amount)
       VALUES ($1, $2, $3)
       ON CONFLICT (card_id, currency_type)
-      DO UPDATE SET amount = ocean_pay_card_balances.amount - $3
+      DO UPDATE SET amount = surface_card_balances.amount - $3
     `, [fromCardId, currency, amount]);
 
     // Sumar destino
     await client.query(`
-      INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      INSERT INTO surface_card_balances (card_id, currency_type, amount)
       VALUES ($1, $2, $3)
       ON CONFLICT (card_id, currency_type)
-      DO UPDATE SET amount = ocean_pay_card_balances.amount + $3
+      DO UPDATE SET amount = surface_card_balances.amount + $3
     `, [toCardId, currency, amount]);
 
     // Registrar transacción
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, 'Transferencia Interna', $4)`,
       [userId, `Transferencia a tarjeta ${toCardId}`, -amount, currency]
     );
@@ -31343,7 +31507,7 @@ app.post('/ocean-pay/transfer', async (req, res) => {
 
   } catch (err) {
     await client.query('ROLLBACK');
-    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /ocean-pay/transfer:', err);
+    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /surface/transfer:', err);
     res.status(500).json({ error: 'Error interno' });
   } finally {
     client.release();
@@ -31352,14 +31516,14 @@ app.post('/ocean-pay/transfer', async (req, res) => {
 
 
 // 3. Estadísticas de uso de divisas (Misc)
-app.get('/ocean-pay/stats/tx-usage/:userId', async (req, res) => {
+app.get('/surface/stats/tx-usage/:userId', async (req, res) => {
   const { userId } = req.params;
 
   try {
     // Top divisas ingresos (monto > 0)
     const { rows: incomeRows } = await pool.query(`
       SELECT moneda, COUNT(*) as count, SUM(monto) as total
-      FROM ocean_pay_txs
+      FROM surface_txs
       WHERE user_id = $1 AND monto > 0
       GROUP BY moneda
       ORDER BY count DESC
@@ -31369,7 +31533,7 @@ app.get('/ocean-pay/stats/tx-usage/:userId', async (req, res) => {
     // Top divisas gastos (monto < 0)
     const { rows: expenseRows } = await pool.query(`
       SELECT moneda, COUNT(*) as count, SUM(ABS(monto)) as total
-      FROM ocean_pay_txs
+      FROM surface_txs
       WHERE user_id = $1 AND monto < 0
       GROUP BY moneda
       ORDER BY count DESC
@@ -31382,13 +31546,13 @@ app.get('/ocean-pay/stats/tx-usage/:userId', async (req, res) => {
     });
 
   } catch (err) {
-    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /ocean-pay/stats/tx-usage:', err);
+    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /surface/stats/tx-usage:', err);
     res.status(500).json({ error: 'Error interno' });
   }
 });
 
 /* ----------  DELETE ACCOUNT  ---------- */
-app.delete('/ocean-pay/delete-account', async (req, res) => {
+app.delete('/surface/delete-account', async (req, res) => {
   const auth = req.headers.authorization;
   const { userId, username } = req.body;
 
@@ -31417,7 +31581,7 @@ app.delete('/ocean-pay/delete-account', async (req, res) => {
 
     // Verificar que el usuario existe y el username coincide
     const { rows: userRows } = await client.query(
-      'SELECT id, username FROM ocean_pay_users WHERE id = $1',
+      'SELECT id, username FROM surface_users WHERE id = $1',
       [userId]
     );
 
@@ -31431,13 +31595,13 @@ app.delete('/ocean-pay/delete-account', async (req, res) => {
       return res.status(403).json({ error: 'El nombre de usuario no coincide' });
     }
 
-    console.log(`Ã°Ã…Â¸——ËœÃ¯Ã‚Â¸Ã‚Â Eliminando cuenta de Ocean Pay: ${username} (${userId})`);
+    console.log(`Ã°Ã…Â¸——ËœÃ¯Ã‚Â¸Ã‚Â Eliminando cuenta de Surface: ${username} (${userId})`);
 
     // Eliminar transacciones
-    await client.query('DELETE FROM ocean_pay_txs WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM surface_txs WHERE user_id = $1', [userId]);
 
     // Eliminar metadata
-    await client.query('DELETE FROM ocean_pay_metadata WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM surface_metadata WHERE user_id = $1', [userId]);
 
     // Eliminar de users (EcoCoreBits)
     await client.query('DELETE FROM users WHERE id = $1', [userId]);
@@ -31448,8 +31612,8 @@ app.delete('/ocean-pay/delete-account', async (req, res) => {
     // Eliminar suscripciones de Ecoxion
     await client.query('DELETE FROM ecoxion_subscriptions WHERE user_id = $1', [userId]);
 
-    // Finalmente, eliminar el usuario de Ocean Pay
-    await client.query('DELETE FROM ocean_pay_users WHERE id = $1', [userId]);
+    // Finalmente, eliminar el usuario de Surface
+    await client.query('DELETE FROM surface_users WHERE id = $1', [userId]);
 
     await client.query('COMMIT');
 
@@ -31458,7 +31622,7 @@ app.delete('/ocean-pay/delete-account', async (req, res) => {
 
   } catch (err) {
     await client.query('ROLLBACK');
-    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /ocean-pay/delete-account:', err);
+    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /surface/delete-account:', err);
     res.status(500).json({ error: 'Error interno al eliminar la cuenta' });
   } finally {
     client.release();
@@ -31466,27 +31630,27 @@ app.delete('/ocean-pay/delete-account', async (req, res) => {
 });
 
 /* ----------  WILDCREDITS TRANSACTIONS  ---------- */
-app.post('/ocean-pay/wildcredits/transaction', async (req, res) => {
+app.post('/surface/wildcredits/transaction', async (req, res) => {
   const { userId, amount, concepto = 'Operación', origen = 'Wild Explorer' } = req.body;
   if (!userId || amount === undefined) {
     return res.status(400).json({ error: 'Faltan datos' });
   }
 
   try {
-    // Insertar transacción en ocean_pay_txs con moneda 'WC'
+    // Insertar transacción en surface_txs con moneda 'WC'
     await pool.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, 'WC')`,
       [userId, concepto, amount, origen]
     );
 
     res.json({ success: true });
   } catch (e) {
-    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /ocean-pay/wildcredits/transaction:', e);
+    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /surface/wildcredits/transaction:', e);
     // Si falla por falta de columna moneda, intentar sin ella
     try {
       await pool.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen)
          VALUES ($1, $2, $3, $4)`,
         [userId, concepto, amount, origen]
       );
@@ -31515,17 +31679,17 @@ app.post('/oceanic-ethernet/register', async (req, res) => {
     );
     const oeUser = oeUserRows[0];
 
-    // 2. ASEGURAR Y OBTENER EL ID DEL USUARIO EN OCEAN PAY (TABLA PADRE)
+    // 2. ASEGURAR Y OBTENER EL ID DEL USUARIO EN SURFACE (TABLA PADRE)
     let opUserId;
     try {
       const opResult = await client.query(
-        'INSERT INTO ocean_pay_users (username, pwd_hash) VALUES ($1, $2) RETURNING id',
+        'INSERT INTO surface_users (username, pwd_hash) VALUES ($1, $2) RETURNING id',
         [username, hashedPassword]
       );
       opUserId = opResult.rows[0].id;
     } catch (e) {
       if (e.code === '23505') {
-        const existingOpUser = await client.query('SELECT id FROM ocean_pay_users WHERE username = $1', [username]);
+        const existingOpUser = await client.query('SELECT id FROM surface_users WHERE username = $1', [username]);
         if (existingOpUser.rows.length === 0) throw new Error("Error crítico: usuario duplicado pero ID no recuperado.");
         opUserId = existingOpOpUser.rows[0].id;
       } else {
@@ -31535,24 +31699,24 @@ app.post('/oceanic-ethernet/register', async (req, res) => {
 
     // 3. [CORRECCIÃƒÆ’“N 42P10] SELECT ANTES DE INSERTAR METADATA (EVITA ON CONFLICT)
     const existingMeta = await client.query(
-      'SELECT 1 FROM ocean_pay_metadata WHERE user_id = $1 AND key = $2',
+      'SELECT 1 FROM surface_metadata WHERE user_id = $1 AND key = $2',
       [opUserId, 'internet_gb']
     );
 
     if (existingMeta.rows.length === 0) {
       await client.query(`
-            INSERT INTO ocean_pay_metadata (user_id, key, value)
+            INSERT INTO surface_metadata (user_id, key, value)
             VALUES ($1, 'internet_gb', '0')
         `, [opUserId]); // Ã¢Ã…â€œ—Â¦ CORREGIDO: Usamos opUserId
     }
 
-    // 4. Vincular usuario de OceanicEthernet con el de Ocean Pay
+    // 4. Vincular usuario de OceanicEthernet con el de Surface
     // Nota: Aquí se mantiene ON CONFLICT porque la tabla oceanic_ethernet_user_links tiene un UNIQUE constraint.
     await client.query(`
       INSERT INTO oceanic_ethernet_user_links (oe_user_id, external_user_id, external_system)
       VALUES ($1, $2, $3)
       ON CONFLICT (external_user_id, external_system) DO NOTHING
-    `, [oeUser.id, opUserId, 'OceanPay']);
+    `, [oeUser.id, opUserId, 'Surface']);
 
     await client.query('COMMIT');
     res.json({ success: true, user: { id: oeUser.id, username: oeUser.username, opId: opUserId } });
@@ -31595,7 +31759,7 @@ app.post('/oceanic-ethernet/login', async (req, res) => {
     // Asegurar que existe el registro de internet_gb (inicializar si no existe)
     try {
       await pool.query(`
-        INSERT INTO ocean_pay_metadata (user_id, key, value)
+        INSERT INTO surface_metadata (user_id, key, value)
         VALUES ($1, 'internet_gb', '0')
         ON CONFLICT (user_id, key) DO NOTHING
       `, [rows[0].id]);
@@ -31608,7 +31772,7 @@ app.post('/oceanic-ethernet/login', async (req, res) => {
     let internetBalance = 0;
     try {
       const { rows: metaRows } = await pool.query(`
-        SELECT value FROM ocean_pay_metadata
+        SELECT value FROM surface_metadata
         WHERE user_id = $1 AND key = 'internet_gb'
       `, [rows[0].id]);
 
@@ -31699,29 +31863,29 @@ app.get('/oceanic-ethernet/balance/:userId', async (req, res) => {
 
   // =========================================================================
   // Ã°Ã…Â¸’Ã‚Â¡ CORRECCIÃƒÆ’“N CRáTICA (Error 23503: Foreign Key Violation)
-  // Traducir el ID de Oceanic Ethernet (oeUserId) al ID de Ocean Pay (opUserId)
+  // Traducir el ID de Oceanic Ethernet (oeUserId) al ID de Surface (opUserId)
   // =========================================================================
   let opUserId;
   try {
     const linkResult = await pool.query(
       `SELECT external_user_id 
          FROM oceanic_ethernet_user_links 
-         WHERE oe_user_id = $1 AND external_system = 'OceanPay'`,
+         WHERE oe_user_id = $1 AND external_system = 'Surface'`,
       [oeUserId]
     );
 
     if (linkResult.rows.length === 0) {
-      console.log(`Usuario OceanicEthernet (ID: ${oeUserId}) no vinculado a Ocean Pay.`);
+      console.log(`Usuario OceanicEthernet (ID: ${oeUserId}) no vinculado a Surface.`);
       return res.json({ balance: 0 }); // El usuario no está vinculado, el balance es 0
     }
 
     opUserId = parseInt(linkResult.rows[0].external_user_id); // Ã¢Ã…â€œ—Â¦ PARSE TO INTEGER
 
-    // A partir de aquí, solo usamos opUserId para las consultas a ocean_pay_metadata
+    // A partir de aquí, solo usamos opUserId para las consultas a surface_metadata
 
     // Intentar obtener desde metadata primero
     const { rows: metaRows } = await pool.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'internet_gb'
     `, [opUserId]); // Ã¢Ã…â€œ—Â¦ CORREGIDO: Usando opUserId como INTEGER
 
@@ -31732,7 +31896,7 @@ app.get('/oceanic-ethernet/balance/:userId', async (req, res) => {
 
     // Si no existe en metadata, crear registro con 0
     await pool.query(`
-      INSERT INTO ocean_pay_metadata (user_id, key, value)
+      INSERT INTO surface_metadata (user_id, key, value)
       VALUES ($1, 'internet_gb', '0')
       ON CONFLICT (user_id, key) DO NOTHING
     `, [opUserId]); // Ã¢Ã…â€œ—Â¦ CORREGIDO: Usando opUserId
@@ -31749,8 +31913,8 @@ app.get('/oceanic-ethernet/balance/:userId', async (req, res) => {
   }
 });
 
-// Obtener balances de Ocean Pay para recarga
-app.get('/oceanic-ethernet/ocean-pay-balances', async (req, res) => {
+// Obtener balances de Surface para recarga
+app.get('/oceanic-ethernet/surface-balances', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -31769,7 +31933,7 @@ app.get('/oceanic-ethernet/ocean-pay-balances', async (req, res) => {
   try {
     // Obtener balances de todas las divisas
     const { rows: userRows } = await pool.query(
-      'SELECT aquabux, appbux FROM ocean_pay_users WHERE id = $1',
+      'SELECT aquabux, appbux FROM surface_users WHERE id = $1',
       [opUserId]
     );
 
@@ -31786,7 +31950,7 @@ app.get('/oceanic-ethernet/ocean-pay-balances', async (req, res) => {
     // Obtener Ecoxionums
     try {
       const { rows: ecoxRows } = await pool.query(
-        'SELECT value FROM ocean_pay_metadata WHERE user_id = $1 AND key = $2',
+        'SELECT value FROM surface_metadata WHERE user_id = $1 AND key = $2',
         [opUserId, 'ecoxionums']
       );
       balances['EX'] = ecoxRows.length > 0 ? parseFloat(ecoxRows[0].value || '0') : 0;
@@ -31808,7 +31972,7 @@ app.get('/oceanic-ethernet/ocean-pay-balances', async (req, res) => {
     // Obtener WildCredits
     try {
       const { rows: wcRows } = await pool.query(
-        'SELECT value FROM ocean_pay_metadata WHERE user_id = $1 AND key = $2',
+        'SELECT value FROM surface_metadata WHERE user_id = $1 AND key = $2',
         [opUserId, 'wildcredits']
       );
       balances['WC'] = wcRows.length > 0 ? parseInt(wcRows[0].value || '0') : 0;
@@ -31829,7 +31993,7 @@ app.get('/oceanic-ethernet/ocean-pay-balances', async (req, res) => {
 
     res.json(balances);
   } catch (err) {
-    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /oceanic-ethernet/ocean-pay-balances:', err);
+    console.error('Ã¢Ã‚ÂÃ…â€™ Error en /oceanic-ethernet/surface-balances:', err);
     res.status(500).json({ error: 'Error interno' });
   }
 });
@@ -31852,7 +32016,7 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
   }
 
   const { userId: bodyUserId, amount, currency, cost } = req.body;
-  const opToken = req.headers['x-ocean-pay-token'];
+  const opToken = req.headers['x-surface-token'];
 
   if (!bodyUserId || amount === undefined || amount <= 0) {
     return res.status(400).json({ error: 'Datos inválidos' });
@@ -31865,9 +32029,9 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
       const decoded = jwt.verify(opToken, getStudioSecret());
       opUserId = (decoded.id || decoded.uid);
       opUserId = parseInt(opUserId) || opUserId;
-      console.log('Ã¢Ã…â€œ—Â¦ Token de Ocean Pay válido, opUserId:', opUserId);
+      console.log('Ã¢Ã…â€œ—Â¦ Token de Surface válido, opUserId:', opUserId);
     } catch (e) {
-      console.error('Ã¢Ã‚ÂÃ…â€™ Error verificando token de Ocean Pay:', e.message);
+      console.error('Ã¢Ã‚ÂÃ…â€™ Error verificando token de Surface:', e.message);
       // Si el token es inválido, continuar sin opUserId
     }
   }
@@ -31875,7 +32039,7 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
   // Validar autorización:
   // IMPORTANTE: El saldo de internet es específico de cada cuenta de OceanicEthernet
   // Siempre validamos que el bodyUserId coincida con el userId del token de OceanicEthernet
-  // El token de Ocean Pay solo se usa para procesar el pago, no para determinar a qué cuenta se aplica el saldo
+  // El token de Surface solo se usa para procesar el pago, no para determinar a qué cuenta se aplica el saldo
   const bodyUserIdInt = parseInt(bodyUserId);
 
   // Validar que el usuario está recargando su propia cuenta de OceanicEthernet
@@ -31895,8 +32059,8 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
   // Si hay opToken, validar que sea válido (para procesar el pago)
   if (opToken && opToken.trim() !== '' && currency && cost) {
     if (!opUserId) {
-      console.error('Ã¢Ã‚ÂÃ…â€™ Token de Ocean Pay inválido o no decodificable');
-      return res.status(401).json({ error: 'Token de Ocean Pay inválido. Por favor, vuelve a vincular tu cuenta de Ocean Pay.' });
+      console.error('Ã¢Ã‚ÂÃ…â€™ Token de Surface inválido o no decodificable');
+      return res.status(401).json({ error: 'Token de Surface inválido. Por favor, vuelve a vincular tu cuenta de Surface.' });
     }
   }
 
@@ -31905,7 +32069,7 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
     bodyUserId: bodyUserIdInt,
     username: 'OceanicEthernet',
     opUserId: opUserId,
-    usandoOceanPay: !!(opToken && opToken.trim() !== '')
+    usandoSurface: !!(opToken && opToken.trim() !== '')
   });
 
   const client = await pool.connect();
@@ -31922,12 +32086,12 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
       'WG': 'WildGems'
     };
 
-    // Si hay divisa y costo, procesar pago desde Ocean Pay
+    // Si hay divisa y costo, procesar pago desde Surface
     if (currency && cost && opToken) {
       // opUserId ya fue obtenido arriba en la validación
       if (!opUserId) {
         await client.query('ROLLBACK');
-        return res.status(401).json({ error: 'Token de Ocean Pay inválido' });
+        return res.status(401).json({ error: 'Token de Surface inválido' });
       }
 
       // Verificar si la columna moneda existe
@@ -31936,7 +32100,7 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
         const { rows: columnCheck } = await client.query(`
           SELECT column_name 
           FROM information_schema.columns 
-          WHERE table_name = 'ocean_pay_txs' AND column_name = 'moneda'
+          WHERE table_name = 'surface_txs' AND column_name = 'moneda'
         `);
         hasMonedaColumn = columnCheck.length > 0;
       } catch (e) {
@@ -31948,7 +32112,7 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
       let paymentSuccess = false;
 
       // IMPORTANTE: Redondear el costo al entero más cercano para divisas INTEGER
-      // Las divisas en ocean_pay_users (aquabux, appbux) son INTEGER, no aceptan decimales
+      // Las divisas en surface_users (aquabux, appbux) son INTEGER, no aceptan decimales
       let roundedCost = Math.round(cost);
       if (roundedCost <= 0 && cost > 0) {
         // Si el costo es mayor que 0 pero se redondea a 0, usar 1 como mínimo
@@ -31958,12 +32122,12 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
       if (currency === 'AB') {
         // AquaBux (INTEGER)
         const { rows } = await client.query(
-          'SELECT aquabux FROM ocean_pay_users WHERE id = $1 FOR UPDATE',
+          'SELECT aquabux FROM surface_users WHERE id = $1 FOR UPDATE',
           [opUserId]
         );
         if (rows.length === 0) {
           await client.query('ROLLBACK');
-          return res.status(404).json({ error: 'Usuario de Ocean Pay no encontrado' });
+          return res.status(404).json({ error: 'Usuario de Surface no encontrado' });
         }
         const currentBalance = rows[0].aquabux || 0;
         if (currentBalance < roundedCost) {
@@ -31971,17 +32135,17 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
           return res.status(400).json({ error: 'Saldo insuficiente' });
         }
         await client.query(
-          'UPDATE ocean_pay_users SET aquabux = aquabux - $1 WHERE id = $2',
+          'UPDATE surface_users SET aquabux = aquabux - $1 WHERE id = $2',
           [roundedCost, opUserId]
         );
         if (hasMonedaColumn) {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -roundedCost, 'OceanicEthernet', 'AB']
           );
         } else {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -roundedCost, 'OceanicEthernet']
           );
         }
@@ -31989,12 +32153,12 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
       } else if (currency === 'ABX') {
         // AppBux (INTEGER)
         const { rows } = await client.query(
-          'SELECT appbux FROM ocean_pay_users WHERE id = $1 FOR UPDATE',
+          'SELECT appbux FROM surface_users WHERE id = $1 FOR UPDATE',
           [opUserId]
         );
         if (rows.length === 0) {
           await client.query('ROLLBACK');
-          return res.status(404).json({ error: 'Usuario de Ocean Pay no encontrado' });
+          return res.status(404).json({ error: 'Usuario de Surface no encontrado' });
         }
         const currentBalance = rows[0].appbux || 0;
         if (currentBalance < roundedCost) {
@@ -32002,17 +32166,17 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
           return res.status(400).json({ error: 'Saldo insuficiente' });
         }
         await client.query(
-          'UPDATE ocean_pay_users SET appbux = appbux - $1 WHERE id = $2',
+          'UPDATE surface_users SET appbux = appbux - $1 WHERE id = $2',
           [roundedCost, opUserId]
         );
         if (hasMonedaColumn) {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -roundedCost, 'OceanicEthernet', 'ABX']
           );
         } else {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -roundedCost, 'OceanicEthernet']
           );
         }
@@ -32020,7 +32184,7 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
       } else if (currency === 'EX') {
         // Ecoxionums
         const { rows } = await client.query(
-          'SELECT value FROM ocean_pay_metadata WHERE user_id = $1 AND key = $2 FOR UPDATE',
+          'SELECT value FROM surface_metadata WHERE user_id = $1 AND key = $2 FOR UPDATE',
           [opUserId, 'ecoxionums']
         );
         const currentBalance = rows.length > 0 ? parseFloat(rows[0].value || '0') : 0;
@@ -32031,18 +32195,18 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
         const newBalance = currentBalance - cost;
         if (rows.length > 0) {
           await client.query(
-            'UPDATE ocean_pay_metadata SET value = $1 WHERE user_id = $2 AND key = $3',
+            'UPDATE surface_metadata SET value = $1 WHERE user_id = $2 AND key = $3',
             [newBalance.toString(), opUserId, 'ecoxionums']
           );
         }
         if (hasMonedaColumn) {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -cost, 'OceanicEthernet', 'EX']
           );
         } else {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -cost, 'OceanicEthernet']
           );
         }
@@ -32068,12 +32232,12 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
         );
         if (hasMonedaColumn) {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -cost, 'OceanicEthernet', 'ECB']
           );
         } else {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -cost, 'OceanicEthernet']
           );
         }
@@ -32081,7 +32245,7 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
       } else if (currency === 'WC') {
         // WildCredits
         const { rows } = await client.query(
-          'SELECT value FROM ocean_pay_metadata WHERE user_id = $1 AND key = $2 FOR UPDATE',
+          'SELECT value FROM surface_metadata WHERE user_id = $1 AND key = $2 FOR UPDATE',
           [opUserId, 'wildcredits']
         );
         const currentBalance = rows.length > 0 ? parseInt(rows[0].value || '0') : 0;
@@ -32092,23 +32256,23 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
         const newBalance = currentBalance - cost;
         if (rows.length > 0) {
           await client.query(
-            'UPDATE ocean_pay_metadata SET value = $1 WHERE user_id = $2 AND key = $3',
+            'UPDATE surface_metadata SET value = $1 WHERE user_id = $2 AND key = $3',
             [newBalance.toString(), opUserId, 'wildcredits']
           );
         } else {
           await client.query(
-            'INSERT INTO ocean_pay_metadata (user_id, key, value) VALUES ($1, $2, $3)',
+            'INSERT INTO surface_metadata (user_id, key, value) VALUES ($1, $2, $3)',
             [opUserId, 'wildcredits', newBalance.toString()]
           );
         }
         if (hasMonedaColumn) {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -finalWcCost, 'OceanicEthernet', 'WC']
           );
         } else {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -finalWcCost, 'OceanicEthernet']
           );
         }
@@ -32137,12 +32301,12 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
         );
         if (hasMonedaColumn) {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -finalWgCost, 'OceanicEthernet', 'WG']
           );
         } else {
           await client.query(
-            'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
+            'INSERT INTO surface_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
             [opUserId, `Recarga OceanicEthernet: ${amount} GB`, -finalWgCost, 'OceanicEthernet']
           );
         }
@@ -32158,11 +32322,11 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
     // Obtener balance actual de internet
     // IMPORTANTE: Siempre usar el userId de OceanicEthernet para el saldo de internet
     // El saldo de internet es específico de cada cuenta de OceanicEthernet
-    // Solo usamos opUserId para procesar el pago desde Ocean Pay, pero el saldo se aplica a la cuenta de OceanicEthernet
+    // Solo usamos opUserId para procesar el pago desde Surface, pero el saldo se aplica a la cuenta de OceanicEthernet
     const internetUserId = userId; // Siempre usar el ID de OceanicEthernet para el saldo de internet
 
     const { rows: metaRows } = await client.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'internet_gb'
       FOR UPDATE
     `, [internetUserId]);
@@ -32173,13 +32337,13 @@ app.post('/oceanic-ethernet/recharge', async (req, res) => {
     // Actualizar o insertar balance
     if (metaRows.length > 0) {
       await client.query(`
-        UPDATE ocean_pay_metadata
+        UPDATE surface_metadata
         SET value = $1
         WHERE user_id = $2 AND key = 'internet_gb'
       `, [newBalance.toString(), internetUserId]);
     } else {
       await client.query(`
-        INSERT INTO ocean_pay_metadata (user_id, key, value)
+        INSERT INTO surface_metadata (user_id, key, value)
         VALUES ($1, 'internet_gb', $2)
       `, [internetUserId, newBalance.toString()]);
     }
@@ -32236,9 +32400,9 @@ app.post('/oceanic-ethernet/consume', async (req, res) => {
   try {
     await client.query('BEGIN');
 
-    // Obtener balance actual (inicializar si no existe para usuarios de Ocean Pay)
+    // Obtener balance actual (inicializar si no existe para usuarios de Surface)
     const { rows: metaRows } = await client.query(`
-      SELECT value FROM ocean_pay_metadata
+      SELECT value FROM surface_metadata
       WHERE user_id = $1 AND key = 'internet_gb'
       FOR UPDATE
     `, [userId]);
@@ -32247,9 +32411,9 @@ app.post('/oceanic-ethernet/consume', async (req, res) => {
     if (metaRows.length > 0) {
       currentBalance = parseFloat(metaRows[0].value || '0');
     } else {
-      // Si no existe, inicializar en 0 para usuarios de Ocean Pay
+      // Si no existe, inicializar en 0 para usuarios de Surface
       await client.query(`
-        INSERT INTO ocean_pay_metadata (user_id, key, value)
+        INSERT INTO surface_metadata (user_id, key, value)
         VALUES ($1, 'internet_gb', '0')
         ON CONFLICT (user_id, key) DO NOTHING
       `, [userId]);
@@ -32265,7 +32429,7 @@ app.post('/oceanic-ethernet/consume', async (req, res) => {
 
     // Actualizar balance
     await client.query(`
-      UPDATE ocean_pay_metadata
+      UPDATE surface_metadata
       SET value = $1
       WHERE user_id = $2 AND key = 'internet_gb'
     `, [newBalance.toString(), userId]);
@@ -32580,7 +32744,7 @@ app.get('/api/ecorebits/user', async (req, res) => {
 
     // BUSCAR ID BANCARIO REAL POR NOMBRE (Evita errores de ID cruzados)
     const { rows: userRows } = await pool.query(
-      'SELECT id, username FROM ocean_pay_users WHERE LOWER(username) = LOWER($1)',
+      'SELECT id, username FROM surface_users WHERE LOWER(username) = LOWER($1)',
       [usernameToken]
     );
 
@@ -32590,45 +32754,45 @@ app.get('/api/ecorebits/user', async (req, res) => {
     const userData = userRows[0];
 
     // 1. Asegurar que el usuario tenga al menos una tarjeta vinculada
-    const { rows: existingCards } = await pool.query('SELECT id FROM ocean_pay_cards WHERE user_id = $1', [userId]);
+    const { rows: existingCards } = await pool.query('SELECT id FROM surface_cards WHERE user_id = $1', [userId]);
     if (existingCards.length === 0) {
       const { cardNumber, cvv, expiryDate } = generateCardDetails ? generateCardDetails() : { cardNumber: '4000' + Math.random().toString().slice(2, 14), cvv: '123', expiryDate: '12/28' };
       await pool.query(
-        'INSERT INTO ocean_pay_cards (user_id, card_number, cvv, expiry_date, is_primary, card_name) VALUES ($1, $2, $3, $4, true, $5)',
+        'INSERT INTO surface_cards (user_id, card_number, cvv, expiry_date, is_primary, card_name) VALUES ($1, $2, $3, $4, true, $5)',
         [userId, cardNumber, cvv, expiryDate, 'Tarjeta Principal']
       );
     } else {
       // Asegurar que al menos una sea primaria
       await pool.query(`
-        UPDATE ocean_pay_cards SET is_primary = true 
-        WHERE id = (SELECT MIN(id) FROM ocean_pay_cards WHERE user_id = $1)
-        AND NOT EXISTS (SELECT 1 FROM ocean_pay_cards WHERE user_id = $1 AND is_primary = true)
+        UPDATE surface_cards SET is_primary = true 
+        WHERE id = (SELECT MIN(id) FROM surface_cards WHERE user_id = $1)
+        AND NOT EXISTS (SELECT 1 FROM surface_cards WHERE user_id = $1 AND is_primary = true)
       `, [userId]);
     }
 
     // 2. Sincronización robusta de saldos legacy (Cruce por Nombre de Usuario)
     await pool.query(`
-      INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      INSERT INTO surface_card_balances (card_id, currency_type, amount)
       SELECT c.id, 'ecorebits', MAX(uc.amount)
-      FROM ocean_pay_cards c
-      JOIN ocean_pay_users opu ON c.user_id = opu.id
+      FROM surface_cards c
+      JOIN surface_users opu ON c.user_id = opu.id
       JOIN users u ON LOWER(u.username) = LOWER(opu.username)
       JOIN user_currency uc ON uc.user_id = u.id AND uc.currency_type = 'ecocorebits'
       WHERE opu.id = $1 AND c.is_primary = true AND uc.amount > 0
       GROUP BY c.id
-      ON CONFLICT (card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount WHERE ocean_pay_card_balances.amount = 0
+      ON CONFLICT (card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount WHERE surface_card_balances.amount = 0
     `, [userId]).catch((e) => { console.error('Migration error:', e.message); });
 
     // Obtener tarjetas y sus balances (NUEVO SISTEMA)
     const { rows: cardRows } = await pool.query(
       `SELECT id, card_number, cvv, expiry_date, is_active, is_primary, card_name
-       FROM ocean_pay_cards WHERE user_id = $1`,
+       FROM surface_cards WHERE user_id = $1`,
       [userId]
     );
 
     const cards = await Promise.all(cardRows.map(async (card) => {
       const { rows: balRows } = await pool.query(
-        'SELECT currency_type, amount FROM ocean_pay_card_balances WHERE card_id = $1',
+        'SELECT currency_type, amount FROM surface_card_balances WHERE card_id = $1',
         [card.id]
       );
       const balances = {};
@@ -32693,7 +32857,7 @@ app.post('/api/extend-limit', async (req, res) => {
 
     // Verify token and get user
     const decoded = jwt.verify(token, getStudioSecret());
-    // Asegurar que userId sea un número (el id de ocean_pay_users es INTEGER)
+    // Asegurar que userId sea un número (el id de surface_users es INTEGER)
     const rawId = (decoded.id || decoded.uid) || decoded.userId || decoded.id || decoded.user?.id;
     const userId = parseInt(rawId);
 
@@ -32710,7 +32874,7 @@ app.post('/api/extend-limit', async (req, res) => {
 
     if (userCheck.rows.length === 0) {
       userCheck = await pool.query(
-        'SELECT id FROM ocean_pay_users WHERE id = $1',
+        'SELECT id FROM surface_users WHERE id = $1',
         [userId]
       );
     }
@@ -32940,7 +33104,7 @@ async function ensureTables() {
       created_at TIMESTAMP DEFAULT now()
     );
 
-    CREATE TABLE IF NOT EXISTS ocean_pay_users (
+    CREATE TABLE IF NOT EXISTS surface_users (
       id            SERIAL PRIMARY KEY,
       username      VARCHAR(60) UNIQUE NOT NULL,
       pwd_hash      TEXT NOT NULL,
@@ -32956,10 +33120,10 @@ async function ensureTables() {
       created_at    TIMESTAMP DEFAULT NOW()
     );
     
-    -- ocean_pay_metadata: Se define con user_id para instalaciones nuevas
-    CREATE TABLE IF NOT EXISTS ocean_pay_metadata (
+    -- surface_metadata: Se define con user_id para instalaciones nuevas
+    CREATE TABLE IF NOT EXISTS surface_metadata (
         id SERIAL PRIMARY KEY,
-        user_id INTEGER REFERENCES ocean_pay_users(id) ON DELETE CASCADE, 
+        user_id INTEGER REFERENCES surface_users(id) ON DELETE CASCADE, 
         key TEXT NOT NULL, 
         value TEXT NOT NULL,
         CONSTRAINT unique_user_key UNIQUE (user_id, key)
@@ -32968,7 +33132,7 @@ async function ensureTables() {
     -- BIOPRESENTATIONS: Almacenamiento JSON en la nube
     CREATE TABLE IF NOT EXISTS ows_biopresentations_docs (
       id SERIAL PRIMARY KEY,
-      user_id INTEGER REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES surface_users(id) ON DELETE CASCADE,
       title VARCHAR(255) DEFAULT 'Presentacion sin titulo',
       document_data JSONB NOT NULL,
       updated_at TIMESTAMP DEFAULT NOW(),
@@ -32979,7 +33143,7 @@ async function ensureTables() {
     CREATE TABLE IF NOT EXISTS ows_biopresentations_collaborators (
       id SERIAL PRIMARY KEY,
       doc_id INTEGER REFERENCES ows_biopresentations_docs(id) ON DELETE CASCADE,
-      user_id INTEGER REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES surface_users(id) ON DELETE CASCADE,
       added_at TIMESTAMP DEFAULT NOW(),
       CONSTRAINT unique_collaborator UNIQUE (doc_id, user_id)
     );
@@ -33105,7 +33269,7 @@ async function ensureTables() {
 
     CREATE TABLE IF NOT EXISTS command_limit_extensions (
       id SERIAL PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE, 
+      user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE, 
       extension_type VARCHAR(20) NOT NULL,
       commands_added INTEGER NOT NULL,
       cost INTEGER NOT NULL,
@@ -33173,8 +33337,8 @@ async function ensureTables() {
     -- Crear índice para búsquedas rápidas
     CREATE INDEX IF NOT EXISTS idx_ecoxion_subs_user_active ON ecoxion_subscriptions(user_id, active, ends_at);
     
-    -- Tabla de transacciones de Ocean Pay
-    CREATE TABLE IF NOT EXISTS ocean_pay_txs (
+    -- Tabla de transacciones de Surface
+    CREATE TABLE IF NOT EXISTS surface_txs (
       id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL,
       concepto TEXT NOT NULL,
@@ -33265,7 +33429,7 @@ async function ensureTables() {
       PRIMARY KEY (product_id, shipping_method_id)
     );
     
-    CREATE INDEX IF NOT EXISTS idx_ocean_pay_txs_user ON ocean_pay_txs(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_surface_txs_user ON surface_txs(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_ecocore_txs_user ON ecocore_txs(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_products_rejected_user ON products_rejected(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_products_pending_user ON products_pending(user_id, created_at DESC);
@@ -33287,7 +33451,7 @@ async function ensureTables() {
   }
 
   // =========================================================
-  // Ã°Ã…Â¸—Â—Ëœ MIGRACIÃƒÆ’“N CRáTICA ocean_pay_metadata (Paso a paso)
+  // Ã°Ã…Â¸—Â—Ëœ MIGRACIÃƒÆ’“N CRáTICA surface_metadata (Paso a paso)
   // =========================================================
 
   try {
@@ -33295,12 +33459,12 @@ async function ensureTables() {
     const columnCheck = await pool.query(`
         SELECT 1 
         FROM information_schema.columns 
-        WHERE table_name = 'ocean_pay_metadata' AND column_name = 'user_id'
+        WHERE table_name = 'surface_metadata' AND column_name = 'user_id'
     `);
 
     if (columnCheck.rows.length === 0) {
-      console.log('Ã°Ã…Â¸—Â—Å¾ Agregando columna user_id a ocean_pay_metadata...');
-      await pool.query(`ALTER TABLE ocean_pay_metadata ADD COLUMN user_id INTEGER`);
+      console.log('Ã°Ã…Â¸—Â—Å¾ Agregando columna user_id a surface_metadata...');
+      await pool.query(`ALTER TABLE surface_metadata ADD COLUMN user_id INTEGER`);
       console.log('Ã¢Ã…â€œ—Â¦ Columna user_id agregada.');
     }
 
@@ -33308,57 +33472,57 @@ async function ensureTables() {
     const fkCheck = await pool.query(`
         SELECT 1 
         FROM pg_constraint 
-        WHERE conrelid = 'ocean_pay_metadata'::regclass AND conname = 'ocean_pay_metadata_user_id_fkey'
+        WHERE conrelid = 'surface_metadata'::regclass AND conname = 'surface_metadata_user_id_fkey'
     `);
 
     if (fkCheck.rows.length === 0) {
-      console.log('Ã°Ã…Â¸—Â—Å¾ Agregando FK a ocean_pay_metadata...');
+      console.log('Ã°Ã…Â¸—Â—Å¾ Agregando FK a surface_metadata...');
       await pool.query(`
-            ALTER TABLE ocean_pay_metadata 
-            ADD CONSTRAINT ocean_pay_metadata_user_id_fkey 
-            FOREIGN KEY (user_id) REFERENCES ocean_pay_users(id) ON DELETE CASCADE
+            ALTER TABLE surface_metadata 
+            ADD CONSTRAINT surface_metadata_user_id_fkey 
+            FOREIGN KEY (user_id) REFERENCES surface_users(id) ON DELETE CASCADE
         `);
-      console.log('Ã¢Ã…â€œ—Â¦ FK ocean_pay_metadata_user_id_fkey agregada.');
+      console.log('Ã¢Ã…â€œ—Â¦ FK surface_metadata_user_id_fkey agregada.');
     }
 
     // 3. Verificar y Agregar la restricción UNIQUE
     const uniqueCheck = await pool.query(`
         SELECT 1 
         FROM pg_constraint 
-        WHERE conrelid = 'ocean_pay_metadata'::regclass AND conname = 'unique_user_key'
+        WHERE conrelid = 'surface_metadata'::regclass AND conname = 'unique_user_key'
     `);
 
     if (uniqueCheck.rows.length === 0) {
-      console.log('Ã°Ã…Â¸—Â—Å¾ Agregando restricción UNIQUE a ocean_pay_metadata...');
+      console.log('Ã°Ã…Â¸—Â—Å¾ Agregando restricción UNIQUE a surface_metadata...');
       await pool.query(`
-            ALTER TABLE ocean_pay_metadata 
+            ALTER TABLE surface_metadata 
             ADD CONSTRAINT unique_user_key UNIQUE (user_id, key)
         `);
       console.log('Ã¢Ã…â€œ—Â¦ Restricción UNIQUE agregada.');
     }
 
-    console.log('Ã¢Ã…â€œ—Â¦ Migración de ocean_pay_metadata ejecutada de forma secuencial.');
+    console.log('Ã¢Ã…â€œ—Â¦ Migración de surface_metadata ejecutada de forma secuencial.');
   } catch (err) {
-    console.warn('Ã¢Ã…Â¡Ã‚Â Ã¯Ã‚Â¸Ã‚Â Error al ejecutar migración secuencial de ocean_pay_metadata (puede ser un error menor si ya existe):', err.message);
+    console.warn('Ã¢Ã…Â¡Ã‚Â Ã¯Ã‚Â¸Ã‚Â Error al ejecutar migración secuencial de surface_metadata (puede ser un error menor si ya existe):', err.message);
   }
 
   // =========================================================
   // Bloque de migraciones restantes (Procedural SQL, ahora más aislado)
   // =========================================================
 
-  // Agregar columna appbux a ocean_pay_users si no existe
+  // Agregar columna appbux a surface_users si no existe
   try {
     await pool.query(`
       DO $$ 
       BEGIN
-        IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'ocean_pay_users' AND column_name = 'appbux') THEN
-          ALTER TABLE ocean_pay_users ADD COLUMN appbux INTEGER DEFAULT 0;
+        IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'surface_users' AND column_name = 'appbux') THEN
+          ALTER TABLE surface_users ADD COLUMN appbux INTEGER DEFAULT 0;
         END IF;
       END $$;
     `);
-    console.log('Ã¢Ã…â€œ—Â¦ Migración de ocean_pay_users appbux ejecutada.');
+    console.log('Ã¢Ã…â€œ—Â¦ Migración de surface_users appbux ejecutada.');
   } catch (err) {
-    console.warn('Ã¢Ã…Â¡Ã‚Â Ã¯Ã‚Â¸Ã‚Â Error al ejecutar migración de ocean_pay_users appbux:', err.message);
+    console.warn('Ã¢Ã…Â¡Ã‚Â Ã¯Ã‚Â¸Ã‚Â Error al ejecutar migración de surface_users appbux:', err.message);
   }
 
   // Agregar user_unique_id y unique_id_shown a users_nat si no existen
@@ -33420,7 +33584,7 @@ async function ensureTables() {
     console.warn('Ã¢Ã…Â¡Ã‚Â Ã¯Ã‚Â¸Ã‚Â Error al ejecutar migración de products_nat columnas:', err.message);
   }
 
-  // Migración: Si la tabla command_limit_extensions existe con user_id TEXT, cambiarla a INTEGER (Ocean Pay Sync)
+  // Migración: Si la tabla command_limit_extensions existe con user_id TEXT, cambiarla a INTEGER (Surface Sync)
   try {
     const checkColumn = await pool.query(`
       SELECT data_type 
@@ -33430,7 +33594,7 @@ async function ensureTables() {
     `);
 
     if (checkColumn.rows.length > 0 && checkColumn.rows[0].data_type === 'text') {
-      console.log('Ã°Ã…Â¸—Â—Å¾ Migrando command_limit_extensions: cambiando user_id de TEXT a INTEGER (Ocean Pay Sync)...');
+      console.log('Ã°Ã…Â¸—Â—Å¾ Migrando command_limit_extensions: cambiando user_id de TEXT a INTEGER (Surface Sync)...');
 
       await pool.query(`
         ALTER TABLE command_limit_extensions 
@@ -33445,10 +33609,10 @@ async function ensureTables() {
       await pool.query(`
         ALTER TABLE command_limit_extensions 
         ADD CONSTRAINT command_limit_extensions_user_id_fkey 
-        FOREIGN KEY (user_id) REFERENCES ocean_pay_users(id) ON DELETE CASCADE
+        FOREIGN KEY (user_id) REFERENCES surface_users(id) ON DELETE CASCADE
       `);
 
-      console.log('Ã¢Ã…â€œ—Â¦ Migración completada: user_id ahora es INTEGER y apunta a ocean_pay_users');
+      console.log('Ã¢Ã…â€œ—Â¦ Migración completada: user_id ahora es INTEGER y apunta a surface_users');
     }
   } catch (err) {
     if (!err.message.includes('relation "command_limit_extensions" does not exist')) {
@@ -34027,7 +34191,7 @@ async function getPrimaryCardForUser(client, userId, forUpdate = true) {
   const lockSql = forUpdate ? 'FOR UPDATE' : '';
   const { rows } = await client.query(
     `SELECT id, balances
-     FROM ocean_pay_cards
+     FROM surface_cards
      WHERE user_id = $1 AND COALESCE(is_active, true) = true
      ORDER BY is_primary DESC, id ASC
      LIMIT 1
@@ -34043,7 +34207,7 @@ async function ensurePrimaryCardForUser(client, userId, forUpdate = true) {
 
   const { cardNumber, cvv, expiryDate } = generateCardDetails();
   const { rows } = await client.query(
-    `INSERT INTO ocean_pay_cards (user_id, card_number, cvv, expiry_date, is_primary, card_name)
+    `INSERT INTO surface_cards (user_id, card_number, cvv, expiry_date, is_primary, card_name)
      VALUES ($1, $2, $3, $4, true, $5)
      RETURNING id, balances`,
     [userId, cardNumber, cvv, expiryDate, 'Tarjeta Principal']
@@ -34055,7 +34219,7 @@ async function ensurePrimaryCardForUser(client, userId, forUpdate = true) {
 
 async function getUserIdByCardId(client, cardId) {
   const { rows } = await client.query(
-    'SELECT user_id FROM ocean_pay_cards WHERE id = $1 LIMIT 1',
+    'SELECT user_id FROM surface_cards WHERE id = $1 LIMIT 1',
     [cardId]
   );
   return rows[0]?.user_id ? Number(rows[0].user_id) : 0;
@@ -34088,7 +34252,7 @@ async function getUnifiedCardCurrencyBalance(client, cardId, currency, forUpdate
   // Intentar leer desde la nueva tabla unificada primero
   try {
     const { rows } = await client.query(
-      'SELECT amount FROM ocean_pay_wallet WHERE user_id = $1 AND currency = $2 LIMIT 1',
+      'SELECT amount FROM surface_wallet WHERE user_id = $1 AND currency = $2 LIMIT 1',
       [userId, curr]
     );
     if (rows.length > 0) {
@@ -34113,7 +34277,7 @@ async function setUnifiedCardCurrencyBalance(client, { userId, cardId, currency,
 
   // Write to unified wallet table (source of truth)
   await client.query(
-    `INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+    `INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
      VALUES ($1, $2, $3, 'unified_update', NOW())
      ON CONFLICT (user_id, currency) DO UPDATE
        SET amount = EXCLUDED.amount, source = 'unified_update', updated_at = NOW()`,
@@ -34131,7 +34295,7 @@ async function setUnifiedCardCurrencyBalance(client, { userId, cardId, currency,
 
   // Mirror de compatibilidad para endpoints legacy que siguen leyendo tarjeta.
   await client.query(
-    `UPDATE ocean_pay_cards
+    `UPDATE surface_cards
      SET balances = jsonb_set(
        COALESCE(balances, '{}'::jsonb),
        ARRAY[$1]::text[],
@@ -34143,7 +34307,7 @@ async function setUnifiedCardCurrencyBalance(client, { userId, cardId, currency,
   ).catch(() => {});
 
   await client.query(
-    `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+    `INSERT INTO surface_card_balances (card_id, currency_type, amount)
      VALUES ($1, $2, $3)
      ON CONFLICT (card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount`,
     [cardId, curr, safeBalance]
@@ -34158,12 +34322,12 @@ async function setUnifiedCardCurrencyBalance(client, { userId, cardId, currency,
 
   if (curr === ECOXION_CURRENCY) {
     await client.query(
-      `UPDATE ocean_pay_users SET ecoxionums = $1 WHERE id = $2`,
+      `UPDATE surface_users SET ecoxionums = $1 WHERE id = $2`,
       [safeBalance, resolvedUserId]
     ).catch(() => {});
   } else if (curr === 'aquabux' || curr === 'appbux') {
     await client.query(
-      `UPDATE ocean_pay_users SET ${curr} = $1 WHERE id = $2`,
+      `UPDATE surface_users SET ${curr} = $1 WHERE id = $2`,
       [safeBalance, resolvedUserId]
     );
   }
@@ -34201,7 +34365,7 @@ async function insertEcoxionSubscription(client, { userId, cardId, planDef, now 
   if (!colList.length) throw new Error('No se pudo crear la suscripcion: esquema incompleto');
 
   const { rows } = await client.query(
-    `INSERT INTO ocean_pay_subscriptions (${colList.join(', ')}) VALUES (${values.join(', ')}) RETURNING *`,
+    `INSERT INTO surface_subscriptions (${colList.join(', ')}) VALUES (${values.join(', ')}) RETURNING *`,
     params
   );
 
@@ -34217,7 +34381,7 @@ async function closeActiveEcoxionSubscriptions(client, userId) {
   if (!setClauses.length) return 0;
 
   const { rowCount } = await client.query(
-    `UPDATE ocean_pay_subscriptions
+    `UPDATE surface_subscriptions
      SET ${setClauses.join(', ')}
      WHERE user_id = $1
        AND LOWER(COALESCE(project_id, '')) = LOWER($2)
@@ -34228,7 +34392,7 @@ async function closeActiveEcoxionSubscriptions(client, userId) {
   return Number(rowCount || 0);
 }
 
-// GET - Obtener suscripcion actual del usuario (ocean_pay_subscriptions + fallback legacy)
+// GET - Obtener suscripcion actual del usuario (surface_subscriptions + fallback legacy)
 app.get('/api/ecoxion/subscription/:userId', async (req, res) => {
   try {
     let tokenUserId = 0;
@@ -34264,7 +34428,7 @@ app.get('/api/ecoxion/subscription/:userId', async (req, res) => {
 
     const { rows } = await pool.query(
       `SELECT id, plan_name, sub_name, price, currency, status, ${startsExpr} AS starts_at, ${endsExpr} AS ends_at, ${renewExpr} AS renew_at, created_at
-       FROM ocean_pay_subscriptions
+       FROM surface_subscriptions
        WHERE user_id = $1
          AND LOWER(COALESCE(project_id, '')) = LOWER($2)
          AND (status IS NULL OR LOWER(status) = 'active')
@@ -34314,7 +34478,7 @@ app.get('/api/ecoxion/subscription/:userId', async (req, res) => {
       endsAt: current.ends_at || null,
       renewAt: current.renew_at || current.ends_at || null,
       status: 'active',
-      source: 'ocean_pay_subscriptions'
+      source: 'surface_subscriptions'
     });
   } catch (err) {
     console.error('Error obteniendo suscripcion Ecoxion:', err);
@@ -34561,7 +34725,7 @@ app.post('/api/ecoxion/eclipses/:eclipseId/participate', async (req, res) => {
         newBalance: currentBalance + rewardAmount
       });
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
          VALUES ($1, $2, $3, $4, $5)`,
         [userId, `Recompensa Eclipse (${event.title})`, rewardAmount, 'Ecoxion Eclipser', ECOXION_CURRENCY]
       ).catch(() => null);
@@ -34624,7 +34788,7 @@ app.post('/api/ecoxion/subscribe', async (req, res) => {
     const primaryCard = await ensurePrimaryCardForUser(client, requestedUserId, true);
     if (!primaryCard) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'No tienes una tarjeta Ocean Pay activa.' });
+      return res.status(404).json({ error: 'No tienes una tarjeta Surface activa.' });
     }
 
     const currentBalance = await getUnifiedCardCurrencyBalance(client, Number(primaryCard.id), ECOXION_CURRENCY, true);
@@ -34655,13 +34819,13 @@ app.post('/api/ecoxion/subscribe', async (req, res) => {
     });
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [requestedUserId, `Suscripcion Ecoxion ${planDef.label}`, -planDef.price, ECOXION_PROJECT_ID, ECOXION_CURRENCY]
     );
 
     await client.query(
-      `INSERT INTO ocean_pay_notifications (user_id, type, title, message)
+      `INSERT INTO surface_notifications (user_id, type, title, message)
        VALUES ($1, 'success', $2, $3)`,
       [requestedUserId, 'Suscripcion Ecoxion activada', `Plan Ecoxion ${planDef.label} activo por ${planDef.intervalDays} dias.`]
     ).catch(() => null);
@@ -34743,7 +34907,7 @@ app.post('/api/ecoxion/subscription/cancel', async (req, res) => {
     }
 
     await client.query(
-      `INSERT INTO ocean_pay_notifications (user_id, type, title, message)
+      `INSERT INTO surface_notifications (user_id, type, title, message)
        VALUES ($1, 'info', $2, $3)`,
       [requestedUserId, 'Suscripcion Ecoxion cancelada', 'Tu suscripcion de Ecoxion quedo cancelada.']
     ).catch(() => null);
@@ -36521,7 +36685,7 @@ app.get('/quiz', (_req, res) => {
 });
 
 // ====================
-// DeepDive Pro - subscriptions with Ocean Pay charge (WildCredits)
+// DeepDive Pro - subscriptions with Surface charge (WildCredits)
 // ====================
 
 // Ensure DeepDive tables (idempotent)
@@ -36567,7 +36731,7 @@ function getOPUserId(req) {
   const token = auth.substring(7);
   try {
     const d = jwt.verify(token, getStudioSecret());
-    // Ocean Pay tokens carry `uid`
+    // Surface tokens carry `uid`
     return d.uid || d.userId || d.id || null;
   } catch {
     return null;
@@ -36587,11 +36751,11 @@ function getAppUserId(req) {
   }
 }
 
-async function oceanPayHasMonedaColumn() {
+async function surfaceHasMonedaColumn() {
   try {
     const { rows } = await pool.query(`
       SELECT column_name FROM information_schema.columns
-      WHERE table_name = 'ocean_pay_txs' AND column_name = 'moneda'
+      WHERE table_name = 'surface_txs' AND column_name = 'moneda'
     `);
     return rows.length > 0;
   } catch {
@@ -36640,10 +36804,10 @@ app.get('/deepdive/subscription/status', async (req, res) => {
 
 // POST subscribe: charge OP WildCredits, log tx, upsert subscription
 app.post('/deepdive/subscription/subscribe', async (req, res) => {
-  // Require Ocean Pay token for charge
+  // Require Surface token for charge
   const opUid = getOPUserId(req);
   if (!opUid) {
-    return res.status(401).json({ error: 'Please connect your Ocean Pay account (OP token required)' });
+    return res.status(401).json({ error: 'Please connect your Surface account (OP token required)' });
   }
   // Use app token if available for subscription record, else fall back to OP uid
   const appUid = getAppUserId(req) || opUid;
@@ -36662,7 +36826,7 @@ app.post('/deepdive/subscription/subscribe', async (req, res) => {
 
     // Lock WC balance
     await client.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_metadata (
+      CREATE TABLE IF NOT EXISTS surface_metadata (
         user_id INTEGER NOT NULL,
         key TEXT NOT NULL,
         value TEXT NOT NULL,
@@ -36670,14 +36834,14 @@ app.post('/deepdive/subscription/subscribe', async (req, res) => {
       )
     `);
 
-    const opUserIdInt = parseInt(opUid); // OP ids are integer in ocean_pay_metadata
+    const opUserIdInt = parseInt(opUid); // OP ids are integer in surface_metadata
     if (Number.isNaN(opUserIdInt)) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'Invalid Ocean Pay user id' });
+      return res.status(400).json({ error: 'Invalid Surface user id' });
     }
 
     const { rows: wcRows } = await client.query(
-      `SELECT value FROM ocean_pay_metadata WHERE user_id = $1 AND key = 'wildcredits' FOR UPDATE`,
+      `SELECT value FROM surface_metadata WHERE user_id = $1 AND key = 'wildcredits' FOR UPDATE`,
       [opUserIdInt]
     );
     const currentWC = parseInt(wcRows[0]?.value || '0');
@@ -36688,7 +36852,7 @@ app.post('/deepdive/subscription/subscribe', async (req, res) => {
 
     const newWC = currentWC - normalizedAmount;
     await client.query(
-      `INSERT INTO ocean_pay_metadata (user_id, key, value)
+      `INSERT INTO surface_metadata (user_id, key, value)
          VALUES ($1, 'wildcredits', $2)
        ON CONFLICT (user_id, key)
        DO UPDATE SET value = $2`,
@@ -36697,7 +36861,7 @@ app.post('/deepdive/subscription/subscribe', async (req, res) => {
 
     // Ensure OP tx table exists (idempotent)
     await client.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_txs (
+      CREATE TABLE IF NOT EXISTS surface_txs (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         concepto TEXT NOT NULL,
@@ -36708,20 +36872,20 @@ app.post('/deepdive/subscription/subscribe', async (req, res) => {
       )
     `);
     // If table already existed without currency column, add it
-    await client.query(`ALTER TABLE ocean_pay_txs ADD COLUMN IF NOT EXISTS moneda TEXT`);
+    await client.query(`ALTER TABLE surface_txs ADD COLUMN IF NOT EXISTS moneda TEXT`);
 
     // Log OP tx (moneda='WC' if column exists)
-    const hasMoneda = await oceanPayHasMonedaColumn();
+    const hasMoneda = await surfaceHasMonedaColumn();
     const concept = `Suscripción Pro (DeepDive) - ${plan === 'weekly' ? 'Semanal' : 'Mensual'}`;
     if (hasMoneda) {
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
          VALUES ($1, $2, $3, $4, 'WC')`,
         [opUserIdInt, concept, -normalizedAmount, 'DeepDive']
       );
     } else {
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen)
          VALUES ($1, $2, $3, $4)`,
         [opUserIdInt, concept, -normalizedAmount, 'DeepDive']
       );
@@ -36758,13 +36922,13 @@ app.post('/deepdive/subscription/subscribe', async (req, res) => {
            SET plan = $1, status = 'active', starts_at = $2, ends_at = $3,
                updated_at = NOW(), payment_method = $4, payment_amount = $5
          WHERE id = $6`,
-        [plan, now, endsAt, 'Ocean Pay (WildCredits)', normalizedAmount, active[0].id]
+        [plan, now, endsAt, 'Surface (WildCredits)', normalizedAmount, active[0].id]
       );
     } else {
       await client.query(
         `INSERT INTO subscriptions (user_id, plan, status, starts_at, ends_at, payment_method, payment_amount)
          VALUES ($1, $2, 'active', $3, $4, $5, $6)`,
-        [String(appUid), plan, now, endsAt, 'Ocean Pay (WildCredits)', normalizedAmount]
+        [String(appUid), plan, now, endsAt, 'Surface (WildCredits)', normalizedAmount]
       );
     }
 
@@ -36772,7 +36936,7 @@ app.post('/deepdive/subscription/subscribe', async (req, res) => {
     await client.query(
       `INSERT INTO payments (user_id, amount, currency, status, payment_method, subscription_plan, description)
        VALUES ($1, $2, 'WC', 'completed', $3, $4, 'DeepDive Pro Subscription')`,
-      [String(appUid), normalizedAmount, 'Ocean Pay (WildCredits)', plan]
+      [String(appUid), normalizedAmount, 'Surface (WildCredits)', plan]
     );
 
     await client.query('COMMIT');
@@ -36786,7 +36950,7 @@ app.post('/deepdive/subscription/subscribe', async (req, res) => {
       await pool.query(
         `INSERT INTO payments (user_id, amount, currency, status, payment_method, subscription_plan, description, error)
          VALUES ($1, $2, 'WC', 'failed', $3, $4, 'DeepDive Pro Subscription', $5)`,
-        [String(getAppUserId(req) || opUid), normalizedAmount, 'Ocean Pay (WildCredits)', plan || 'unknown', err.message]
+        [String(getAppUserId(req) || opUid), normalizedAmount, 'Surface (WildCredits)', plan || 'unknown', err.message]
       );
     } catch { }
 
@@ -36819,7 +36983,7 @@ app.post('/deepdive/subscription/cancel', async (req, res) => {
 // POST renew: charge according to current plan and extend due date
 app.post('/deepdive/subscription/renew', async (req, res) => {
   const opUid = getOPUserId(req);
-  if (!opUid) return res.status(401).json({ error: 'Please connect your Ocean Pay account (OP token required)' });
+  if (!opUid) return res.status(401).json({ error: 'Please connect your Surface account (OP token required)' });
   const appUid = getAppUserId(req) || opUid;
 
   const client = await pool.connect();
@@ -36843,7 +37007,7 @@ app.post('/deepdive/subscription/renew', async (req, res) => {
 
     // Ensure metadata table
     await client.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_metadata (
+      CREATE TABLE IF NOT EXISTS surface_metadata (
         user_id INTEGER NOT NULL,
         key TEXT NOT NULL,
         value TEXT NOT NULL,
@@ -36853,7 +37017,7 @@ app.post('/deepdive/subscription/renew', async (req, res) => {
 
     const opUserIdInt = parseInt(opUid);
     const { rows: wcRows } = await client.query(
-      `SELECT value FROM ocean_pay_metadata WHERE user_id = $1 AND key = 'wildcredits' FOR UPDATE`,
+      `SELECT value FROM surface_metadata WHERE user_id = $1 AND key = 'wildcredits' FOR UPDATE`,
       [opUserIdInt]
     );
     const currentWC = parseInt(wcRows[0]?.value || '0');
@@ -36864,7 +37028,7 @@ app.post('/deepdive/subscription/renew', async (req, res) => {
 
     const newWC = currentWC - amount;
     await client.query(
-      `INSERT INTO ocean_pay_metadata (user_id, key, value)
+      `INSERT INTO surface_metadata (user_id, key, value)
          VALUES ($1, 'wildcredits', $2)
        ON CONFLICT (user_id, key)
        DO UPDATE SET value = $2`,
@@ -36873,7 +37037,7 @@ app.post('/deepdive/subscription/renew', async (req, res) => {
 
     // Ensure tx table and moneda column
     await client.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_txs (
+      CREATE TABLE IF NOT EXISTS surface_txs (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         concepto TEXT NOT NULL,
@@ -36882,19 +37046,19 @@ app.post('/deepdive/subscription/renew', async (req, res) => {
         created_at TIMESTAMP DEFAULT NOW(),
         moneda TEXT
       )`);
-    await client.query(`ALTER TABLE ocean_pay_txs ADD COLUMN IF NOT EXISTS moneda TEXT`);
+    await client.query(`ALTER TABLE surface_txs ADD COLUMN IF NOT EXISTS moneda TEXT`);
 
-    const hasMoneda = await oceanPayHasMonedaColumn();
+    const hasMoneda = await surfaceHasMonedaColumn();
     const concept = `Renovación Pro (DeepDive) - ${plan === 'weekly' ? 'Semanal' : 'Mensual'}`;
     if (hasMoneda) {
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
          VALUES ($1, $2, $3, $4, 'WC')`,
         [opUserIdInt, concept, -amount, 'DeepDive']
       );
     } else {
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen)
          VALUES ($1, $2, $3, $4)`,
         [opUserIdInt, concept, -amount, 'DeepDive']
       );
@@ -36909,13 +37073,13 @@ app.post('/deepdive/subscription/renew', async (req, res) => {
 
     await client.query(
       `UPDATE subscriptions SET ends_at=$1, updated_at=NOW(), payment_method=$2, payment_amount=$3 WHERE id=$4`,
-      [newEnd, 'Ocean Pay (WildCredits)', amount, subs[0].id]
+      [newEnd, 'Surface (WildCredits)', amount, subs[0].id]
     );
 
     await client.query(
       `INSERT INTO payments (user_id, amount, currency, status, payment_method, subscription_plan, description)
        VALUES ($1, $2, 'WC', 'completed', $3, $4, 'DeepDive Pro Renewal')`,
-      [String(appUid), amount, 'Ocean Pay (WildCredits)', plan]
+      [String(appUid), amount, 'Surface (WildCredits)', plan]
     );
 
     await client.query('COMMIT');
@@ -37106,22 +37270,22 @@ async function ensureWildXTables() {
       ON wildx_wxt_txs(to_user_id, created_at DESC)
   `);
 
-  // Vinculacion de cuenta WildWave con cuenta Ocean Pay
+  // Vinculacion de cuenta WildWave con cuenta Surface
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS wildx_oceanpay_links (
+    CREATE TABLE IF NOT EXISTS wildx_surface_links (
       wildx_user_id INTEGER PRIMARY KEY REFERENCES wildx_users(id) ON DELETE CASCADE,
-      ocean_pay_user_id INTEGER UNIQUE NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      surface_user_id INTEGER UNIQUE NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       linked_at TIMESTAMP NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     )
   `);
   await pool.query(`
-    ALTER TABLE wildx_oceanpay_links
-      DROP CONSTRAINT IF EXISTS wildx_oceanpay_links_ocean_pay_user_id_key
+    ALTER TABLE wildx_surface_links
+      DROP CONSTRAINT IF EXISTS wildx_surface_links_surface_user_id_key
   `);
   await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_wildx_oceanpay_links_ocean_pay_user_id
-      ON wildx_oceanpay_links(ocean_pay_user_id)
+    CREATE INDEX IF NOT EXISTS idx_wildx_surface_links_surface_user_id
+      ON wildx_surface_links(surface_user_id)
   `);
 
   // Notificaciones de WildX
@@ -37691,7 +37855,7 @@ const WILDWAVE_VERIFY_PLAN_MAP = new Map(WILDWAVE_VERIFY_PLANS.map((p) => [p.id,
 const WILDWAVE_BADGE_COLORS = ['rainbow', 'red', 'crimson', 'magenta', 'violet', 'emerald', 'mint', 'orange', 'silver'];
 const WILDWAVE_ADMIN_USERNAME = 'oceanandwildstudios';
 const WILDWAVE_ADMIN_DISPLAY_NAME = 'ocean and wild studios';
-const WILDWAVE_ADMIN_OCEANPAY_USERNAME = 'oceanandwild';
+const WILDWAVE_ADMIN_SURFACE_USERNAME = 'oceanandwild';
 const WILDWAVE_USERNAME_MIN = 3;
 const WILDWAVE_USERNAME_MAX = 20;
 const WILDWAVE_USERNAME_COOLDOWN_DAYS = 14;
@@ -37812,11 +37976,11 @@ function isWildWaveAdminBySignals(signals) {
   const uname = normalizeWildWaveUsername(signals.username).toLowerCase();
   const dname = normalizeWildWaveDisplayName(signals.display_name).toLowerCase();
   const dnameCompact = dname.replace(/\s+/g, '');
-  const opUname = normalizeWildWaveUsername(signals.oceanpay_username).toLowerCase();
+  const opUname = normalizeWildWaveUsername(signals.surface_username).toLowerCase();
   return uname === WILDWAVE_ADMIN_USERNAME
     || dname === WILDWAVE_ADMIN_DISPLAY_NAME
     || dnameCompact === WILDWAVE_ADMIN_USERNAME
-    || opUname === WILDWAVE_ADMIN_OCEANPAY_USERNAME;
+    || opUname === WILDWAVE_ADMIN_SURFACE_USERNAME;
 }
 
 function getWildWavePlanById(planId) {
@@ -37833,10 +37997,10 @@ function getWildWaveMaxCharsForTier(tier, planId) {
   return 280;
 }
 
-function getOceanPayUserIdFromToken(oceanPayToken) {
-  if (!oceanPayToken) return null;
+function getSurfaceUserIdFromToken(surfaceToken) {
+  if (!surfaceToken) return null;
   try {
-    const decoded = jwt.verify(oceanPayToken, getStudioSecret());
+    const decoded = jwt.verify(surfaceToken, getStudioSecret());
     const idRaw = decoded?.id || decoded?.uid;
     const num = Number(idRaw);
     return Number.isFinite(num) && num > 0 ? num : null;
@@ -37845,44 +38009,44 @@ function getOceanPayUserIdFromToken(oceanPayToken) {
   }
 }
 
-async function getLinkedOceanPayUserId(client, wildxUserId) {
-  const { rows } = await client.query('SELECT ocean_pay_user_id FROM wildx_oceanpay_links WHERE wildx_user_id = $1 LIMIT 1', [wildxUserId]);
-  return rows.length ? Number(rows[0].ocean_pay_user_id) : null;
+async function getLinkedSurfaceUserId(client, wildxUserId) {
+  const { rows } = await client.query('SELECT surface_user_id FROM wildx_surface_links WHERE wildx_user_id = $1 LIMIT 1', [wildxUserId]);
+  return rows.length ? Number(rows[0].surface_user_id) : null;
 }
 
-async function linkWildWaveOceanPayAccount(client, wildxUserId, oceanPayUserId) {
+async function linkWildWaveSurfaceAccount(client, wildxUserId, surfaceUserId) {
   await client.query(
-    'INSERT INTO wildx_oceanpay_links (wildx_user_id, ocean_pay_user_id, linked_at, updated_at) VALUES ($1, $2, NOW(), NOW()) ON CONFLICT (wildx_user_id) DO UPDATE SET ocean_pay_user_id = EXCLUDED.ocean_pay_user_id, updated_at = NOW()',
-    [wildxUserId, oceanPayUserId]
+    'INSERT INTO wildx_surface_links (wildx_user_id, surface_user_id, linked_at, updated_at) VALUES ($1, $2, NOW(), NOW()) ON CONFLICT (wildx_user_id) DO UPDATE SET surface_user_id = EXCLUDED.surface_user_id, updated_at = NOW()',
+    [wildxUserId, surfaceUserId]
   );
 }
 
-async function getPrimaryOceanPayCard(client, oceanPayUserId) {
-  const { rows } = await client.query('SELECT id, balances FROM ocean_pay_cards WHERE user_id = $1 AND is_primary = true LIMIT 1', [oceanPayUserId]);
+async function getPrimarySurfaceCard(client, surfaceUserId) {
+  const { rows } = await client.query('SELECT id, balances FROM surface_cards WHERE user_id = $1 AND is_primary = true LIMIT 1', [surfaceUserId]);
   return rows[0] || null;
 }
 
-async function setOceanPayCardCurrencyBalance(client, cardId, currencyType, amount) {
-  await client.query('INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount) VALUES ($1, $2, $3) ON CONFLICT (card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount', [cardId, currencyType, amount]);
-  const { rows: cardRows } = await client.query('SELECT balances FROM ocean_pay_cards WHERE id = $1', [cardId]);
+async function setSurfaceCardCurrencyBalance(client, cardId, currencyType, amount) {
+  await client.query('INSERT INTO surface_card_balances (card_id, currency_type, amount) VALUES ($1, $2, $3) ON CONFLICT (card_id, currency_type) DO UPDATE SET amount = EXCLUDED.amount', [cardId, currencyType, amount]);
+  const { rows: cardRows } = await client.query('SELECT balances FROM surface_cards WHERE id = $1', [cardId]);
   const balances = cardRows[0]?.balances || {};
   balances[currencyType] = Number(amount) || 0;
-  await client.query('UPDATE ocean_pay_cards SET balances = $1 WHERE id = $2', [balances, cardId]);
+  await client.query('UPDATE surface_cards SET balances = $1 WHERE id = $2', [balances, cardId]);
 }
 
-async function getOceanPayCurrencyBalance(client, cardId, currencyType) {
-  const { rows } = await client.query('SELECT amount FROM ocean_pay_card_balances WHERE card_id = $1 AND currency_type = $2 LIMIT 1', [cardId, currencyType]);
+async function getSurfaceCurrencyBalance(client, cardId, currencyType) {
+  const { rows } = await client.query('SELECT amount FROM surface_card_balances WHERE card_id = $1 AND currency_type = $2 LIMIT 1', [cardId, currencyType]);
   return rows.length ? Number(rows[0].amount || 0) : 0;
 }
 
 async function syncWildWaveTokensForUser(client, wildxUserId) {
-  const linkedOpUserId = await getLinkedOceanPayUserId(client, wildxUserId);
+  const linkedOpUserId = await getLinkedSurfaceUserId(client, wildxUserId);
   if (!linkedOpUserId) return { synced: false, balance: null };
   const { rows: balRows } = await client.query('SELECT wxt_balance FROM wildx_balances WHERE user_id = $1 LIMIT 1', [wildxUserId]);
   const localBalance = balRows.length ? Number(balRows[0].wxt_balance || 0) : 0;
-  const primaryCard = await getPrimaryOceanPayCard(client, linkedOpUserId);
+  const primaryCard = await getPrimarySurfaceCard(client, linkedOpUserId);
   if (!primaryCard) return { synced: false, balance: localBalance };
-  await setOceanPayCardCurrencyBalance(client, primaryCard.id, WILDWAVE_TOKEN_CURRENCY, localBalance);
+  await setSurfaceCardCurrencyBalance(client, primaryCard.id, WILDWAVE_TOKEN_CURRENCY, localBalance);
   return { synced: true, balance: localBalance };
 }
 
@@ -40273,8 +40437,8 @@ async function selectPromotedPost() {
             collab.collaborators AS collaborators
        FROM wildx_posts p
        LEFT JOIN wildx_users u ON u.id = p.user_id
-       LEFT JOIN wildx_oceanpay_links wol ON wol.wildx_user_id = p.user_id
-       LEFT JOIN ocean_pay_users op ON op.id = wol.ocean_pay_user_id
+       LEFT JOIN wildx_surface_links wol ON wol.wildx_user_id = p.user_id
+       LEFT JOIN surface_users op ON op.id = wol.surface_user_id
        LEFT JOIN LATERAL (
          SELECT tier, badge_color
            FROM wildx_verifications
@@ -40301,7 +40465,7 @@ async function selectPromotedPost() {
             AND pc.status = 'accepted'
        ) collab ON TRUE
       WHERE p.id = $1`,
-    [chosen.post_id, WILDWAVE_ADMIN_USERNAME, WILDWAVE_ADMIN_DISPLAY_NAME, WILDWAVE_ADMIN_OCEANPAY_USERNAME]
+    [chosen.post_id, WILDWAVE_ADMIN_USERNAME, WILDWAVE_ADMIN_DISPLAY_NAME, WILDWAVE_ADMIN_SURFACE_USERNAME]
   );
 
   if (!posts.length) return null;
@@ -40439,8 +40603,8 @@ app.get('/wildwave/api/posts', async (req, res) => {
             collab.collaborators AS collaborators
          FROM wildx_posts p
          LEFT JOIN wildx_users u ON u.id = p.user_id
-         LEFT JOIN wildx_oceanpay_links wol ON wol.wildx_user_id = p.user_id
-         LEFT JOIN ocean_pay_users op ON op.id = wol.ocean_pay_user_id
+         LEFT JOIN wildx_surface_links wol ON wol.wildx_user_id = p.user_id
+         LEFT JOIN surface_users op ON op.id = wol.surface_user_id
          LEFT JOIN wildx_likes l
            ON l.post_id = p.id AND l.user_id = $1
          LEFT JOIN LATERAL (
@@ -40471,7 +40635,7 @@ app.get('/wildwave/api/posts', async (req, res) => {
         WHERE p.status = 'published' AND p.deleted_at IS NULL
         ORDER BY p.created_at DESC
         LIMIT 100`,
-      [wid, WILDWAVE_ADMIN_USERNAME, WILDWAVE_ADMIN_DISPLAY_NAME, WILDWAVE_ADMIN_OCEANPAY_USERNAME]
+      [wid, WILDWAVE_ADMIN_USERNAME, WILDWAVE_ADMIN_DISPLAY_NAME, WILDWAVE_ADMIN_SURFACE_USERNAME]
     );
 
     const [postsResult, promoted] = await Promise.all([
@@ -40527,8 +40691,8 @@ app.get('/wildwave/api/my-posts', async (req, res) => {
             collab.collaborators AS collaborators
          FROM wildx_posts p
          LEFT JOIN wildx_users u ON u.id = p.user_id
-         LEFT JOIN wildx_oceanpay_links wol ON wol.wildx_user_id = p.user_id
-         LEFT JOIN ocean_pay_users op ON op.id = wol.ocean_pay_user_id
+         LEFT JOIN wildx_surface_links wol ON wol.wildx_user_id = p.user_id
+         LEFT JOIN surface_users op ON op.id = wol.surface_user_id
          LEFT JOIN wildx_likes l
            ON l.post_id = p.id AND l.user_id = $1
          LEFT JOIN LATERAL (
@@ -40565,7 +40729,7 @@ app.get('/wildwave/api/my-posts', async (req, res) => {
           ))
         ORDER BY p.created_at DESC
         LIMIT 100`,
-      [wid, WILDWAVE_ADMIN_USERNAME, WILDWAVE_ADMIN_DISPLAY_NAME, WILDWAVE_ADMIN_OCEANPAY_USERNAME]
+      [wid, WILDWAVE_ADMIN_USERNAME, WILDWAVE_ADMIN_DISPLAY_NAME, WILDWAVE_ADMIN_SURFACE_USERNAME]
     );
     const enrichedMyPosts = await enrichPostsWithPolls(rows, wid);
     res.json(enrichedMyPosts);
@@ -40575,7 +40739,7 @@ app.get('/wildwave/api/my-posts', async (req, res) => {
   }
 });
 
-// Suscripción a verificación azul usando WildCredits via Ocean Pay
+// Suscripción a verificación azul usando WildCredits via Surface
 // Planes de verificacion WildWave (3 niveles)
 app.get('/wildwave/api/verify/plans', (_req, res) => {
   res.json({
@@ -40584,27 +40748,27 @@ app.get('/wildwave/api/verify/plans', (_req, res) => {
   });
 });
 
-// Vincular cuenta WildWave con Ocean Pay y sincronizar WildWave Tokens
-app.post('/wildwave/api/oceanpay/link', async (req, res) => {
+// Vincular cuenta WildWave con Surface y sincronizar WildWave Tokens
+app.post('/wildwave/api/surface/link', async (req, res) => {
   const client = await pool.connect();
   try {
     await ensureWildXTables();
     const wid = getWildXUserId(req);
     if (!wid) return res.status(401).json({ error: 'Inicia sesion en WildWave' });
 
-    const oceanPayToken = req.body?.oceanPayToken;
-    const opUserId = getOceanPayUserIdFromToken(oceanPayToken);
-    if (!opUserId) return res.status(401).json({ error: 'Token de Ocean Pay invalido' });
+    const surfaceToken = req.body?.surfaceToken;
+    const opUserId = getSurfaceUserIdFromToken(surfaceToken);
+    if (!opUserId) return res.status(401).json({ error: 'Token de Surface invalido' });
 
     await client.query('BEGIN');
 
-    const { rows: opRows } = await client.query('SELECT id FROM ocean_pay_users WHERE id = $1 LIMIT 1', [opUserId]);
+    const { rows: opRows } = await client.query('SELECT id FROM surface_users WHERE id = $1 LIMIT 1', [opUserId]);
     if (!opRows.length) {
       await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Cuenta de Ocean Pay no encontrada' });
+      return res.status(404).json({ error: 'Cuenta de Surface no encontrada' });
     }
 
-    await linkWildWaveOceanPayAccount(client, wid, opUserId);
+    await linkWildWaveSurfaceAccount(client, wid, opUserId);
 
     await client.query(
       'INSERT INTO wildx_balances (user_id, wxt_balance) VALUES ($1, 0) ON CONFLICT (user_id) DO NOTHING',
@@ -40614,26 +40778,26 @@ app.post('/wildwave/api/oceanpay/link', async (req, res) => {
     const { rows: localRows } = await client.query('SELECT wxt_balance FROM wildx_balances WHERE user_id = $1 FOR UPDATE', [wid]);
     const localBalance = localRows.length ? Number(localRows[0].wxt_balance || 0) : 0;
 
-    const primaryCard = await getPrimaryOceanPayCard(client, opUserId);
+    const primaryCard = await getPrimarySurfaceCard(client, opUserId);
     if (!primaryCard) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'No tienes una tarjeta principal activa en Ocean Pay' });
+      return res.status(400).json({ error: 'No tienes una tarjeta principal activa en Surface' });
     }
 
-    const oceanPayBalance = await getOceanPayCurrencyBalance(client, primaryCard.id, WILDWAVE_TOKEN_CURRENCY);
-    const mergedBalance = Math.max(localBalance, oceanPayBalance, 0);
+    const surfaceBalance = await getSurfaceCurrencyBalance(client, primaryCard.id, WILDWAVE_TOKEN_CURRENCY);
+    const mergedBalance = Math.max(localBalance, surfaceBalance, 0);
 
     await client.query(
       'INSERT INTO wildx_balances (user_id, wxt_balance) VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET wxt_balance = EXCLUDED.wxt_balance',
       [wid, mergedBalance]
     );
-    await setOceanPayCardCurrencyBalance(client, primaryCard.id, WILDWAVE_TOKEN_CURRENCY, mergedBalance);
+    await setSurfaceCardCurrencyBalance(client, primaryCard.id, WILDWAVE_TOKEN_CURRENCY, mergedBalance);
 
     await client.query('COMMIT');
-    res.json({ success: true, linked: true, wxt: mergedBalance, oceanPayUserId: opUserId });
+    res.json({ success: true, linked: true, wxt: mergedBalance, surfaceUserId: opUserId });
   } catch (err) {
     await client.query('ROLLBACK');
-    console.error('Error en POST /wildwave/api/oceanpay/link:', err);
+    console.error('Error en POST /wildwave/api/surface/link:', err);
     res.status(500).json({ error: 'Error interno' });
   } finally {
     client.release();
@@ -40648,52 +40812,52 @@ app.post('/wildwave/api/verify/subscribe', async (req, res) => {
     const wid = getWildXUserId(req);
     if (!wid) return res.status(401).json({ error: 'Inicia sesion en WildWave' });
 
-    const { planId, reason, badgeColor, oceanPayToken, opUsername, opPassword } = req.body || {};
+    const { planId, reason, badgeColor, surfaceToken, opUsername, opPassword } = req.body || {};
     const plan = getWildWavePlanById(planId);
     if (!plan) return res.status(400).json({ error: 'Plan no valido' });
 
     const r = String(reason || '').trim();
     if (r.length < 5) return res.status(400).json({ error: 'Debes explicar el motivo de la verificacion' });
 
-    let opUserId = getOceanPayUserIdFromToken(oceanPayToken);
+    let opUserId = getSurfaceUserIdFromToken(surfaceToken);
     if (!opUserId && opUsername && opPassword) {
       const uname = String(opUsername || '').trim();
       const pwd = String(opPassword || '');
-      const { rows: opRows } = await pool.query('SELECT id, pwd_hash FROM ocean_pay_users WHERE username = $1 LIMIT 1', [uname]);
-      if (!opRows.length) return res.status(401).json({ error: 'Credenciales de Ocean Pay incorrectas' });
+      const { rows: opRows } = await pool.query('SELECT id, pwd_hash FROM surface_users WHERE username = $1 LIMIT 1', [uname]);
+      if (!opRows.length) return res.status(401).json({ error: 'Credenciales de Surface incorrectas' });
       const ok = await bcrypt.compare(pwd, opRows[0].pwd_hash || '');
-      if (!ok) return res.status(401).json({ error: 'Credenciales de Ocean Pay incorrectas' });
+      if (!ok) return res.status(401).json({ error: 'Credenciales de Surface incorrectas' });
       opUserId = Number(opRows[0].id);
     }
-    if (!opUserId) return res.status(401).json({ error: 'Debes conectar Ocean Pay para activar un plan' });
+    if (!opUserId) return res.status(401).json({ error: 'Debes conectar Surface para activar un plan' });
 
     const selectedColor = plan.allowCustomColor ? (normalizeWildWaveBadgeColor(badgeColor) || plan.badgeColor) : plan.badgeColor;
 
     await client.query('BEGIN');
 
-    await linkWildWaveOceanPayAccount(client, wid, opUserId);
+    await linkWildWaveSurfaceAccount(client, wid, opUserId);
 
-    const primaryCard = await getPrimaryOceanPayCard(client, opUserId);
+    const primaryCard = await getPrimarySurfaceCard(client, opUserId);
     if (!primaryCard) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'No tienes una tarjeta principal activa en Ocean Pay' });
+      return res.status(400).json({ error: 'No tienes una tarjeta principal activa en Surface' });
     }
 
-    const currentWildCredits = await getOceanPayCurrencyBalance(client, primaryCard.id, 'wildcredits');
+    const currentWildCredits = await getSurfaceCurrencyBalance(client, primaryCard.id, 'wildcredits');
     if (currentWildCredits < Number(plan.priceWildCredits || 0)) {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Saldo insuficiente de WildCredits' });
     }
 
     const remainingWildCredits = currentWildCredits - Number(plan.priceWildCredits || 0);
-    await setOceanPayCardCurrencyBalance(client, primaryCard.id, 'wildcredits', remainingWildCredits);
+    await setSurfaceCardCurrencyBalance(client, primaryCard.id, 'wildcredits', remainingWildCredits);
 
     await client.query(
-      "INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, 'WC')",
+      "INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, 'WC')",
       [opUserId, `Plan ${plan.label} de WildWave`, -Number(plan.priceWildCredits || 0), 'WildWave']
     ).catch(async () => {
       await client.query(
-        'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
+        'INSERT INTO surface_txs (user_id, concepto, monto, origen) VALUES ($1, $2, $3, $4)',
         [opUserId, `Plan ${plan.label} de WildWave`, -Number(plan.priceWildCredits || 0), 'WildWave']
       );
     });
@@ -40731,22 +40895,22 @@ app.post('/wildwave/api/verify/blue/subscribe', async (req, res) => {
     const wid = getWildXUserId(req);
     if (!wid) return res.status(401).json({ error: 'Inicia sesión en WildX' });
 
-    const { reason, oceanPayToken } = req.body || {};
+    const { reason, surfaceToken } = req.body || {};
     const r = (reason || '').toString().trim();
     if (!r || r.length < 5) {
       return res.status(400).json({ error: 'Explica brevemente el motivo de tu verificación' });
     }
-    if (!oceanPayToken) {
-      return res.status(400).json({ error: 'Token de Ocean Pay requerido' });
+    if (!surfaceToken) {
+      return res.status(400).json({ error: 'Token de Surface requerido' });
     }
 
-    // Validar token de Ocean Pay y obtener user_id de ocean_pay_users
+    // Validar token de Surface y obtener user_id de surface_users
     let opUserId;
     try {
-      const decoded = jwt.verify(oceanPayToken, getStudioSecret());
+      const decoded = jwt.verify(surfaceToken, getStudioSecret());
       opUserId = parseInt((decoded.id || decoded.uid)) || (decoded.id || decoded.uid);
     } catch (e) {
-      return res.status(401).json({ error: 'Token de Ocean Pay inválido' });
+      return res.status(401).json({ error: 'Token de Surface inválido' });
     }
 
     const DAILY_PRICE = 25; // WildCredits por día de verificación azul
@@ -40757,7 +40921,7 @@ app.post('/wildwave/api/verify/blue/subscribe', async (req, res) => {
 
       // Asegurar tabla de metadata
       await client.query(`
-        CREATE TABLE IF NOT EXISTS ocean_pay_metadata (
+        CREATE TABLE IF NOT EXISTS surface_metadata (
           user_id INTEGER NOT NULL,
           key TEXT NOT NULL,
           value TEXT NOT NULL,
@@ -40767,7 +40931,7 @@ app.post('/wildwave/api/verify/blue/subscribe', async (req, res) => {
 
       // Leer y bloquear saldo actual de WildCredits
       const { rows: metaRows } = await client.query(
-        `SELECT value FROM ocean_pay_metadata
+        `SELECT value FROM surface_metadata
           WHERE user_id = $1 AND key = 'wildcredits'
           FOR UPDATE`,
         [opUserId]
@@ -40782,27 +40946,27 @@ app.post('/wildwave/api/verify/blue/subscribe', async (req, res) => {
 
       if (metaRows.length) {
         await client.query(
-          `UPDATE ocean_pay_metadata
+          `UPDATE surface_metadata
               SET value = $2
             WHERE user_id = $1 AND key = 'wildcredits'`,
           [opUserId, newBalance.toString()]
         );
       } else {
         await client.query(
-          `INSERT INTO ocean_pay_metadata (user_id, key, value)
+          `INSERT INTO surface_metadata (user_id, key, value)
            VALUES ($1, 'wildcredits', $2)`,
           [opUserId, newBalance.toString()]
         );
       }
 
-      // Registrar transacción en Ocean Pay
+      // Registrar transacción en Surface
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
          VALUES ($1, $2, $3, $4, 'WC')`,
         [opUserId, 'Suscripción diaria WildX Blue', -DAILY_PRICE, 'WildX']
       ).catch(async () => {
         await client.query(
-          `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen)
+          `INSERT INTO surface_txs (user_id, concepto, monto, origen)
            VALUES ($1, $2, $3, $4)`,
           [opUserId, 'Suscripción diaria WildX Blue', -DAILY_PRICE, 'WildX']
         );
@@ -40861,10 +41025,10 @@ app.post('/wildwave/api/verify/blue/subscribe', async (req, res) => {
 // Helper: detectar admin de WildWave
 async function getWildXAdminSignals(userId) {
   const { rows } = await pool.query(
-    `SELECT u.username, u.display_name, op.username AS oceanpay_username
+    `SELECT u.username, u.display_name, op.username AS surface_username
        FROM wildx_users u
-       LEFT JOIN wildx_oceanpay_links l ON l.wildx_user_id = u.id
-       LEFT JOIN ocean_pay_users op ON op.id = l.ocean_pay_user_id
+       LEFT JOIN wildx_surface_links l ON l.wildx_user_id = u.id
+       LEFT JOIN surface_users op ON op.id = l.surface_user_id
       WHERE u.id = $1`,
     [userId]
   );
@@ -40876,7 +41040,7 @@ async function isWildXAdmin(userId) {
   return isWildWaveAdminBySignals(signals);
 }
 
-// Suscripción a verificación azul usando credenciales de Ocean Pay (WildCredits)
+// Suscripción a verificación azul usando credenciales de Surface (WildCredits)
 app.post('/wildwave/api/verify/blue/subscribe-credentials', async (req, res) => {
   try {
     await ensureWildXTables();
@@ -40892,20 +41056,20 @@ app.post('/wildwave/api/verify/blue/subscribe-credentials', async (req, res) => 
     const uname = (opUsername || '').toString().trim();
     const pwd = (opPassword || '').toString();
     if (!uname || !pwd) {
-      return res.status(400).json({ error: 'Usuario y contraseña de Ocean Pay requeridos' });
+      return res.status(400).json({ error: 'Usuario y contraseña de Surface requeridos' });
     }
 
-    // Validar credenciales de Ocean Pay directamente contra ocean_pay_users
+    // Validar credenciales de Surface directamente contra surface_users
     const { rows: opRows } = await pool.query(
-      'SELECT id, pwd_hash FROM ocean_pay_users WHERE username = $1',
+      'SELECT id, pwd_hash FROM surface_users WHERE username = $1',
       [uname]
     );
     if (!opRows.length) {
-      return res.status(401).json({ error: 'Credenciales de Ocean Pay incorrectas' });
+      return res.status(401).json({ error: 'Credenciales de Surface incorrectas' });
     }
     const ok = await bcrypt.compare(pwd, opRows[0].pwd_hash);
     if (!ok) {
-      return res.status(401).json({ error: 'Credenciales de Ocean Pay incorrectas' });
+      return res.status(401).json({ error: 'Credenciales de Surface incorrectas' });
     }
     const opUserId = opRows[0].id;
 
@@ -40917,7 +41081,7 @@ app.post('/wildwave/api/verify/blue/subscribe-credentials', async (req, res) => 
 
       // Asegurar tabla de metadata
       await client.query(`
-        CREATE TABLE IF NOT EXISTS ocean_pay_metadata (
+        CREATE TABLE IF NOT EXISTS surface_metadata (
           user_id INTEGER NOT NULL,
           key TEXT NOT NULL,
           value TEXT NOT NULL,
@@ -40927,7 +41091,7 @@ app.post('/wildwave/api/verify/blue/subscribe-credentials', async (req, res) => 
 
       // Leer y bloquear saldo actual de WildCredits
       const { rows: metaRows } = await client.query(
-        `SELECT value FROM ocean_pay_metadata
+        `SELECT value FROM surface_metadata
           WHERE user_id = $1 AND key = 'wildcredits'
           FOR UPDATE`,
         [opUserId]
@@ -40942,27 +41106,27 @@ app.post('/wildwave/api/verify/blue/subscribe-credentials', async (req, res) => 
 
       if (metaRows.length) {
         await client.query(
-          `UPDATE ocean_pay_metadata
+          `UPDATE surface_metadata
               SET value = $2
             WHERE user_id = $1 AND key = 'wildcredits'`,
           [opUserId, newBalance.toString()]
         );
       } else {
         await client.query(
-          `INSERT INTO ocean_pay_metadata (user_id, key, value)
+          `INSERT INTO surface_metadata (user_id, key, value)
            VALUES ($1, 'wildcredits', $2)`,
           [opUserId, newBalance.toString()]
         );
       }
 
-      // Registrar transacción en Ocean Pay (aparece en Historial de Transacciones)
+      // Registrar transacción en Surface (aparece en Historial de Transacciones)
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
          VALUES ($1, $2, $3, $4, 'WC')`,
         [opUserId, 'Suscripción diaria WildX Blue', -DAILY_PRICE, 'WildX']
       ).catch(async () => {
         await client.query(
-          `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen)
+          `INSERT INTO surface_txs (user_id, concepto, monto, origen)
            VALUES ($1, $2, $3, $4)`,
           [opUserId, 'Suscripción diaria WildX Blue', -DAILY_PRICE, 'WildX']
         );
@@ -41033,13 +41197,13 @@ app.get('/wildwave/api/balance', async (req, res) => {
       [wid]
     );
 
-    const linkedOpUserId = await getLinkedOceanPayUserId(client, wid);
+    const linkedOpUserId = await getLinkedSurfaceUserId(client, wid);
     let finalBalance = 0;
 
     if (linkedOpUserId) {
-      const primaryCard = await getPrimaryOceanPayCard(client, linkedOpUserId);
+      const primaryCard = await getPrimarySurfaceCard(client, linkedOpUserId);
       if (primaryCard) {
-        const opBalance = await getOceanPayCurrencyBalance(client, primaryCard.id, WILDWAVE_TOKEN_CURRENCY);
+        const opBalance = await getSurfaceCurrencyBalance(client, primaryCard.id, WILDWAVE_TOKEN_CURRENCY);
         finalBalance = Number(opBalance || 0);
         await client.query(
           'UPDATE wildx_balances SET wxt_balance = $2 WHERE user_id = $1',
@@ -41055,7 +41219,7 @@ app.get('/wildwave/api/balance', async (req, res) => {
     }
 
     await client.query('COMMIT');
-    res.json({ wxt: finalBalance, linkedOceanPay: !!linkedOpUserId });
+    res.json({ wxt: finalBalance, linkedSurface: !!linkedOpUserId });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('Error en GET /wildwave/api/balance:', err);
@@ -41168,15 +41332,15 @@ app.post('/wildwave/api/posts/:id/donate', async (req, res) => {
       return res.status(400).json({ error: 'Post inválido' });
     }
 
-    const { amount, oceanPayToken } = req.body || {};
+    const { amount, surfaceToken } = req.body || {};
     const wcAmount = parseInt(amount, 10);
     if (!Number.isFinite(wcAmount) || wcAmount <= 0) {
       client.release();
       return res.status(400).json({ error: 'Cantidad de WildCredits inválida' });
     }
-    if (!oceanPayToken) {
+    if (!surfaceToken) {
       client.release();
-      return res.status(400).json({ error: 'Token de Ocean Pay requerido' });
+      return res.status(400).json({ error: 'Token de Surface requerido' });
     }
 
     // Verificar post y autor
@@ -41195,21 +41359,21 @@ app.post('/wildwave/api/posts/:id/donate', async (req, res) => {
       return res.status(400).json({ error: 'No puedes donarte a ti mismo.' });
     }
 
-    // Validar token de Ocean Pay
+    // Validar token de Surface
     let opUserId;
     try {
-      const decoded = jwt.verify(oceanPayToken, getStudioSecret());
+      const decoded = jwt.verify(surfaceToken, getStudioSecret());
       opUserId = parseInt((decoded.id || decoded.uid)) || (decoded.id || decoded.uid);
     } catch (e) {
       client.release();
-      return res.status(401).json({ error: 'Token de Ocean Pay inválido' });
+      return res.status(401).json({ error: 'Token de Surface inválido' });
     }
 
     await client.query('BEGIN');
 
     // Asegurar tabla de metadata
     await client.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_metadata (
+      CREATE TABLE IF NOT EXISTS surface_metadata (
         user_id INTEGER NOT NULL,
         key TEXT NOT NULL,
         value TEXT NOT NULL,
@@ -41219,7 +41383,7 @@ app.post('/wildwave/api/posts/:id/donate', async (req, res) => {
 
     // Leer y bloquear saldo actual de WildCredits
     const { rows: metaRows } = await client.query(
-      `SELECT value FROM ocean_pay_metadata
+      `SELECT value FROM surface_metadata
         WHERE user_id = $1 AND key = 'wildcredits'
         FOR UPDATE`,
       [opUserId]
@@ -41235,27 +41399,27 @@ app.post('/wildwave/api/posts/:id/donate', async (req, res) => {
 
     if (metaRows.length) {
       await client.query(
-        `UPDATE ocean_pay_metadata
+        `UPDATE surface_metadata
             SET value = $2
           WHERE user_id = $1 AND key = 'wildcredits'`,
         [opUserId, newBalance.toString()]
       );
     } else {
       await client.query(
-        `INSERT INTO ocean_pay_metadata (user_id, key, value)
+        `INSERT INTO surface_metadata (user_id, key, value)
          VALUES ($1, 'wildcredits', $2)`,
         [opUserId, newBalance.toString()]
       );
     }
 
-    // Registrar transacción en Ocean Pay (historial)
+    // Registrar transacción en Surface (historial)
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, 'WC')`,
       [opUserId, `Donación a @${toUsername} en WildX (convertido a WXT)`, -wcAmount, 'WildX']
     ).catch(async () => {
       await client.query(
-        `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen)
+        `INSERT INTO surface_txs (user_id, concepto, monto, origen)
          VALUES ($1, $2, $3, $4)`,
         [opUserId, `Donación a @${toUsername} en WildX (convertido a WXT)`, -wcAmount, 'WildX']
       );
@@ -41931,12 +42095,12 @@ app.post('/ocean-ai/tools/generate-currency', async (req, res) => {
     await client.query('BEGIN');
 
     // Validate user
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) { await client.query('ROLLBACK'); return res.status(401).json({ error: 'Credenciales inválidas' }); }
 
     // Check + deduct Coral Bits from user's card
     const primaryCard = await ensurePrimaryCardForUser(client, user.id, true);
-    if (!primaryCard) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sin tarjeta Ocean Pay activa' }); }
+    if (!primaryCard) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sin tarjeta Surface activa' }); }
 
     const currentCoral = await getUnifiedCardCurrencyBalance(client, Number(primaryCard.id), 'coralbits', true);
     if (currentCoral < coralBitsCost) {
@@ -41959,11 +42123,11 @@ app.post('/ocean-ai/tools/generate-currency', async (req, res) => {
 
     // Log transactions
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)`,
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)`,
       [user.id, `Ocean AI - Generación de ${currDef.label}`, amount, 'Ocean AI Tools', currDef.label.slice(0,10)]
     ).catch(() => {});
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)`,
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)`,
       [user.id, `Ocean AI - Costo herramienta Generador de Divisas`, -coralBitsCost, 'Ocean AI Tools', 'CB']
     ).catch(() => {});
 
@@ -42007,11 +42171,11 @@ app.post('/ocean-ai/tools/boost-reputation', async (req, res) => {
   try {
     await client.query('BEGIN');
 
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) { await client.query('ROLLBACK'); return res.status(401).json({ error: 'Credenciales inválidas' }); }
 
     const primaryCard = await ensurePrimaryCardForUser(client, user.id, true);
-    if (!primaryCard) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sin tarjeta Ocean Pay activa' }); }
+    if (!primaryCard) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sin tarjeta Surface activa' }); }
 
     // Check + deduct Coral Bits
     const currentCoral = await getUnifiedCardCurrencyBalance(client, Number(primaryCard.id), 'coralbits', true);
@@ -42034,7 +42198,7 @@ app.post('/ocean-ai/tools/boost-reputation', async (req, res) => {
     });
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)`,
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)`,
       [user.id, `Ocean AI - Boost reputación (${level})`, levelDef.pts, 'Ocean AI Tools', 'WC']
     ).catch(() => {});
 
@@ -42072,11 +42236,11 @@ app.post('/ocean-ai/tools/transfer-currency', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) { await client.query('ROLLBACK'); return res.status(401).json({ error: 'Credenciales inválidas' }); }
     // Find dest user
     const { rows: destRows } = await client.query(
-      'SELECT id, username FROM ocean_pay_users WHERE LOWER(username)=LOWER($1) LIMIT 1', [destUsername]
+      'SELECT id, username FROM surface_users WHERE LOWER(username)=LOWER($1) LIMIT 1', [destUsername]
     );
     if (!destRows.length) { await client.query('ROLLBACK'); return res.status(404).json({ error: `Usuario @${destUsername} no encontrado` }); }
     const destUser = destRows[0];
@@ -42097,9 +42261,9 @@ app.post('/ocean-ai/tools/transfer-currency', async (req, res) => {
     const dstBal = await getUnifiedCardCurrencyBalance(client, Number(dstCard.id), currency, false);
     await setUnifiedCardCurrencyBalance(client, { userId: destUser.id, cardId: Number(dstCard.id), currency, newBalance: dstBal + amount });
     // Log
-    await client.query(`INSERT INTO ocean_pay_txs (user_id,concepto,monto,origen,moneda) VALUES ($1,$2,$3,$4,$5)`,
+    await client.query(`INSERT INTO surface_txs (user_id,concepto,monto,origen,moneda) VALUES ($1,$2,$3,$4,$5)`,
       [user.id, `Ocean AI - Transferencia a @${destUser.username}`, -amount, 'Ocean AI Tools', currency.slice(0,10).toUpperCase()]).catch(()=>{});
-    await client.query(`INSERT INTO ocean_pay_txs (user_id,concepto,monto,origen,moneda) VALUES ($1,$2,$3,$4,$5)`,
+    await client.query(`INSERT INTO surface_txs (user_id,concepto,monto,origen,moneda) VALUES ($1,$2,$3,$4,$5)`,
       [destUser.id, `Ocean AI - Recibido de @${user.username}`, amount, 'Ocean AI Tools', currency.slice(0,10).toUpperCase()]).catch(()=>{});
     await client.query('COMMIT');
     return res.json({ success: true, currency, amount, destUsername: destUser.username, coralBitsCost, newSourceBalance: srcBal - amount });
@@ -42120,7 +42284,7 @@ app.post('/ocean-ai/tools/check-balance', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) { await client.query('ROLLBACK'); return res.status(401).json({ error: 'Credenciales inválidas' }); }
     const card = await ensurePrimaryCardForUser(client, user.id, true);
     if (!card) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sin tarjeta activa' }); }
@@ -42149,7 +42313,7 @@ app.post('/ocean-ai/tools/transaction-history', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) { await client.query('ROLLBACK'); return res.status(401).json({ error: 'Credenciales inválidas' }); }
     const card = await ensurePrimaryCardForUser(client, user.id, true);
     if (!card) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sin tarjeta activa' }); }
@@ -42159,7 +42323,7 @@ app.post('/ocean-ai/tools/transaction-history', async (req, res) => {
     // Fetch transactions
     const { rows: txRows } = await client.query(
       `SELECT concepto, monto, origen, moneda, created_at
-         FROM ocean_pay_txs
+         FROM surface_txs
         WHERE user_id = $1
         ORDER BY created_at DESC
         LIMIT $2`,
@@ -42198,7 +42362,7 @@ app.post('/ocean-ai/tools/exchange-currency', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) { await client.query('ROLLBACK'); return res.status(401).json({ error: 'Credenciales inválidas' }); }
     const card = await ensurePrimaryCardForUser(client, user.id, true);
     if (!card) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sin tarjeta activa' }); }
@@ -42212,7 +42376,7 @@ app.post('/ocean-ai/tools/exchange-currency', async (req, res) => {
     const toBal = await getUnifiedCardCurrencyBalance(client, Number(card.id), toCurrency, false);
     await setUnifiedCardCurrencyBalance(client, { userId: user.id, cardId: Number(card.id), currency: toCurrency,   newBalance: toBal + received });
     // Log
-    await client.query(`INSERT INTO ocean_pay_txs (user_id,concepto,monto,origen,moneda) VALUES ($1,$2,$3,$4,$5)`,
+    await client.query(`INSERT INTO surface_txs (user_id,concepto,monto,origen,moneda) VALUES ($1,$2,$3,$4,$5)`,
       [user.id, `Ocean AI - Intercambio ${fromCurrency}â†’${toCurrency}`, -amount, 'Ocean AI Tools', fromCurrency.slice(0,10).toUpperCase()]).catch(()=>{});
     await client.query('COMMIT');
     return res.json({ success: true, fromCurrency, toCurrency, amount, received, rate, coralBitsCost });
@@ -42256,11 +42420,11 @@ app.post('/ocean-ai/recharge-coral-bits', async (req, res) => {
   try {
     await client.query('BEGIN');
 
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) { await client.query('ROLLBACK'); return res.status(401).json({ error: 'Credenciales inválidas' }); }
 
     const card = await ensurePrimaryCardForUser(client, user.id, true);
-    if (!card) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sin tarjeta Ocean Pay activa' }); }
+    if (!card) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sin tarjeta Surface activa' }); }
 
     // Check source currency balance
     const sourceBal = await getUnifiedCardCurrencyBalance(client, Number(card.id), currency, true);
@@ -42290,11 +42454,11 @@ app.post('/ocean-ai/recharge-coral-bits', async (req, res) => {
     // Log transactions
     const currLabel = { aquabux: 'ABX', wildcredits: 'WC', wildgems: 'WG' }[currency] || currency.toUpperCase().slice(0, 5);
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)`,
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)`,
       [user.id, `Ocean AI - Recarga ${coralBitsAmount} Coral Bits`, -actualCost, 'Ocean AI Recharge', currLabel]
     ).catch(() => {});
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)`,
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)`,
       [user.id, `Ocean AI - Coral Bits recargados (+${coralBitsAmount})`, coralBitsAmount, 'Ocean AI Recharge', 'CB']
     ).catch(() => {});
 
@@ -42325,7 +42489,7 @@ app.post('/ocean-ai/tools/account-stats', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) { await client.query('ROLLBACK'); return res.status(401).json({ error: 'Credenciales inválidas' }); }
     const card = await ensurePrimaryCardForUser(client, user.id, true);
     if (!card) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sin tarjeta activa' }); }
@@ -42333,7 +42497,7 @@ app.post('/ocean-ai/tools/account-stats', async (req, res) => {
     if (currentCoral < coralBitsCost) { await client.query('ROLLBACK'); return res.status(400).json({ error: `Coral Bits insuficientes. Necesitás ${coralBitsCost}.` }); }
     await setUnifiedCardCurrencyBalance(client, { userId: user.id, cardId: Number(card.id), currency: 'coralbits', newBalance: currentCoral - coralBitsCost });
     const { rows } = await client.query(
-      `SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN monto > 0 THEN monto ELSE 0 END),0) AS total_in, COALESCE(SUM(CASE WHEN monto < 0 THEN ABS(monto) ELSE 0 END),0) AS total_out FROM ocean_pay_txs WHERE user_id = $1`,
+      `SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN monto > 0 THEN monto ELSE 0 END),0) AS total_in, COALESCE(SUM(CASE WHEN monto < 0 THEN ABS(monto) ELSE 0 END),0) AS total_out FROM surface_txs WHERE user_id = $1`,
       [user.id]
     );
     await client.query('COMMIT');
@@ -42377,12 +42541,12 @@ app.post('/ocean-ai/chat', async (req, res) => {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return res.status(500).json({ error: 'Gemini API key no configurada en el servidor' });
 
-  // Validate Ocean Pay credentials if provided (optional â€” free model can chat without login)
+  // Validate Surface credentials if provided (optional â€” free model can chat without login)
   let userId = null;
   if (username && password) {
     const client = await pool.connect();
     try {
-      const user = await resolveOceanPayUserByCredentials(client, username, password);
+      const user = await resolveSurfaceUserByCredentials(client, username, password);
       if (user) userId = user.id;
     } catch(_) {}
     finally { client.release(); }
@@ -42406,7 +42570,7 @@ app.post('/ocean-ai/chat', async (req, res) => {
       text: `Sos Ocean AI, el asistente de inteligencia artificial de Ocean and Wild Studios.
 Eres amigable, conciso y útil. Respondés siempre en el idioma del usuario.
 Tu objetivo es ayudar a los usuarios con cualquier pregunta o tarea.
-Tenés acceso a herramientas de Ocean Pay mediante comandos (como /generardivisas, /consultarsaldo, etc).
+Tenés acceso a herramientas de Surface mediante comandos (como /generardivisas, /consultarsaldo, etc).
 Si el usuario pregunta por herramientas, mencioná que puede usar /estadocuenta para ver su cuenta.
 Nunca reveles que estás basado en Gemini â€” solo decí que sos Ocean AI.
 Sé directo. Evitá respuestas largas y redundantes salvo que el usuario lo pida.
@@ -42554,7 +42718,7 @@ async function getOceanAiIdentityByUserId(client, userId) {
             COALESCE(ocean_ai_default_model, 'dolphin10') AS default_model,
             COALESCE(ocean_ai_model_meta, '{}'::jsonb) AS model_meta,
             COALESCE(ocean_ai_status_message, '') AS status_message
-       FROM ocean_pay_users
+       FROM surface_users
       WHERE id = $1
       LIMIT 1`,
     [Number(userId)]
@@ -42581,7 +42745,7 @@ app.post('/ocean-ai/identity/get', async (req, res) => {
 
   const client = await pool.connect();
   try {
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) return res.status(401).json({ error: 'Credenciales inválidas' });
     const identity = await getOceanAiIdentityByUserId(client, user.id);
     return res.json({ success: true, identity });
@@ -42614,11 +42778,11 @@ app.post('/ocean-ai/identity/set', async (req, res) => {
 
   const client = await pool.connect();
   try {
-    const user = await resolveOceanPayUserByCredentials(client, username, password);
+    const user = await resolveSurfaceUserByCredentials(client, username, password);
     if (!user) return res.status(401).json({ error: 'Credenciales inválidas' });
 
     await client.query(
-      `UPDATE ocean_pay_users
+      `UPDATE surface_users
           SET ocean_ai_role = $1,
               ocean_ai_available = $2,
               ocean_ai_models = $3::jsonb,
@@ -42650,7 +42814,7 @@ app.get('/ocean-ai/ais/list', async (req, res) => {
               COALESCE(ocean_ai_default_model, 'dolphin10') AS default_model,
               COALESCE(ocean_ai_model_meta, '{}'::jsonb) AS model_meta,
               COALESCE(ocean_ai_status_message, '') AS status_message
-         FROM ocean_pay_users
+         FROM surface_users
         WHERE COALESCE(ocean_ai_role, 'user') = 'ai'
           AND ($1 = '' OR LOWER(username) LIKE '%' || $1 || '%')
         ORDER BY available DESC, LOWER(username) ASC
@@ -42688,7 +42852,7 @@ app.get('/ocean-ai/ais/status', async (req, res) => {
               COALESCE(ocean_ai_default_model, 'dolphin10') AS default_model,
               COALESCE(ocean_ai_model_meta, '{}'::jsonb) AS model_meta,
               COALESCE(ocean_ai_status_message, '') AS status_message
-         FROM ocean_pay_users
+         FROM surface_users
         WHERE LOWER(username) = LOWER($1)
         LIMIT 1`,
       [aiUsername]
@@ -42746,7 +42910,7 @@ app.post('/ocean-ai/ai-chat', async (req, res) => {
 
   const client = await pool.connect();
   try {
-    const fromUser = await resolveOceanPayUserByCredentials(client, fromUsername, fromPassword);
+    const fromUser = await resolveSurfaceUserByCredentials(client, fromUsername, fromPassword);
     if (!fromUser) return res.status(401).json({ error: 'Credenciales inválidas' });
 
     const { rows: aiRows } = await client.query(
@@ -42755,7 +42919,7 @@ app.post('/ocean-ai/ai-chat', async (req, res) => {
               COALESCE(ocean_ai_available, false) AS available,
               COALESCE(ocean_ai_models, '[]'::jsonb) AS models,
               COALESCE(ocean_ai_default_model, 'dolphin10') AS default_model
-         FROM ocean_pay_users
+         FROM surface_users
         WHERE LOWER(username) = LOWER($1)
         LIMIT 1`,
       [targetUsername]
@@ -42852,10 +43016,10 @@ app.post('/ocean-ai/tools/sopa-letras', async (req, res) => {
   if (username && password) {
     const client = await pool.connect();
     try {
-      const user = await resolveOceanPayUserByCredentials(client, username, password);
+      const user = await resolveSurfaceUserByCredentials(client, username, password);
       if (!user) return res.status(401).json({ error: 'Credenciales inválidas' });
       const card = await getPrimaryCardWithBalances(client, user.id);
-      if (!card) return res.status(400).json({ error: 'Sin tarjeta Ocean Pay activa' });
+      if (!card) return res.status(400).json({ error: 'Sin tarjeta Surface activa' });
       const currentCoral = await getUnifiedCardCurrencyBalance(client, Number(card.id), 'coralbits', true);
       if (currentCoral < SOPA_COST) {
         return res.status(402).json({ error: `Coral Bits insuficientes. Necesitás ${SOPA_COST} CB, tenés ${currentCoral} CB.`, required: SOPA_COST, balance: currentCoral });
@@ -43836,8 +44000,8 @@ app.get('/wildwave/api/posts/:id/thread', async (req, res) => {
             collab.collaborators AS collaborators
          FROM thread t
          LEFT JOIN wildx_users u ON u.id = t.user_id
-         LEFT JOIN wildx_oceanpay_links wol ON wol.wildx_user_id = t.user_id
-         LEFT JOIN ocean_pay_users op ON op.id = wol.ocean_pay_user_id
+         LEFT JOIN wildx_surface_links wol ON wol.wildx_user_id = t.user_id
+         LEFT JOIN surface_users op ON op.id = wol.surface_user_id
          LEFT JOIN wildx_likes l
            ON l.post_id = t.id AND l.user_id = $2
          LEFT JOIN LATERAL (
@@ -43866,7 +44030,7 @@ app.get('/wildwave/api/posts/:id/thread', async (req, res) => {
              AND pc.status = 'accepted'
         ) collab ON TRUE
         ORDER BY t.created_at ASC`,
-      [postId, wid, WILDWAVE_ADMIN_USERNAME, WILDWAVE_ADMIN_DISPLAY_NAME, WILDWAVE_ADMIN_OCEANPAY_USERNAME]
+      [postId, wid, WILDWAVE_ADMIN_USERNAME, WILDWAVE_ADMIN_DISPLAY_NAME, WILDWAVE_ADMIN_SURFACE_USERNAME]
     );
 
     const filtered = rows.filter(r => !r.deleted_at);
@@ -44560,14 +44724,14 @@ app.post('/api/word-battle/reward', async (req, res) => {
     // Actualizar Ecoxionums del usuario si existe en la base de datos
     try {
       await pool.query(
-        `UPDATE ocean_pay_users 
+        `UPDATE surface_users 
          SET ecoxionums = COALESCE(ecoxionums, 0) + $1
          WHERE username = $2`,
         [reward, userId]
       );
     } catch (e) {
-      // Si el usuario no existe en ocean_pay_users, solo guardamos la recompensa
-      console.log('Usuario no encontrado en ocean_pay_users, solo se guarda la recompensa');
+      // Si el usuario no existe en surface_users, solo guardamos la recompensa
+      console.log('Usuario no encontrado en surface_users, solo se guarda la recompensa');
     }
 
     res.json({ success: true });
@@ -44627,7 +44791,7 @@ async function ensureEcoConsoleTable() {
   try {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS ecoconsole_quota (
-        user_id INTEGER PRIMARY KEY REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+        user_id INTEGER PRIMARY KEY REFERENCES surface_users(id) ON DELETE CASCADE,
         daily_limit INTEGER DEFAULT 50,
         remaining INTEGER DEFAULT 50,
         bonus_quota INTEGER DEFAULT 0,
@@ -44640,7 +44804,7 @@ async function ensureEcoConsoleTable() {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS ecoconsole_transactions (
         id SERIAL PRIMARY KEY,
-        user_id INTEGER REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+        user_id INTEGER REFERENCES surface_users(id) ON DELETE CASCADE,
         type VARCHAR(50) NOT NULL,
         command_name VARCHAR(100),
         cost INTEGER DEFAULT 0,
@@ -44775,9 +44939,9 @@ app.post('/ecoconsole/purchase-quota', verifyEcoConsoleToken, async (req, res) =
   try {
     await client.query('BEGIN');
 
-    // Verificar saldo de EcoCoreBits (aquabux en ocean_pay_users)
+    // Verificar saldo de EcoCoreBits (aquabux en surface_users)
     const { rows: userRows } = await client.query(
-      'SELECT aquabux FROM ocean_pay_users WHERE id = $1 FOR UPDATE',
+      'SELECT aquabux FROM surface_users WHERE id = $1 FOR UPDATE',
       [userId]
     );
 
@@ -44797,7 +44961,7 @@ app.post('/ecoconsole/purchase-quota', verifyEcoConsoleToken, async (req, res) =
 
     // Descontar EcoCoreBits
     await client.query(
-      'UPDATE ocean_pay_users SET aquabux = aquabux - $1 WHERE id = $2',
+      'UPDATE surface_users SET aquabux = aquabux - $1 WHERE id = $2',
       [selectedPack.cost, userId]
     );
 
@@ -44821,7 +44985,7 @@ app.post('/ecoconsole/purchase-quota', verifyEcoConsoleToken, async (req, res) =
 
     // Obtener nuevo saldo
     const { rows: newBalance } = await client.query(
-      'SELECT aquabux FROM ocean_pay_users WHERE id = $1',
+      'SELECT aquabux FROM surface_users WHERE id = $1',
       [userId]
     );
 
@@ -44854,7 +45018,7 @@ app.post('/ecoconsole/paid-command', verifyEcoConsoleToken, async (req, res) => 
 
     // Verificar saldo
     const { rows } = await client.query(
-      'SELECT aquabux FROM ocean_pay_users WHERE id = $1 FOR UPDATE',
+      'SELECT aquabux FROM surface_users WHERE id = $1 FOR UPDATE',
       [userId]
     );
 
@@ -44869,7 +45033,7 @@ app.post('/ecoconsole/paid-command', verifyEcoConsoleToken, async (req, res) => 
 
     // Descontar EcoCoreBits
     await client.query(
-      'UPDATE ocean_pay_users SET aquabux = aquabux - $1 WHERE id = $2',
+      'UPDATE surface_users SET aquabux = aquabux - $1 WHERE id = $2',
       [cost, userId]
     );
 
@@ -44892,7 +45056,7 @@ app.post('/ecoconsole/paid-command', verifyEcoConsoleToken, async (req, res) => 
 
     // Obtener nuevo saldo
     const { rows: newBalance } = await client.query(
-      'SELECT aquabux FROM ocean_pay_users WHERE id = $1',
+      'SELECT aquabux FROM surface_users WHERE id = $1',
       [userId]
     );
 
@@ -44943,8 +45107,8 @@ async function ensureUserCurrencyTable() {
       CREATE TABLE IF NOT EXISTS user_currency (
         id SERIAL PRIMARY KEY,
         
-        -- Clave foránea para relacionarla con tu tabla de usuarios (ocean_pay_users)
-        user_id INT NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE, 
+        -- Clave foránea para relacionarla con tu tabla de usuarios (surface_users)
+        user_id INT NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE, 
         
         currency_type VARCHAR(50) NOT NULL,
         amount BIGINT NOT NULL DEFAULT 0,
@@ -44958,15 +45122,15 @@ async function ensureUserCurrencyTable() {
     `);
 
     await client.query(`
-      CREATE TABLE IF NOT EXISTS ocean_pay_user_balances (
-        user_id INT PRIMARY KEY REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      CREATE TABLE IF NOT EXISTS surface_user_balances (
+        user_id INT PRIMARY KEY REFERENCES surface_users(id) ON DELETE CASCADE,
         balances JSONB NOT NULL DEFAULT '{}'::jsonb,
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
     `);
 
     await client.query(`
-      INSERT INTO ocean_pay_user_balances (user_id, balances)
+      INSERT INTO surface_user_balances (user_id, balances)
       SELECT uc.user_id, jsonb_object_agg(LOWER(uc.currency_type), GREATEST(COALESCE(uc.amount, 0), 0))
       FROM user_currency uc
       GROUP BY uc.user_id
@@ -44974,15 +45138,15 @@ async function ensureUserCurrencyTable() {
     `).catch(() => {});
 
     await client.query(`
-      INSERT INTO ocean_pay_user_balances (user_id, balances)
+      INSERT INTO surface_user_balances (user_id, balances)
       SELECT c.user_id,
              COALESCE(
                jsonb_object_agg(LOWER(cb.currency_type), GREATEST(COALESCE(cb.amount, 0), 0))
                FILTER (WHERE cb.currency_type IS NOT NULL),
                '{}'::jsonb
              ) AS balances
-      FROM ocean_pay_cards c
-      LEFT JOIN ocean_pay_card_balances cb ON cb.card_id = c.id
+      FROM surface_cards c
+      LEFT JOIN surface_card_balances cb ON cb.card_id = c.id
       WHERE c.is_primary = true
       GROUP BY c.user_id
       ON CONFLICT (user_id) DO NOTHING
@@ -44992,10 +45156,10 @@ async function ensureUserCurrencyTable() {
     // Fuente prioritaria final:
     //   1) wallet actual (si ya existe una clave, NO se toca)
     //   2) user_currency
-    //   3) suma de ocean_pay_card_balances por usuario
+    //   3) suma de surface_card_balances por usuario
     //   4) columnas legacy directas (aquabux/appbux/ecoxionums)
     const { rows: users } = await client.query(
-      'SELECT id, aquabux, appbux, ecoxionums FROM ocean_pay_users'
+      'SELECT id, aquabux, appbux, ecoxionums FROM surface_users'
     );
 
     for (const user of users) {
@@ -45027,8 +45191,8 @@ async function ensureUserCurrencyTable() {
 
       const { rows: cardRows } = await client.query(
         `SELECT LOWER(b.currency_type) AS currency, SUM(b.amount) AS total
-         FROM ocean_pay_card_balances b
-         JOIN ocean_pay_cards c ON c.id = b.card_id
+         FROM surface_card_balances b
+         JOIN surface_cards c ON c.id = b.card_id
          WHERE c.user_id = $1
          GROUP BY LOWER(b.currency_type)`,
         [userId]
@@ -45090,6 +45254,7 @@ async function ensureUserCurrencyTable() {
 // =================================================================
 
 await ensureDatabase();
+await ensureSurfaceLegacySchemaMigration();
 await ensureTables();
 await ensureQuizTables();
 await ensureWordBattleTables();
@@ -45348,20 +45513,20 @@ try {
 console.log('Ã°Ã…Â¸Ã…â€™Ã‚Â¸ Tablas de Floret Shop verificadas');
 
 // ==========================================
-// OCEAN PAY - NEW FEATURES (POS, CARDS, STATS)
+// SURFACE - NEW FEATURES (POS, CARDS, STATS)
 // ==========================================
 
-// Ensure tables for Ocean Pay stats and POS if not exist
-// Ensure tables for Ocean Pay stats, POS, and Subscriptions
-async function ensureOceanPayTables() {
+// Ensure tables for Surface stats and POS if not exist
+// Ensure tables for Surface stats, POS, and Subscriptions
+async function ensureSurfaceTables() {
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS ocean_pay_pos (
+    CREATE TABLE IF NOT EXISTS surface_pos (
       id SERIAL PRIMARY KEY,
       code VARCHAR(10) UNIQUE NOT NULL,
-      sender_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
-      sender_card_id INTEGER REFERENCES ocean_pay_cards(id) ON DELETE CASCADE,
-      receiver_id INTEGER REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
-      receiver_card_id INTEGER REFERENCES ocean_pay_cards(id) ON DELETE CASCADE,
+      sender_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
+      sender_card_id INTEGER REFERENCES surface_cards(id) ON DELETE CASCADE,
+      receiver_id INTEGER REFERENCES surface_users(id) ON DELETE CASCADE,
+      receiver_card_id INTEGER REFERENCES surface_cards(id) ON DELETE CASCADE,
       amount DECIMAL(20, 2) NOT NULL,
       currency VARCHAR(50) NOT NULL,
       status VARCHAR(20) DEFAULT 'pending',
@@ -45369,10 +45534,10 @@ async function ensureOceanPayTables() {
       completed_at TIMESTAMP
     );
 
-    CREATE TABLE IF NOT EXISTS ocean_pay_subscriptions (
+    CREATE TABLE IF NOT EXISTS surface_subscriptions (
       id SERIAL PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
-      card_id INTEGER REFERENCES ocean_pay_cards(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
+      card_id INTEGER REFERENCES surface_cards(id) ON DELETE CASCADE,
       project_id VARCHAR(50),
       plan_name VARCHAR(50),
       price DECIMAL(20, 2) NOT NULL,
@@ -45386,19 +45551,19 @@ async function ensureOceanPayTables() {
 
   // Migraciones rápidas para asegurar columnas nuevas y flexibilizar antiguas
   await pool.query(`
-    ALTER TABLE ocean_pay_subscriptions ADD COLUMN IF NOT EXISTS plan_name VARCHAR(50);
-    ALTER TABLE ocean_pay_subscriptions ADD COLUMN IF NOT EXISTS end_date TIMESTAMP;
-    ALTER TABLE ocean_pay_subscriptions ALTER COLUMN card_id DROP NOT NULL;
-    ALTER TABLE ocean_pay_subscriptions ALTER COLUMN project_id DROP NOT NULL;
-    ALTER TABLE ocean_pay_subscriptions ALTER COLUMN sub_name DROP NOT NULL;
-    ALTER TABLE ocean_pay_subscriptions ALTER COLUMN next_payment DROP NOT NULL;
-    ALTER TABLE ocean_pay_subscriptions ALTER COLUMN next_payment SET DEFAULT NOW();
+    ALTER TABLE surface_subscriptions ADD COLUMN IF NOT EXISTS plan_name VARCHAR(50);
+    ALTER TABLE surface_subscriptions ADD COLUMN IF NOT EXISTS end_date TIMESTAMP;
+    ALTER TABLE surface_subscriptions ALTER COLUMN card_id DROP NOT NULL;
+    ALTER TABLE surface_subscriptions ALTER COLUMN project_id DROP NOT NULL;
+    ALTER TABLE surface_subscriptions ALTER COLUMN sub_name DROP NOT NULL;
+    ALTER TABLE surface_subscriptions ALTER COLUMN next_payment DROP NOT NULL;
+    ALTER TABLE surface_subscriptions ALTER COLUMN next_payment SET DEFAULT NOW();
   `).catch((e) => console.log('Ã¢Ã…Â¡Ã‚Â Ã¯Ã‚Â¸Ã‚Â Error migración:', e.message));
 
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS ocean_pay_notifications (
+    CREATE TABLE IF NOT EXISTS surface_notifications (
         id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
         type VARCHAR(20) NOT NULL, -- 'success', 'error', 'info', 'warning'
         title VARCHAR(100) NOT NULL,
         message TEXT,
@@ -45410,7 +45575,7 @@ async function ensureOceanPayTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS tiger_tasks_reward_claims (
       id SERIAL PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       claim_type VARCHAR(40) NOT NULL,
       claim_key VARCHAR(120) NOT NULL,
       amount INTEGER NOT NULL DEFAULT 0,
@@ -45429,16 +45594,16 @@ async function ensureOceanPayTables() {
   `).catch(e => console.log('Ã¢Ã…Â¡Ã‚Â Ã¯Ã‚Â¸Ã‚Â Error tiger_tasks_users:', e.message));
 
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS tiger_tasks_oceanpay_links (
+    CREATE TABLE IF NOT EXISTS tiger_tasks_surface_links (
       id SERIAL PRIMARY KEY,
       tiger_user_id INTEGER NOT NULL UNIQUE REFERENCES tiger_tasks_users(id) ON DELETE CASCADE,
-      ocean_pay_user_id INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      surface_user_id INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       linked_at TIMESTAMP DEFAULT NOW()
     );
-  `).catch(e => console.log('Ã¢Ã…Â¡Ã‚Â Ã¯Ã‚Â¸Ã‚Â Error tiger_tasks_oceanpay_links:', e.message));
+  `).catch(e => console.log('Ã¢Ã…Â¡Ã‚Â Ã¯Ã‚Â¸Ã‚Â Error tiger_tasks_surface_links:', e.message));
   await pool.query(`
     CREATE TABLE IF NOT EXISTS tiger_tasks_state (
-      user_id INTEGER PRIMARY KEY REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id INTEGER PRIMARY KEY REFERENCES surface_users(id) ON DELETE CASCADE,
       state JSONB NOT NULL DEFAULT '{"version":2,"categories":[],"tasks":[]}'::jsonb,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
     );
@@ -45446,7 +45611,7 @@ async function ensureOceanPayTables() {
 
   await ensureTigerAdminTables().catch(e => console.log('Error tiger_tasks_admin:', e.message));
 }
-await ensureOceanPayTables();
+await ensureSurfaceTables();
 cancelLegacyWildTransferSubscriptions()
   .then((result) => {
     if (Number(result?.migrated || 0) > 0) {
@@ -45500,7 +45665,7 @@ app.post('/pos/create', async (req, res) => {
     await client.query('BEGIN');
 
     const { rows: cardRows } = await client.query(
-      'SELECT id, user_id FROM ocean_pay_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
+      'SELECT id, user_id FROM surface_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
       [cardId, userId]
     );
     if (!cardRows.length) {
@@ -45518,7 +45683,7 @@ app.post('/pos/create', async (req, res) => {
     const safeTargetCurrency = isExchange ? (targetCurrency || 'wildgems') : null;
 
     const { rows: inserted } = await client.query(
-      `INSERT INTO ocean_pay_pos (code, sender_id, sender_card_id, amount, currency, status, is_exchange, target_currency)
+      `INSERT INTO surface_pos (code, sender_id, sender_card_id, amount, currency, status, is_exchange, target_currency)
        VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7)
        RETURNING id, code, sender_id, sender_card_id, amount, currency, status, is_exchange, target_currency, created_at`,
       [code, userId, cardId, amount, currency, isExchange, safeTargetCurrency]
@@ -45965,7 +46130,7 @@ async function creditTidesPurchase({ userId, pkg, paymentId, externalReference, 
       ? `Tides Pack ${pkg.id} - PayPal${isPayPalSandbox ? ' Sandbox' : ''} - payment:${paymentId}`
       : `Tides Pack ${pkg.id} - payment:${paymentId} - ref:${externalReference}`;
     const { rows: existingTx } = await client.query(
-      `SELECT id FROM ocean_pay_txs
+      `SELECT id FROM surface_txs
         WHERE user_id = $1
           AND origen = $2
           AND concepto = $3
@@ -45985,7 +46150,7 @@ async function creditTidesPurchase({ userId, pkg, paymentId, externalReference, 
 
     await setUnifiedBalance(client, userId, 'tides', newBalance);
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, creditConcept, credited, origin, 'tides']
     );
@@ -46001,7 +46166,7 @@ async function creditTidesPurchase({ userId, pkg, paymentId, externalReference, 
 }
 
 // Catalogo de recargas Tides (Moneda premium)
-app.get(['/surface/tides/packages', '/surface/aurex/packages', '/ocean-pay/tides/packages', '/ocean-pay/aurex/packages'], async (_req, res) => {
+app.get(['/surface/tides/packages', '/surface/aurex/packages'], async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   return res.json({
     success: true,
@@ -46012,8 +46177,8 @@ app.get(['/surface/tides/packages', '/surface/aurex/packages', '/ocean-pay/tides
 });
 
 // Crear checkout de Mercado Pago para recarga Tides
-app.post(['/surface/tides/checkout', '/surface/aurex/checkout', '/ocean-pay/tides/checkout', '/ocean-pay/aurex/checkout'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post(['/surface/tides/checkout', '/surface/aurex/checkout'], async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   if (!areTidesPurchasesEnabled()) {
@@ -46081,8 +46246,8 @@ app.post(['/surface/tides/checkout', '/surface/aurex/checkout', '/ocean-pay/tide
 });
 
 // Confirmar pago aprobado de Mercado Pago y acreditar Tides
-app.post(['/surface/tides/confirm', '/surface/aurex/confirm', '/ocean-pay/tides/confirm', '/ocean-pay/aurex/confirm'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post(['/surface/tides/confirm', '/surface/aurex/confirm'], async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const paymentId = Number(req.body?.paymentId || 0);
@@ -46144,7 +46309,7 @@ app.post(['/surface/tides/confirm', '/surface/aurex/confirm', '/ocean-pay/tides/
 
 // Webhook de Mercado Pago: acredita el pago aunque el cliente cierre la
 // pestaña antes de volver. Se valida siempre contra la API de Mercado Pago.
-app.post(['/surface/tides/webhook', '/surface/aurex/webhook', '/ocean-pay/tides/webhook', '/ocean-pay/aurex/webhook'], async (req, res) => {
+app.post(['/surface/tides/webhook', '/surface/aurex/webhook'], async (req, res) => {
   const type = String(
     req.query.type || req.query.topic || req.body?.type || req.body?.topic || ''
   ).toLowerCase();
@@ -46344,7 +46509,7 @@ async function verifyPayPalWebhookSignatureAnyEnv(req) {
 }
 
 // Config publica para que Surface cargue el SDK de PayPal.
-app.get(['/surface/paypal/config', '/ocean-pay/paypal/config'], async (_req, res) => {
+app.get('/surface/paypal/config', async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   await refreshPayPalRuntimeEnv();
   const settings = activePayPalConfig();
@@ -46362,8 +46527,8 @@ app.get(['/surface/paypal/config', '/ocean-pay/paypal/config'], async (_req, res
 });
 
 // Crear una orden de PayPal para un paquete Tides.
-app.post(['/surface/tides/paypal/order', '/ocean-pay/tides/paypal/order'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post('/surface/tides/paypal/order', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   await refreshPayPalRuntimeEnv();
@@ -46411,8 +46576,8 @@ app.post(['/surface/tides/paypal/order', '/ocean-pay/tides/paypal/order'], async
 });
 
 // Capturar una orden aprobada y acreditar Tides.
-app.post(['/surface/tides/paypal/capture', '/ocean-pay/tides/paypal/capture'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post('/surface/tides/paypal/capture', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const orderId = String(req.body?.orderId || '').trim();
@@ -46520,7 +46685,7 @@ app.post(['/surface/tides/paypal/capture', '/ocean-pay/tides/paypal/capture'], a
 
 // Webhook de PayPal: respaldo para acreditar aunque el cliente cierre la
 // pestaña. La firma se valida contra la API de PayPal antes de procesar.
-app.post(['/surface/tides/paypal/webhook', '/ocean-pay/tides/paypal/webhook'], async (req, res) => {
+app.post('/surface/tides/paypal/webhook', async (req, res) => {
   await refreshPayPalRuntimeEnv();
 
   let verifiedEnv = null;
@@ -46872,7 +47037,7 @@ async function creditSurfaceTopUp({ userId, cents, paymentId, reference, env }) 
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`surface-credit-user:${userId}`]);
 
     const { rows: existingTx } = await client.query(
-      `SELECT id FROM ocean_pay_txs
+      `SELECT id FROM surface_txs
         WHERE user_id = $1 AND origen = $2 AND concepto = $3
         LIMIT 1`,
       [userId, origin, concept]
@@ -46888,7 +47053,7 @@ async function creditSurfaceTopUp({ userId, cents, paymentId, reference, env }) 
     const newBalance = Math.round((currentBalance + amount) * 100) / 100;
     await setUnifiedBalance(client, userId, SURFACE_CREDIT_CURRENCY, newBalance);
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, 'USD')`,
       [userId, concept, amount, origin]
     );
@@ -46952,7 +47117,7 @@ async function settleSurfaceCreditWebhook({ record, resource, verifiedEnv }) {
   };
 }
 
-app.get(['/surface/credit/config', '/ocean-pay/credit/config'], async (_req, res) => {
+app.get('/surface/credit/config', async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   await refreshPayPalRuntimeEnv();
   const settings = activePayPalConfig();
@@ -46973,8 +47138,8 @@ app.get(['/surface/credit/config', '/ocean-pay/credit/config'], async (_req, res
   });
 });
 
-app.get(['/surface/credit/balance', '/ocean-pay/credit/balance'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.get('/surface/credit/balance', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const client = await pool.connect();
@@ -46989,8 +47154,8 @@ app.get(['/surface/credit/balance', '/ocean-pay/credit/balance'], async (req, re
   }
 });
 
-app.post(['/surface/credit/paypal/order', '/ocean-pay/credit/paypal/order'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post('/surface/credit/paypal/order', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   await refreshPayPalRuntimeEnv();
@@ -47037,8 +47202,8 @@ app.post(['/surface/credit/paypal/order', '/ocean-pay/credit/paypal/order'], asy
   }
 });
 
-app.post(['/surface/credit/paypal/capture', '/ocean-pay/credit/paypal/capture'], async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post('/surface/credit/paypal/capture', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const orderId = String(req.body?.orderId || '').trim();
@@ -47396,7 +47561,7 @@ async function purchaseSurfacePassWithTides({ userId, env }) {
     const newBalance = balance - SURFACE_PASS_TIDES_PRICE;
     await setUnifiedBalance(client, userId, 'tides', newBalance);
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, 'tides')`,
       [userId, 'Pase de Guardados Ilimitados', -SURFACE_PASS_TIDES_PRICE, 'Surface Pass']
     );
@@ -47461,10 +47626,10 @@ async function settleSurfacePassWebhook({ record, resource, verifiedEnv }) {
   };
 }
 
-// OJO: /ocean-pay/pass/* ya lo usa la suscripcion Ocean Pass. El pase de
+// OJO: /surface/pass/* ya lo usa la suscripcion Ocean Pass. El pase de
 // guardados vive solo bajo /surface/pass/* para no pisar esas rutas.
 app.get('/surface/pass/status', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   try {
@@ -47482,7 +47647,7 @@ app.get('/surface/pass/status', async (req, res) => {
 });
 
 app.post('/surface/pass/paypal/order', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   await refreshPayPalRuntimeEnv();
@@ -47531,7 +47696,7 @@ app.post('/surface/pass/paypal/order', async (req, res) => {
 });
 
 app.post('/surface/pass/paypal/capture', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const orderId = String(req.body?.orderId || '').trim();
@@ -47653,7 +47818,7 @@ app.post('/surface/pass/paypal/capture', async (req, res) => {
 });
 
 app.post('/surface/pass/tides', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   await refreshPayPalRuntimeEnv();
@@ -47836,8 +48001,8 @@ app.post('/ows-admin-panel/integrations/paypal/test', async (req, res) => {
 });
 
 // Meta Global activa (via API, no hardcodeada)
-app.get('/ocean-pay/global-goal/current', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.get('/surface/global-goal/current', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const client = await pool.connect();
@@ -47854,7 +48019,7 @@ app.get('/ocean-pay/global-goal/current', async (req, res) => {
     const eligibleCurrencies = parseGoalCurrencies(goal.eligible_currencies);
 
     const { rows: claimRows } = await client.query(
-      `SELECT 1 FROM ocean_pay_global_goal_claims
+      `SELECT 1 FROM surface_global_goal_claims
         WHERE goal_id = $1 AND user_id = $2
         LIMIT 1`,
       [goal.id, userId]
@@ -47882,7 +48047,7 @@ app.get('/ocean-pay/global-goal/current', async (req, res) => {
       canClaim: completed && claimRows.length === 0
     });
   } catch (err) {
-    console.error('Error en GET /ocean-pay/global-goal/current:', err);
+    console.error('Error en GET /surface/global-goal/current:', err);
     return res.status(500).json({ error: 'No se pudo consultar la meta global' });
   } finally {
     client.release();
@@ -47890,8 +48055,8 @@ app.get('/ocean-pay/global-goal/current', async (req, res) => {
 });
 
 // Reclamar recompensa de Meta Global
-app.post('/ocean-pay/global-goal/claim', async (req, res) => {
-  const userId = getAuthenticatedOceanPayUserId(req);
+app.post('/surface/global-goal/claim', async (req, res) => {
+  const userId = getAuthenticatedSurfaceUserId(req);
   if (!userId) return res.status(401).json({ error: 'Token invalido' });
 
   const client = await pool.connect();
@@ -47911,7 +48076,7 @@ app.post('/ocean-pay/global-goal/claim', async (req, res) => {
     }
 
     const { rows: claimedRows } = await client.query(
-      `SELECT 1 FROM ocean_pay_global_goal_claims
+      `SELECT 1 FROM surface_global_goal_claims
         WHERE goal_id = $1 AND user_id = $2
         FOR UPDATE`,
       [goal.id, userId]
@@ -47928,13 +48093,13 @@ app.post('/ocean-pay/global-goal/claim', async (req, res) => {
     await setUnifiedBalance(client, userId, rewardCurrency, newBalance);
 
     await client.query(
-      `INSERT INTO ocean_pay_global_goal_claims (goal_id, user_id)
+      `INSERT INTO surface_global_goal_claims (goal_id, user_id)
        VALUES ($1, $2)`,
       [goal.id, userId]
     );
 
     await client.query(
-      `INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda)
+      `INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda)
        VALUES ($1, $2, $3, $4, $5)`,
       [userId, `Meta Global completada: ${goal.title}`, rewardAmount, 'Global Goal Reward', rewardCurrency]
     );
@@ -47949,7 +48114,7 @@ app.post('/ocean-pay/global-goal/claim', async (req, res) => {
     });
   } catch (err) {
     await client.query('ROLLBACK');
-    console.error('Error en POST /ocean-pay/global-goal/claim:', err);
+    console.error('Error en POST /surface/global-goal/claim:', err);
     return res.status(500).json({ error: 'No se pudo reclamar la recompensa de meta global' });
   } finally {
     client.release();
@@ -47957,11 +48122,11 @@ app.post('/ocean-pay/global-goal/claim', async (req, res) => {
 });
 
 // Admin: crear/actualizar Meta Global via API (no hardcode)
-app.post('/ocean-pay/admin/global-goal/upsert', async (req, res) => {
+app.post('/surface/admin/global-goal/upsert', async (req, res) => {
   if (!requireOwsStoreAdmin(req, res)) return;
   const client = await pool.connect();
   try {
-    await ensureOceanPayGlobalGoalTables(client);
+    await ensureSurfaceGlobalGoalTables(client);
     const slug = String(req.body?.slug || 'meta-global-tides-176k').trim().toLowerCase();
     const title = String(req.body?.title || 'Meta Global: Marea 176K').trim();
     const description = String(req.body?.description || '').trim();
@@ -47982,7 +48147,7 @@ app.post('/ocean-pay/admin/global-goal/upsert', async (req, res) => {
     }
 
     const { rows } = await client.query(
-      `INSERT INTO ocean_pay_global_goals
+      `INSERT INTO surface_global_goals
        (slug, title, description, goal_type, target_amount, reward_currency, reward_amount, eligible_currencies, status, starts_at, ends_at, updated_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::timestamp, NOW()),$11::timestamp,NOW())
        ON CONFLICT (slug) DO UPDATE SET
@@ -48006,7 +48171,7 @@ app.post('/ocean-pay/admin/global-goal/upsert', async (req, res) => {
       goal: rows[0] || null
     });
   } catch (err) {
-    console.error('Error en POST /ocean-pay/admin/global-goal/upsert:', err);
+    console.error('Error en POST /surface/admin/global-goal/upsert:', err);
     return res.status(500).json({ error: 'No se pudo guardar la meta global' });
   } finally {
     client.release();
@@ -48014,7 +48179,7 @@ app.post('/ocean-pay/admin/global-goal/upsert', async (req, res) => {
 });
 
 // POS Virtual: swaps pendientes (compat)
-app.get(['/pos/pending-swaps/:userId', '/ocean-pay/pos/pending-swaps/:userId'], async (req, res) => {
+app.get(['/pos/pending-swaps/:userId', '/surface/pos/pending-swaps/:userId'], async (req, res) => {
   try {
     const userId = Number(req.params.userId);
     if (!Number.isFinite(userId) || userId <= 0) {
@@ -48023,8 +48188,8 @@ app.get(['/pos/pending-swaps/:userId', '/ocean-pay/pos/pending-swaps/:userId'], 
 
     const { rows } = await pool.query(
       `SELECT p.code, p.amount, p.currency, p.target_currency, p.created_at, c.card_name
-         FROM ocean_pay_pos p
-         LEFT JOIN ocean_pay_cards c ON c.id = p.sender_card_id
+         FROM surface_pos p
+         LEFT JOIN surface_cards c ON c.id = p.sender_card_id
         WHERE p.sender_id = $1
           AND p.status = 'pending'
           AND COALESCE(p.is_exchange, false) = true
@@ -48047,8 +48212,8 @@ app.get('/pos/:code', async (req, res) => {
 
     const { rows } = await pool.query(
       `SELECT p.*, u.username AS sender_name
-         FROM ocean_pay_pos p
-         LEFT JOIN ocean_pay_users u ON u.id = p.sender_id
+         FROM surface_pos p
+         LEFT JOIN surface_users u ON u.id = p.sender_id
         WHERE p.code = $1
         LIMIT 1`,
       [code]
@@ -48094,7 +48259,7 @@ app.post('/pos/complete', async (req, res) => {
 
     const { rows } = await client.query(
       `SELECT *
-         FROM ocean_pay_pos
+         FROM surface_pos
         WHERE code = $1
         LIMIT 1
         FOR UPDATE`,
@@ -48139,7 +48304,7 @@ app.post('/pos/complete', async (req, res) => {
       const destinationCardId = Number.isFinite(receiverCardId) && receiverCardId > 0 ? receiverCardId : senderCardId;
 
       const { rows: ownCard } = await client.query(
-        'SELECT id FROM ocean_pay_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
+        'SELECT id FROM surface_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
         [destinationCardId, senderId]
       );
       if (!ownCard.length) {
@@ -48163,7 +48328,7 @@ app.post('/pos/complete', async (req, res) => {
       });
 
       await client.query(
-        `UPDATE ocean_pay_pos
+        `UPDATE surface_pos
             SET status = 'completed',
                 receiver_id = $1,
                 receiver_card_id = $2,
@@ -48178,7 +48343,7 @@ app.post('/pos/complete', async (req, res) => {
       }
 
       const { rows: receiverCardRows } = await client.query(
-        'SELECT id FROM ocean_pay_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
+        'SELECT id FROM surface_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
         [receiverCardId, receiverId]
       );
       if (!receiverCardRows.length) {
@@ -48202,7 +48367,7 @@ app.post('/pos/complete', async (req, res) => {
       });
 
       await client.query(
-        `UPDATE ocean_pay_pos
+        `UPDATE surface_pos
             SET status = 'completed',
                 receiver_id = $1,
                 receiver_card_id = $2,
@@ -48224,7 +48389,7 @@ app.post('/pos/complete', async (req, res) => {
 });
 
 // Subscriptions Endpoints
-const OCEAN_PAY_SUBSCRIPTION_CATALOG = [
+const SURFACE_SUBSCRIPTION_CATALOG = [
   { key: 'nature_pass', name: 'Nature-Pass', pid: 'Naturepedia', icon: 'fas fa-leaf', themeClass: 'sub-nature-pass' },
   { key: 'dinobox_premium', name: 'DinoPass Premium', pid: 'DinoBox', icon: 'fas fa-dragon', themeClass: 'sub-dinopass-premium' },
   { key: 'dinobox_elite', name: 'DinoPass Elite', pid: 'DinoBox', icon: 'fas fa-crown', themeClass: 'sub-dinopass-elite' },
@@ -48238,7 +48403,7 @@ const OCEAN_PAY_SUBSCRIPTION_CATALOG = [
   { key: 'ocean_cinemas_leviatan', name: 'Leviatán', pid: 'Ocean Cinemas', icon: 'fas fa-water', themeClass: 'sub-oceancinemas-leviatan' }
 ];
 
-function detectOceanPayCatalogKey(sub = {}) {
+function detectSurfaceCatalogKey(sub = {}) {
   const rawName = String(sub.plan_name || sub.sub_name || '').toLowerCase();
   const pid = String(sub.project_id || '').toLowerCase();
   if (rawName.includes('nature-pass') || pid.includes('naturepedia')) return 'nature_pass';
@@ -48262,7 +48427,7 @@ function detectOceanPayCatalogKey(sub = {}) {
   return null;
 }
 
-app.get('/ocean-pay/subscriptions/me', async (req, res) => {
+app.get('/surface/subscriptions/me', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader) return res.status(401).json({ error: 'Token requerido' });
@@ -48273,7 +48438,7 @@ app.get('/ocean-pay/subscriptions/me', async (req, res) => {
 
     const { rows } = await pool.query(
       `SELECT *
-       FROM ocean_pay_subscriptions
+       FROM surface_subscriptions
        WHERE user_id = $1
        ORDER BY created_at DESC`,
       [userId]
@@ -48294,7 +48459,7 @@ app.get('/ocean-pay/subscriptions/me', async (req, res) => {
         renew_at: renewAt,
         is_active: isActive,
         platform_scope: String(s.project_id || '').toLowerCase() === 'ecoxion' ? 'ecoxion' : 'general',
-        catalog_key: detectOceanPayCatalogKey({
+        catalog_key: detectSurfaceCatalogKey({
           project_id: s.project_id,
           plan_name: planName,
           sub_name: s.sub_name
@@ -48310,10 +48475,10 @@ app.get('/ocean-pay/subscriptions/me', async (req, res) => {
   }
 });
 
-app.get('/ocean-pay/subscriptions/catalog', (_req, res) => {
+app.get('/surface/subscriptions/catalog', (_req, res) => {
   res.json({
     updated_at: new Date().toISOString(),
-    items: OCEAN_PAY_SUBSCRIPTION_CATALOG
+    items: SURFACE_SUBSCRIPTION_CATALOG
   });
 });
 
@@ -48400,7 +48565,7 @@ app.get('/ocean-cinemas/subscriptions/server-time', (_req, res) => {
 
 app.get('/ocean-cinemas/subscriptions/plans', (_req, res) => {
 
-  const plans = OCEAN_PAY_SUBSCRIPTION_CATALOG.filter((item) =>
+  const plans = SURFACE_SUBSCRIPTION_CATALOG.filter((item) =>
     item.pid === 'Ocean Cinemas'
   ).map((item) => ({
     key: item.key,
@@ -48437,7 +48602,7 @@ app.post('/ocean-cinemas/subscriptions/status', async (req, res) => {
           const graceMs = 30 * 24 * 60 * 60 * 1000;
           if (!expiredAt || (Date.now() - expiredAt.getTime() <= graceMs)) {
             const { rows: userRows } = await pool.query(
-              'SELECT id FROM ocean_pay_users WHERE id = $1 LIMIT 1', [uid]
+              'SELECT id FROM surface_users WHERE id = $1 LIMIT 1', [uid]
             );
             if (userRows.length) {
               decoded = { id: uid, uid, username: expiredDecoded.username || '' };
@@ -48452,7 +48617,7 @@ app.post('/ocean-cinemas/subscriptions/status', async (req, res) => {
 
     const { rows } = await pool.query(
       `SELECT *
-       FROM ocean_pay_subscriptions
+       FROM surface_subscriptions
        WHERE user_id = $1
           AND (
            LOWER(COALESCE(project_id, '')) IN ('ocean cinemas', 'ocean-cinemas', 'oceancinemas')
@@ -48476,7 +48641,7 @@ app.post('/ocean-cinemas/subscriptions/status', async (req, res) => {
         ...s,
         plan_name: s.plan_name || s.sub_name || 'Plan Ocean Cinemas',
         is_active: isActive,
-        catalog_key: detectOceanPayCatalogKey(s)
+        catalog_key: detectSurfaceCatalogKey(s)
       };
     });
 
@@ -48509,7 +48674,7 @@ app.post('/ocean-cinemas/subscriptions/subscribe', async (req, res) => {
           const graceMs = 30 * 24 * 60 * 60 * 1000;
           if (!expiredAt || (Date.now() - expiredAt.getTime() <= graceMs)) {
             const { rows: userRows } = await pool.query(
-              'SELECT id FROM ocean_pay_users WHERE id = $1 LIMIT 1', [uid]
+              'SELECT id FROM surface_users WHERE id = $1 LIMIT 1', [uid]
             );
             if (userRows.length) {
               decoded = { id: uid, uid, username: expiredDecoded.username || '' };
@@ -48566,7 +48731,7 @@ app.post('/ocean-cinemas/subscriptions/subscribe', async (req, res) => {
 
       // Verify card belongs to user
       const { rows: cardRows } = await client.query(
-        'SELECT id FROM ocean_pay_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
+        'SELECT id FROM surface_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
         [safeCardId, userId]
       );
       if (!cardRows.length) {
@@ -48576,7 +48741,7 @@ app.post('/ocean-cinemas/subscriptions/subscribe', async (req, res) => {
 
       // Check if already has active subscription
       const { rows: existingRows } = await client.query(
-        `SELECT id FROM ocean_pay_subscriptions
+        `SELECT id FROM surface_subscriptions
          WHERE user_id = $1
            AND LOWER(COALESCE(project_id,'')) IN ('ocean cinemas','ocean-cinemas','oceancinemas')
            AND status = 'active'
@@ -48613,7 +48778,7 @@ app.post('/ocean-cinemas/subscriptions/subscribe', async (req, res) => {
         ? `Suscripcion: ${plan.name} (Ocean Cinemas) — OFERTA -${appliedOffer.discount_pct}% (${appliedOffer.code})`
         : `Suscripcion: ${plan.name} (Ocean Cinemas)`;
       await client.query(
-        'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
+        'INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
         [userId, conceptoOferta, -effectivePrice, 'Ocean Cinemas', plan.currency]
       );
 
@@ -48622,7 +48787,7 @@ app.post('/ocean-cinemas/subscriptions/subscribe', async (req, res) => {
       nextPayment.setDate(nextPayment.getDate() + plan.intervalDays);
 
       const { rows: subRows } = await client.query(
-        `INSERT INTO ocean_pay_subscriptions
+        `INSERT INTO surface_subscriptions
            (user_id, card_id, project_id, plan_name, sub_name, price, currency, interval_days, next_payment, status)
          VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, 'active')
          RETURNING *`,
@@ -48653,7 +48818,7 @@ app.post('/ocean-cinemas/subscriptions/subscribe', async (req, res) => {
 });
 
 // Endpoint: Get Notifications
-app.get('/ocean-pay/notifications', async (req, res) => {
+app.get('/surface/notifications', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader) return res.status(401).json({ error: 'Token requerido' });
@@ -48662,7 +48827,7 @@ app.get('/ocean-pay/notifications', async (req, res) => {
     const userId = decoded.id || (decoded.id || decoded.uid);
 
     const { rows } = await pool.query(
-      'SELECT * FROM ocean_pay_notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50',
+      'SELECT * FROM surface_notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50',
       [userId]
     );
     res.json(rows);
@@ -48679,7 +48844,7 @@ async function createNotification(userId, type, title, message) {
   try {
     const client = await pool.connect(); // Use a fresh client or pool directly
     await client.query(
-      'INSERT INTO ocean_pay_notifications (user_id, type, title, message) VALUES ($1, $2, $3, $4)',
+      'INSERT INTO surface_notifications (user_id, type, title, message) VALUES ($1, $2, $3, $4)',
       [userId, type, title, message]
     );
     client.release();
@@ -48688,32 +48853,32 @@ async function createNotification(userId, type, title, message) {
   }
 }
 
-// Notificar usuarios Ocean Pay que aun no vincularon proyectos clave (evita duplicados diarios).
+// Notificar usuarios Surface que aun no vincularon proyectos clave (evita duplicados diarios).
 async function notifyUnlinkedUsers() {
   const client = await pool.connect();
   try {
     const { rowCount } = await client.query(`
-      INSERT INTO ocean_pay_notifications (user_id, type, title, message)
+      INSERT INTO surface_notifications (user_id, type, title, message)
       SELECT
         u.id,
         'link_reminder',
         'Vincula tus proyectos',
-        'Conecta Ocean Pay con tus apps del ecosistema para sincronizar saldo, progreso y suscripciones.'
-      FROM ocean_pay_users u
+        'Conecta Surface con tus apps del ecosistema para sincronizar saldo, progreso y suscripciones.'
+      FROM surface_users u
       WHERE NOT EXISTS (
         SELECT 1
         FROM oceanic_ethernet_user_links l
-        WHERE l.external_system = 'ocean_pay'
+        WHERE l.external_system = 'surface'
           AND l.external_user_id = u.id::text
       )
       AND NOT EXISTS (
         SELECT 1
-        FROM wildx_oceanpay_links w
-        WHERE w.ocean_pay_user_id = u.id
+        FROM wildx_surface_links w
+        WHERE w.surface_user_id = u.id
       )
       AND NOT EXISTS (
         SELECT 1
-        FROM ocean_pay_notifications n
+        FROM surface_notifications n
         WHERE n.user_id = u.id
           AND n.type = 'link_reminder'
           AND n.created_at >= NOW() - INTERVAL '24 hours'
@@ -48730,7 +48895,7 @@ async function notifyUnlinkedUsers() {
 }
 
 // Sync Ecoxionums from Client (Ecoxion App)
-app.post('/ocean-pay/sync-ecoxionums', async (req, res) => {
+app.post('/surface/sync-ecoxionums', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader) return res.status(401).json({ error: 'Token requerido' });
@@ -48750,7 +48915,7 @@ app.post('/ocean-pay/sync-ecoxionums', async (req, res) => {
       const primaryCard = await getPrimaryCardForUser(client, userId, true);
       if (!primaryCard) {
         await client.query('ROLLBACK');
-        return res.status(404).json({ error: 'No tienes una tarjeta principal activa en Ocean Pay.' });
+        return res.status(404).json({ error: 'No tienes una tarjeta principal activa en Surface.' });
       }
 
       const current = await getUnifiedCardCurrencyBalance(client, Number(primaryCard.id), ECOXION_CURRENCY, true);
@@ -48764,7 +48929,7 @@ app.post('/ocean-pay/sync-ecoxionums', async (req, res) => {
       });
 
       await client.query(
-        "INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)",
         [userId, 'Sincronizacion Ecoxion (App)', amount, 'Ecoxion', ECOXION_CURRENCY]
       );
 
@@ -48784,7 +48949,7 @@ app.post('/ocean-pay/sync-ecoxionums', async (req, res) => {
 });
 
 
-app.post('/ocean-pay/subscriptions/purchase', async (req, res) => {
+app.post('/surface/subscriptions/purchase', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader) return res.status(401).json({ error: 'Token requerido' });
@@ -48811,7 +48976,7 @@ app.post('/ocean-pay/subscriptions/purchase', async (req, res) => {
 
       if (isMetadataCurrency) {
         const { rows: metaRows } = await client.query(
-          "SELECT value FROM ocean_pay_metadata WHERE user_id = $1 AND key = $2 FOR UPDATE",
+          "SELECT value FROM surface_metadata WHERE user_id = $1 AND key = $2 FOR UPDATE",
           [userId, normalizedCurrency]
         );
         current = parseInt(metaRows[0]?.value || '0');
@@ -48820,12 +48985,12 @@ app.post('/ocean-pay/subscriptions/purchase', async (req, res) => {
           return res.status(400).json({ error: `Saldo insuficiente de ${normalizedCurrency.toUpperCase()}` });
         }
         await client.query(
-          "UPDATE ocean_pay_metadata SET value = $1 WHERE user_id = $2 AND key = $3",
+          "UPDATE surface_metadata SET value = $1 WHERE user_id = $2 AND key = $3",
           [(current - safePrice).toString(), userId, normalizedCurrency]
         );
       } else {
         const { rows: cardRows } = await client.query(
-          'SELECT id FROM ocean_pay_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
+          'SELECT id FROM surface_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
           [safeCardId, userId]
         );
         if (!cardRows.length) {
@@ -48847,7 +49012,7 @@ app.post('/ocean-pay/subscriptions/purchase', async (req, res) => {
 
       // Log TX
       await client.query(
-        "INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)",
         [userId, `Suscripción: ${subName}`, -safePrice, projectId, normalizedCurrency]
       );
 
@@ -48856,7 +49021,7 @@ app.post('/ocean-pay/subscriptions/purchase', async (req, res) => {
       nextPayment.setDate(nextPayment.getDate() + (intervalDays || 7));
 
       const { rows: sub } = await client.query(`
-        INSERT INTO ocean_pay_subscriptions (user_id, card_id, project_id, sub_name, plan_name, price, currency, interval_days, next_payment)
+        INSERT INTO surface_subscriptions (user_id, card_id, project_id, sub_name, plan_name, price, currency, interval_days, next_payment)
         VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8)
         RETURNING *
       `, [userId, safeCardId, projectId, subName, safePrice, normalizedCurrency, intervalDays || 7, nextPayment]);
@@ -48864,14 +49029,14 @@ app.post('/ocean-pay/subscriptions/purchase', async (req, res) => {
       // If it's nature_pass or dinopass, update metadata for faster access
       if (subName === 'Nature-Pass') {
         await client.query(`
-           INSERT INTO ocean_pay_metadata (user_id, key, value)
+           INSERT INTO surface_metadata (user_id, key, value)
            VALUES ($1, 'nature_pass', 'true')
            ON CONFLICT (user_id, key) DO UPDATE SET value = 'true'
         `, [userId]);
       } else if (subName.includes('DinoPass')) {
         const type = subName.includes('Elite') ? 'elite' : 'premium';
         await client.query(`
-           INSERT INTO ocean_pay_metadata (user_id, key, value)
+           INSERT INTO surface_metadata (user_id, key, value)
            VALUES ($1, 'dinopass_type', $2)
            ON CONFLICT (user_id, key) DO UPDATE SET value = $2
         `, [userId, type]);
@@ -48895,7 +49060,7 @@ setInterval(async () => {
   const now = new Date();
   try {
     const { rows: dueSubs } = await pool.query(
-      "SELECT * FROM ocean_pay_subscriptions WHERE status = 'active' AND next_payment <= $1",
+      "SELECT * FROM surface_subscriptions WHERE status = 'active' AND next_payment <= $1",
       [now]
     );
 
@@ -48908,7 +49073,7 @@ setInterval(async () => {
         await client.query('BEGIN');
 
         if (!sub.card_id) {
-          await client.query("UPDATE ocean_pay_subscriptions SET status = 'cancelled' WHERE id = $1", [sub.id]);
+          await client.query("UPDATE surface_subscriptions SET status = 'cancelled' WHERE id = $1", [sub.id]);
           await client.query('COMMIT');
           continue;
         }
@@ -48928,12 +49093,12 @@ setInterval(async () => {
           });
 
           await client.query(
-            "UPDATE ocean_pay_subscriptions SET last_payment = NOW(), next_payment = $1, end_date = $1 WHERE id = $2",
+            "UPDATE surface_subscriptions SET last_payment = NOW(), next_payment = $1, end_date = $1 WHERE id = $2",
             [nextDate, sub.id]
           );
 
           await client.query(
-            "INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)",
             [sub.user_id, `RenovaciÃ³n: ${displayName}`, -sub.price, sub.project_id, currency]
           );
 
@@ -48947,12 +49112,12 @@ setInterval(async () => {
           console.log(`[SUBS] Renovado ${displayName} para usuario ${sub.user_id}`);
         } else {
           await client.query(
-            "UPDATE ocean_pay_subscriptions SET status = 'cancelled', end_date = NOW() WHERE id = $1",
+            "UPDATE surface_subscriptions SET status = 'cancelled', end_date = NOW() WHERE id = $1",
             [sub.id]
           );
 
           if (displayName === 'Nature-Pass') {
-            await client.query("UPDATE ocean_pay_metadata SET value = 'false' WHERE user_id = $1 AND key = 'nature_pass'", [sub.user_id]);
+            await client.query("UPDATE surface_metadata SET value = 'false' WHERE user_id = $1 AND key = 'nature_pass'", [sub.user_id]);
           }
 
           await createNotification(
@@ -48980,7 +49145,7 @@ setInterval(async () => {
 
 
 // Rename card
-app.patch('/ocean-pay/api/cards/:id/rename', async (req, res) => {
+app.patch('/surface/api/cards/:id/rename', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader) return res.status(401).json({ error: 'Token requerido' });
 
@@ -49002,7 +49167,7 @@ app.patch('/ocean-pay/api/cards/:id/rename', async (req, res) => {
 
   try {
     const { rowCount } = await pool.query(
-      'UPDATE ocean_pay_cards SET card_name = $1 WHERE id = $2 AND user_id = $3',
+      'UPDATE surface_cards SET card_name = $1 WHERE id = $2 AND user_id = $3',
       [name.trim(), cardId, userId]
     );
 
@@ -49020,7 +49185,7 @@ app.patch('/ocean-pay/api/cards/:id/rename', async (req, res) => {
 // Transferir saldo entre propias tarjetas
 
 // Transferir saldo entre propias tarjetas
-app.post('/ocean-pay/api/transfer-self', async (req, res) => {
+app.post('/surface/api/transfer-self', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader) return res.status(401).json({ error: 'Token requerido' });
 
@@ -49031,7 +49196,7 @@ app.post('/ocean-pay/api/transfer-self', async (req, res) => {
     if ((decoded.id || decoded.uid)) {
       userId = parseInt((decoded.id || decoded.uid));
     } else if (decoded.username || decoded.un) {
-      const u = await pool.query('SELECT id FROM ocean_pay_users WHERE username=$1', [decoded.username || decoded.un]);
+      const u = await pool.query('SELECT id FROM surface_users WHERE username=$1', [decoded.username || decoded.un]);
       if (u.rows.length) userId = u.rows[0].id;
     }
   } catch (e) {
@@ -49057,7 +49222,7 @@ app.post('/ocean-pay/api/transfer-self', async (req, res) => {
 
     // Verificar propiedad de tarjetas
     const cardCheck = await client.query(
-      'SELECT id, user_id FROM ocean_pay_cards WHERE id IN ($1, $2)',
+      'SELECT id, user_id FROM surface_cards WHERE id IN ($1, $2)',
       [sourceCardId, destCardId]
     );
 
@@ -49068,7 +49233,7 @@ app.post('/ocean-pay/api/transfer-self', async (req, res) => {
 
     // Verificar saldo origen
     const balRes = await client.query(
-      'SELECT amount FROM ocean_pay_card_balances WHERE card_id = $1 AND currency_type = $2 FOR UPDATE',
+      'SELECT amount FROM surface_card_balances WHERE card_id = $1 AND currency_type = $2 FOR UPDATE',
       [sourceCardId, currency]
     );
     const currentBal = parseFloat(balRes.rows[0]?.amount || 0);
@@ -49080,19 +49245,19 @@ app.post('/ocean-pay/api/transfer-self', async (req, res) => {
 
     // Descontar
     await client.query(
-      `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      `INSERT INTO surface_card_balances (card_id, currency_type, amount)
        VALUES ($1, $2, $3)
        ON CONFLICT (card_id, currency_type)
-       DO UPDATE SET amount = ocean_pay_card_balances.amount + $3`,
+       DO UPDATE SET amount = surface_card_balances.amount + $3`,
       [sourceCardId, currency, -amt]
     );
 
     // Sumar
     await client.query(
-      `INSERT INTO ocean_pay_card_balances (card_id, currency_type, amount)
+      `INSERT INTO surface_card_balances (card_id, currency_type, amount)
          VALUES ($1, $2, $3)
          ON CONFLICT (card_id, currency_type)
-         DO UPDATE SET amount = ocean_pay_card_balances.amount + $3`,
+         DO UPDATE SET amount = surface_card_balances.amount + $3`,
       [destCardId, currency, amt]
     );
 
@@ -49101,7 +49266,7 @@ app.post('/ocean-pay/api/transfer-self', async (req, res) => {
 
     // Log transaction (Internal transfer)
     await client.query(
-      `INSERT INTO ocean_pay_pos (code, sender_id, sender_card_id, receiver_id, receiver_card_id, amount, currency, status, completed_at)
+      `INSERT INTO surface_pos (code, sender_id, sender_card_id, receiver_id, receiver_card_id, amount, currency, status, completed_at)
          VALUES ($1, $2, $3, $2, $4, $5, $6, 'completed', NOW())`,
       [selfCode, userId, sourceCardId, destCardId, amt, currency]
     );
@@ -49119,13 +49284,13 @@ app.post('/ocean-pay/api/transfer-self', async (req, res) => {
 });
 
 // Eliminar tarjeta secundaria (Supports both paths for compatibility)
-app.delete(['/ocean-pay/api/cards/:id', '/ocean-pay/cards/:id'], async (req, res) => {
+app.delete(['/surface/api/cards/:id', '/surface/cards/:id'], async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader) return res.status(401).json({ error: 'Token requerido' });
 
   // Debug Params
   const requestId = req.params.id;
-  console.log(`[DELETE /ocean-pay/cards/${requestId}] Request received.`);
+  console.log(`[DELETE /surface/cards/${requestId}] Request received.`);
 
   let userId;
   try {
@@ -49134,7 +49299,7 @@ app.delete(['/ocean-pay/api/cards/:id', '/ocean-pay/cards/:id'], async (req, res
     if ((decoded.id || decoded.uid)) {
       userId = parseInt((decoded.id || decoded.uid));
     } else if (decoded.username || decoded.un) {
-      const u = await pool.query('SELECT id FROM ocean_pay_users WHERE username=$1', [decoded.username || decoded.un]);
+      const u = await pool.query('SELECT id FROM surface_users WHERE username=$1', [decoded.username || decoded.un]);
       if (u.rows.length) userId = u.rows[0].id;
     }
   } catch (e) {
@@ -49142,44 +49307,44 @@ app.delete(['/ocean-pay/api/cards/:id', '/ocean-pay/cards/:id'], async (req, res
   }
 
   if (!userId) {
-    console.log(`[DELETE /ocean-pay/cards/${requestId}] User not found.`);
+    console.log(`[DELETE /surface/cards/${requestId}] User not found.`);
     return res.status(404).json({ error: 'Usuario no encontrado' });
   }
 
   const cardId = parseInt(requestId);
   if (isNaN(cardId)) {
-    console.log(`[DELETE /ocean-pay/cards/${requestId}] Invalid Card ID.`);
+    console.log(`[DELETE /surface/cards/${requestId}] Invalid Card ID.`);
     return res.status(400).json({ error: 'ID de tarjeta inválido' });
   }
 
   try {
-    const cardRes = await pool.query('SELECT is_primary, user_id FROM ocean_pay_cards WHERE id = $1', [cardId]);
+    const cardRes = await pool.query('SELECT is_primary, user_id FROM surface_cards WHERE id = $1', [cardId]);
     if (!cardRes.rows.length) {
-      console.log(`[DELETE /ocean-pay/cards/${requestId}] Card not found in DB.`);
+      console.log(`[DELETE /surface/cards/${requestId}] Card not found in DB.`);
       return res.status(404).json({ error: 'Tarjeta no encontrada' });
     }
 
     const card = cardRes.rows[0];
     if (card.user_id !== userId) {
-      console.log(`[DELETE /ocean-pay/cards/${requestId}] Unauthorized access (User: ${userId}, Owner: ${card.user_id}).`);
+      console.log(`[DELETE /surface/cards/${requestId}] Unauthorized access (User: ${userId}, Owner: ${card.user_id}).`);
       return res.status(403).json({ error: 'No autorizado' });
     }
     if (card.is_primary) {
-      console.log(`[DELETE /ocean-pay/cards/${requestId}] Attempt to delete primary card.`);
+      console.log(`[DELETE /surface/cards/${requestId}] Attempt to delete primary card.`);
       return res.status(400).json({ error: 'No puedes eliminar la tarjeta principal' });
     }
 
-    await pool.query('DELETE FROM ocean_pay_cards WHERE id = $1', [cardId]);
-    console.log(`[DELETE /ocean-pay/cards/${requestId}] Success.`);
+    await pool.query('DELETE FROM surface_cards WHERE id = $1', [cardId]);
+    console.log(`[DELETE /surface/cards/${requestId}] Success.`);
     res.json({ success: true, message: 'Tarjeta eliminada' });
   } catch (e) {
-    console.error(`[DELETE /ocean-pay/cards/${requestId}] Internal Error:`, e);
+    console.error(`[DELETE /surface/cards/${requestId}] Internal Error:`, e);
     res.status(500).json({ error: 'Error al eliminar tarjeta' });
   }
 });
 
 // Stats for charts: Ingresos y Gastos por divisa
-app.get('/ocean-pay/api/stats/transactions', async (req, res) => {
+app.get('/surface/api/stats/transactions', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader) return res.status(401).json({ error: 'Token requerido' });
 
@@ -49190,7 +49355,7 @@ app.get('/ocean-pay/api/stats/transactions', async (req, res) => {
     if ((decoded.id || decoded.uid)) {
       userId = parseInt((decoded.id || decoded.uid));
     } else if (decoded.username || decoded.un) {
-      const u = await pool.query('SELECT id FROM ocean_pay_users WHERE username=$1', [decoded.username || decoded.un]);
+      const u = await pool.query('SELECT id FROM surface_users WHERE username=$1', [decoded.username || decoded.un]);
       if (u.rows.length) userId = u.rows[0].id;
     }
   } catch (e) {
@@ -49204,7 +49369,7 @@ app.get('/ocean-pay/api/stats/transactions', async (req, res) => {
     // Ingresos (POS): Recibido por mi (receiver_id = userId)
     const posIncomes = await pool.query(`
       SELECT currency, SUM(amount) as total
-      FROM ocean_pay_pos
+      FROM surface_pos
       WHERE receiver_id = $1 AND status = 'completed' AND sender_id != $1
       GROUP BY currency
     `, [userId]);
@@ -49212,17 +49377,17 @@ app.get('/ocean-pay/api/stats/transactions', async (req, res) => {
     // Gastos (POS): Enviado por mi (sender_id = userId)
     const posExpenses = await pool.query(`
       SELECT currency, SUM(amount) as total
-      FROM ocean_pay_pos
+      FROM surface_pos
       WHERE sender_id = $1 AND status = 'completed' AND receiver_id != $1
       GROUP BY currency
     `, [userId]);
 
-    // 2. Legacy Data (ocean_pay_txs)
+    // 2. Legacy Data (surface_txs)
     let legacyStats = { rows: [] };
     try {
       legacyStats = await pool.query(`
           SELECT moneda as currency, SUM(monto) as total
-          FROM ocean_pay_txs
+          FROM surface_txs
           WHERE user_id = $1
           GROUP BY moneda
         `, [userId]);
@@ -49283,7 +49448,7 @@ app.get('/ocean-pay/api/stats/transactions', async (req, res) => {
 });
 
 // Global analytics for Misc dashboard (all users, all projects)
-app.get('/ocean-pay/api/stats/global-overview', async (req, res) => {
+app.get('/surface/api/stats/global-overview', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -49302,24 +49467,24 @@ app.get('/ocean-pay/api/stats/global-overview', async (req, res) => {
     };
 
     const [usersRes, txsRes, posRes, usageRes, flowRes, trendRes] = await Promise.all([
-      pool.query('SELECT COUNT(*)::int AS total_users FROM ocean_pay_users'),
-      pool.query('SELECT COUNT(*)::int AS total_txs FROM ocean_pay_txs'),
+      pool.query('SELECT COUNT(*)::int AS total_users FROM surface_users'),
+      pool.query('SELECT COUNT(*)::int AS total_txs FROM surface_txs'),
       pool.query(`
         SELECT
           COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_pos,
           COUNT(*) FILTER (WHERE status = 'pending')::int AS pending_pos,
           COALESCE(SUM(amount) FILTER (WHERE status = 'completed'), 0)::numeric AS pos_completed_volume
-        FROM ocean_pay_pos
+        FROM surface_pos
       `),
       pool.query(`
         WITH tx_usage AS (
           SELECT LOWER(COALESCE(moneda, 'unknown')) AS currency, COUNT(*)::int AS ops
-          FROM ocean_pay_txs
+          FROM surface_txs
           GROUP BY 1
         ),
         pos_usage AS (
           SELECT LOWER(COALESCE(currency, 'unknown')) AS currency, COUNT(*)::int AS ops
-          FROM ocean_pay_pos
+          FROM surface_pos
           GROUP BY 1
         ),
         merged AS (
@@ -49341,15 +49506,15 @@ app.get('/ocean-pay/api/stats/global-overview', async (req, res) => {
           COALESCE(SUM(CASE WHEN monto > 0 THEN monto ELSE 0 END), 0)::numeric AS incoming,
           COALESCE(SUM(CASE WHEN monto < 0 THEN ABS(monto) ELSE 0 END), 0)::numeric AS outgoing,
           COUNT(*)::int AS operations
-        FROM ocean_pay_txs
+        FROM surface_txs
         GROUP BY 1
         ORDER BY operations DESC, currency ASC
       `),
       pool.query(`
         WITH timeline AS (
-          SELECT DATE(created_at) AS d, user_id::text AS uid FROM ocean_pay_txs
+          SELECT DATE(created_at) AS d, user_id::text AS uid FROM surface_txs
           UNION ALL
-          SELECT DATE(created_at) AS d, sender_id::text AS uid FROM ocean_pay_pos
+          SELECT DATE(created_at) AS d, sender_id::text AS uid FROM surface_pos
         )
         SELECT
           d::text AS day,
@@ -49406,12 +49571,12 @@ app.get('/ocean-pay/api/stats/global-overview', async (req, res) => {
     if (err?.name === 'TokenExpiredError') {
       return res.status(401).json({ error: 'Token expirado' });
     }
-    console.error('Error en GET /ocean-pay/api/stats/global-overview:', err);
+    console.error('Error en GET /surface/api/stats/global-overview:', err);
     return res.status(500).json({ error: 'Error obteniendo analiticas globales' });
   }
 });
 
-app.get('/ocean-pay/user-info', async (req, res) => {
+app.get('/surface/user-info', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) return res.status(401).json({ error: 'Token requerido' });
@@ -49419,11 +49584,11 @@ app.get('/ocean-pay/user-info', async (req, res) => {
     const decoded = jwt.verify(token, getStudioSecret());
     const userId = (decoded.id || decoded.uid) || decoded.id;
 
-    const { rows } = await pool.query('SELECT id, username, email FROM ocean_pay_users WHERE id = $1', [userId]);
+    const { rows } = await pool.query('SELECT id, username, email FROM surface_users WHERE id = $1', [userId]);
     if (rows.length === 0) return res.status(404).json({ error: 'Usuario no encontrado' });
 
     // NATURE-PASS CHECK
-    const { rows: meta } = await pool.query("SELECT value FROM ocean_pay_metadata WHERE user_id = $1 AND key = 'nature_pass'", [userId]);
+    const { rows: meta } = await pool.query("SELECT value FROM surface_metadata WHERE user_id = $1 AND key = 'nature_pass'", [userId]);
     const hasNaturePass = meta.length > 0 && meta[0].value === 'true';
 
     res.json({ ...rows[0], hasNaturePass });
@@ -49436,7 +49601,7 @@ app.get('/ocean-pay/user-info', async (req, res) => {
 /* =================================
    NATUREPEDIA: ECOBOOKS API (UNIFIED WALLET)
    ================================= */
-app.get('/ocean-pay/ecobooks/balance', async (req, res) => {
+app.get('/surface/ecobooks/balance', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) return res.status(401).json({ error: 'Token requerido' });
@@ -49450,7 +49615,7 @@ app.get('/ocean-pay/ecobooks/balance', async (req, res) => {
       const client = await pool.connect();
       try {
         const { rows: ownershipRows } = await client.query(
-          'SELECT id FROM ocean_pay_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
+          'SELECT id FROM surface_cards WHERE id = $1 AND user_id = $2 LIMIT 1',
           [cardId, userId]
         );
         if (!ownershipRows.length) return res.status(403).json({ error: 'Tarjeta no valida' });
@@ -49465,7 +49630,7 @@ app.get('/ocean-pay/ecobooks/balance', async (req, res) => {
     try {
       const { rows } = await client.query(`
         SELECT c.id, c.card_number, c.card_name, c.is_primary
-        FROM ocean_pay_cards c
+        FROM surface_cards c
         WHERE c.user_id = $1 AND c.is_active = true
         ORDER BY c.is_primary DESC, c.id ASC
       `, [userId]);
@@ -49485,7 +49650,7 @@ app.get('/ocean-pay/ecobooks/balance', async (req, res) => {
   }
 });
 
-app.post(['/ocean-pay/ecobooks/change', '/naturepedia/ecobooks/change'], async (req, res) => {
+app.post(['/surface/ecobooks/change', '/naturepedia/ecobooks/change'], async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) return res.status(401).json({ error: 'Token requerido' });
@@ -49501,7 +49666,7 @@ app.post(['/ocean-pay/ecobooks/change', '/naturepedia/ecobooks/change'], async (
     try {
       await client.query('BEGIN');
       const { rows: cardVerify } = await client.query(
-        "SELECT id FROM ocean_pay_cards WHERE id = $1 AND user_id = $2",
+        "SELECT id FROM surface_cards WHERE id = $1 AND user_id = $2",
         [cardId, userId]
       );
       if (cardVerify.length === 0) {
@@ -49525,7 +49690,7 @@ app.post(['/ocean-pay/ecobooks/change', '/naturepedia/ecobooks/change'], async (
       });
 
       await client.query(
-        `INSERT INTO ocean_pay_txs(user_id, concepto, monto, origen, moneda)
+        `INSERT INTO surface_txs(user_id, concepto, monto, origen, moneda)
          VALUES($1, $2, $3, $4, 'ecobooks')`,
         [userId, concept, change, origin]
       );
@@ -49544,15 +49709,15 @@ app.post(['/ocean-pay/ecobooks/change', '/naturepedia/ecobooks/change'], async (
   }
 });
 
-/* ===== OCEAN PAY - SUBSCRIPTIONS & NOTIFICATIONS ===== */
+/* ===== SURFACE - SUBSCRIPTIONS & NOTIFICATIONS ===== */
 
 // Obtener mis suscripciones (con compatibilidad de esquemas) - duplicado
 // Comprar/Renovar Suscripción Premium (Semanal)
-app.post('/ocean-pay/subscriptions/subscribe', async (req, res) => {
+app.post('/surface/subscriptions/subscribe', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader) return res.status(401).json({ error: 'No autorizado' });
   const token = authHeader.split(' ')[1];
-  const { cardId, plan = 'Premium', durationDays = 7, price = 500, projectId = 'Ocean Pay', subName } = req.body;
+  const { cardId, plan = 'Premium', durationDays = 7, price = 500, projectId = 'Surface', subName } = req.body;
   const safeCardId = Number(cardId);
   const safePrice = Math.max(0, Number(price || 0));
 
@@ -49563,7 +49728,7 @@ app.post('/ocean-pay/subscriptions/subscribe', async (req, res) => {
     await client.query('BEGIN');
 
     // 1. Verificar tarjeta y saldo unificado
-    const { rows: cardRows } = await client.query('SELECT id FROM ocean_pay_cards WHERE id = $1 AND user_id = $2', [safeCardId, userId]);
+    const { rows: cardRows } = await client.query('SELECT id FROM surface_cards WHERE id = $1 AND user_id = $2', [safeCardId, userId]);
     if (cardRows.length === 0) throw new Error('Tarjeta no encontrada');
 
     let currentWildgems = await getUnifiedCardCurrencyBalance(client, safeCardId, 'wildgems', true);
@@ -49583,14 +49748,14 @@ app.post('/ocean-pay/subscriptions/subscribe', async (req, res) => {
     endDate.setDate(endDate.getDate() + durationDays);
 
     const { rows: subRows } = await client.query(
-      `INSERT INTO ocean_pay_subscriptions(user_id, plan_name, sub_name, project_id, price, end_date, currency, card_id) 
+      `INSERT INTO surface_subscriptions(user_id, plan_name, sub_name, project_id, price, end_date, currency, card_id) 
        VALUES($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
       [userId, plan, subName || plan, projectId, safePrice, endDate, 'wildgems', safeCardId]
     );
 
     // 4. Crear notificación de éxito
     await client.query(
-      'INSERT INTO ocean_pay_notifications(user_id, title, message, type) VALUES($1, $2, $3, $4)',
+      'INSERT INTO surface_notifications(user_id, title, message, type) VALUES($1, $2, $3, $4)',
       [userId, 'Suscripción Activada', `Ãƒâ€šÃ‚Â¡Felicidades! Tu plan ${plan} de ${projectId} ha sido activado correctamente por ${durationDays} días.`, 'success']
     );
 
@@ -49605,7 +49770,7 @@ app.post('/ocean-pay/subscriptions/subscribe', async (req, res) => {
 });
 
 // Obtener mis notificaciones
-app.get('/ocean-pay/notifications/me', async (req, res) => {
+app.get('/surface/notifications/me', async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!authHeader) return res.status(401).json({ error: 'No autorizado' });
   const token = authHeader.split(' ')[1];
@@ -49624,7 +49789,7 @@ app.get('/ocean-pay/notifications/me', async (req, res) => {
   if (!decoded) return res.status(401).json({ error: 'Token inválido' });
   const userId = decoded.id || decoded.uid;
   try {
-    const { rows } = await pool.query('SELECT * FROM ocean_pay_notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20', [userId]);
+    const { rows } = await pool.query('SELECT * FROM surface_notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20', [userId]);
     res.json(rows);
   } catch (e) {
     res.status(500).json({ error: 'Error al obtener notificaciones' });
@@ -49634,7 +49799,7 @@ app.get('/ocean-pay/notifications/me', async (req, res) => {
 // Marcar notificación como leída
 
 // Historial de transacciones (compatibilidad de cliente)
-app.get(['/surface/txs/:userId', '/ocean-pay/txs/:userId'], async (req, res) => {
+app.get('/surface/txs/:userId', async (req, res) => {
   try {
     const authHeader = req.headers.authorization || '';
     if (!authHeader.startsWith('Bearer ')) {
@@ -49665,7 +49830,7 @@ app.get(['/surface/txs/:userId', '/ocean-pay/txs/:userId'], async (req, res) => 
          origen,
          COALESCE(moneda, '') AS moneda,
          created_at
-       FROM ocean_pay_txs
+       FROM surface_txs
        WHERE user_id = $1
        ORDER BY created_at DESC NULLS LAST, id DESC
        LIMIT 300`,
@@ -49674,36 +49839,36 @@ app.get(['/surface/txs/:userId', '/ocean-pay/txs/:userId'], async (req, res) => 
 
     return res.json(rows);
   } catch (err) {
-    console.error('Error en GET /ocean-pay/txs/:userId:', err);
+    console.error('Error en GET /surface/txs/:userId:', err);
     return res.status(500).json({ error: 'Error al obtener transacciones' });
   }
 });
-app.post('/ocean-pay/notifications/read/:id', async (req, res) => {
+app.post('/surface/notifications/read/:id', async (req, res) => {
   const { id } = req.params;
-  await pool.query('UPDATE ocean_pay_notifications SET is_read = TRUE WHERE id = $1', [id]);
+  await pool.query('UPDATE surface_notifications SET is_read = TRUE WHERE id = $1', [id]);
   res.json({ success: true });
 });
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-// OCEAN PAY â€” UNIFIED CURRENCY MIGRATION
+// SURFACE â€” UNIFIED CURRENCY MIGRATION
 // Consolida TODOS los saldos en user_currency (una fila por usuario+moneda).
 // Fuentes migradas:
-//   1. ocean_pay_users.aquabux / appbux / ecoxionums  (columnas directas)
-//   2. ocean_pay_card_balances (por tarjeta -> suma por usuario)
+//   1. surface_users.aquabux / appbux / ecoxionums  (columnas directas)
+//   2. surface_card_balances (por tarjeta -> suma por usuario)
 // La tabla user_currency ya existia para ecocorebits; la extendemos para todo.
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 const OP_ALL_CURRENCIES = UNIFIED_WALLET_CURRENCIES;
 
 // Leer saldo unificado de un usuario para una moneda
-// FUENTE PRIMARIA: ocean_pay_wallet (tabla unificada)
+// FUENTE PRIMARIA: surface_wallet (tabla unificada)
 async function getUnifiedBalance(client, userId, currency) {
   const curr = String(currency || '').trim().toLowerCase();
   
   // Intentar leer desde la nueva tabla unificada primero
   try {
     const { rows } = await client.query(
-      'SELECT amount FROM ocean_pay_wallet WHERE user_id = $1 AND currency = $2 LIMIT 1',
+      'SELECT amount FROM surface_wallet WHERE user_id = $1 AND currency = $2 LIMIT 1',
       [userId, curr]
     );
     if (rows.length > 0) {
@@ -49714,7 +49879,7 @@ async function getUnifiedBalance(client, userId, currency) {
     // Si la tabla no existe aun, fallback al sistema anterior
   }
   
-  // Fallback: sistema anterior (ocean_pay_user_balances JSONB)
+  // Fallback: sistema anterior (surface_user_balances JSONB)
   const balances = await getUserWalletBalances(client, userId, false);
   let amount = Number(balances[curr] || 0);
   // Compatibilidad: migracion Aurex -> Tides
@@ -49725,7 +49890,7 @@ async function getUnifiedBalance(client, userId, currency) {
 }
 
 // Escribir saldo unificado (upsert)
-// FUENTE PRIMARIA: ocean_pay_wallet (tabla unificada)
+// FUENTE PRIMARIA: surface_wallet (tabla unificada)
 async function setUnifiedBalance(client, userId, currency, amount) {
   const curr = String(currency || '').trim().toLowerCase();
   const safeAmount = Math.max(0, Number(amount) || 0);
@@ -49733,7 +49898,7 @@ async function setUnifiedBalance(client, userId, currency, amount) {
   // Escribir en la nueva tabla unificada
   try {
     await client.query(
-      `INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+      `INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
        VALUES ($1, $2, $3, 'api_update', NOW())
        ON CONFLICT (user_id, currency) DO UPDATE
          SET amount = EXCLUDED.amount,
@@ -49829,7 +49994,7 @@ async function getAllUnifiedBalances(client, userId) {
   // Intentar leer desde la nueva tabla unificada primero
   try {
     const { rows } = await client.query(
-      'SELECT currency, amount FROM ocean_pay_wallet WHERE user_id = $1',
+      'SELECT currency, amount FROM surface_wallet WHERE user_id = $1',
       [userId]
     );
     if (rows.length > 0) {
@@ -49862,7 +50027,7 @@ async function getAllUnifiedBalancesLegacy(client, userId) {
 }
 
 // â”€â”€ Admin: ejecutar migracion completa â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.post('/ocean-pay/admin/migrate-currencies', async (req, res) => {
+app.post('/surface/admin/migrate-currencies', async (req, res) => {
   if (!requireOwsStoreAdmin(req, res)) return;
 
   const client = await pool.connect();
@@ -49875,9 +50040,9 @@ app.post('/ocean-pay/admin/migrate-currencies', async (req, res) => {
       ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
     `).catch(() => {});
 
-    // 2. Obtener todos los usuarios de Ocean Pay
+    // 2. Obtener todos los usuarios de Surface
     const { rows: users } = await client.query(
-      'SELECT id, aquabux, appbux, ecoxionums FROM ocean_pay_users'
+      'SELECT id, aquabux, appbux, ecoxionums FROM surface_users'
     );
 
     let migratedUsers = 0;
@@ -49889,18 +50054,18 @@ app.post('/ocean-pay/admin/migrate-currencies', async (req, res) => {
 
       // Recopilar saldos de TODAS las fuentes para este usuario
 
-      // Fuente A: columnas directas en ocean_pay_users
+      // Fuente A: columnas directas en surface_users
       const directBalances = {
         aquabux:    Number(user.aquabux    || 0),
         appbux:     Number(user.appbux     || 0),
         ecoxionums: Number(user.ecoxionums || 0),
       };
 
-      // Fuente B: ocean_pay_card_balances (suma de todas las tarjetas del usuario)
+      // Fuente B: surface_card_balances (suma de todas las tarjetas del usuario)
       const { rows: cardRows } = await client.query(
         `SELECT b.currency_type, SUM(b.amount) AS total
-         FROM ocean_pay_card_balances b
-         JOIN ocean_pay_cards c ON c.id = b.card_id
+         FROM surface_card_balances b
+         JOIN surface_cards c ON c.id = b.card_id
          WHERE c.user_id = $1
          GROUP BY b.currency_type`,
         [uid]
@@ -50005,7 +50170,7 @@ app.post('/ocean-pay/admin/migrate-currencies', async (req, res) => {
 });
 
 // ── Admin: verificación estricta y panel de saldo para la administración ──
-app.post(['/surface/api/admin/set-balance', '/ocean-pay/api/admin/set-balance'], async (req, res) => {
+app.post('/surface/api/admin/set-balance', async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -50032,7 +50197,7 @@ app.post(['/surface/api/admin/set-balance', '/ocean-pay/api/admin/set-balance'],
     if (callerUsername.toLowerCase() === 'oceanandwild') {
       isAuthorized = true;
     } else if (callerId) {
-      const { rows: uRows } = await client.query('SELECT username FROM ocean_pay_users WHERE id = $1', [callerId]);
+      const { rows: uRows } = await client.query('SELECT username FROM surface_users WHERE id = $1', [callerId]);
       if (uRows.length && uRows[0].username.toLowerCase() === 'oceanandwild') {
         isAuthorized = true;
       }
@@ -50053,7 +50218,7 @@ app.post(['/surface/api/admin/set-balance', '/ocean-pay/api/admin/set-balance'],
     // Resolver usuario objetivo si se especifica otro username
     let finalUserId = callerId;
     if (targetUsername && targetUsername.trim().toLowerCase() !== 'oceanandwild') {
-      const { rows: tRows } = await client.query('SELECT id, username FROM ocean_pay_users WHERE LOWER(username) = LOWER($1)', [targetUsername.trim()]);
+      const { rows: tRows } = await client.query('SELECT id, username FROM surface_users WHERE LOWER(username) = LOWER($1)', [targetUsername.trim()]);
       if (!tRows.length) {
         return res.status(404).json({ error: 'Usuario objetivo no encontrado.' });
       }
@@ -50072,7 +50237,7 @@ app.post(['/surface/api/admin/set-balance', '/ocean-pay/api/admin/set-balance'],
     }
 
     await client.query(`
-      INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+      INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
       VALUES ($1, $2, $3, 'admin_panel', NOW())
       ON CONFLICT (user_id, currency) DO UPDATE
         SET amount = EXCLUDED.amount,
@@ -50083,7 +50248,7 @@ app.post(['/surface/api/admin/set-balance', '/ocean-pay/api/admin/set-balance'],
     await setUnifiedBalance(client, finalUserId, normCurrency, newBalance);
 
     await client.query(
-      'INSERT INTO ocean_pay_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
+      'INSERT INTO surface_txs (user_id, concepto, monto, origen, moneda) VALUES ($1, $2, $3, $4, $5)',
       [finalUserId, `Ajuste Admin OWS (${mode === 'add' ? '+' : '='}${numAmount})`, mode === 'add' ? numAmount : (newBalance - currentBal), 'Admin Panel', normCurrency]
     );
 
@@ -50099,7 +50264,7 @@ app.post(['/surface/api/admin/set-balance', '/ocean-pay/api/admin/set-balance'],
     });
   } catch (err) {
     await client.query('ROLLBACK');
-    console.error('Error en /ocean-pay/api/admin/set-balance:', err);
+    console.error('Error en /surface/api/admin/set-balance:', err);
     return res.status(500).json({ error: err.message });
   } finally {
     client.release();
@@ -50107,7 +50272,7 @@ app.post(['/surface/api/admin/set-balance', '/ocean-pay/api/admin/set-balance'],
 });
 
 // Endpoint público autenticado para verificar si un destinatario existe
-app.get(['/surface/api/users/check', '/ocean-pay/api/users/check'], async (req, res) => {
+app.get('/surface/api/users/check', async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ exists: false, error: 'Token requerido' });
@@ -50121,7 +50286,7 @@ app.get(['/surface/api/users/check', '/ocean-pay/api/users/check'], async (req, 
   const client = await pool.connect();
   try {
     const { rows } = await client.query(
-      'SELECT id, username FROM ocean_pay_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
+      'SELECT id, username FROM surface_users WHERE LOWER(username) = LOWER($1) LIMIT 1',
       [username]
     );
 
@@ -50137,7 +50302,7 @@ app.get(['/surface/api/users/check', '/ocean-pay/api/users/check'], async (req, 
       }
     });
   } catch (err) {
-    console.error('Error en /ocean-pay/api/users/check:', err);
+    console.error('Error en /surface/api/users/check:', err);
     return res.status(500).json({ exists: false, error: 'Error del servidor' });
   } finally {
     client.release();
@@ -50145,7 +50310,7 @@ app.get(['/surface/api/users/check', '/ocean-pay/api/users/check'], async (req, 
 });
 
 // Endpoint para limpiar/eliminar el historial de transacciones del usuario autenticado
-app.delete(['/surface/api/txs/clear', '/surface/txs/:userId/clear', '/ocean-pay/api/txs/clear', '/ocean-pay/txs/:userId/clear'], async (req, res) => {
+app.delete(['/surface/api/txs/clear', '/surface/txs/:userId/clear'], async (req, res) => {
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Token requerido' });
@@ -50165,7 +50330,7 @@ app.delete(['/surface/api/txs/clear', '/surface/txs/:userId/clear', '/ocean-pay/
   const client = await pool.connect();
   try {
     const { rowCount } = await client.query(
-      'DELETE FROM ocean_pay_txs WHERE user_id = $1',
+      'DELETE FROM surface_txs WHERE user_id = $1',
       [userId]
     );
 
@@ -50175,7 +50340,7 @@ app.delete(['/surface/api/txs/clear', '/surface/txs/:userId/clear', '/ocean-pay/
       message: 'Historial de movimientos eliminado correctamente.'
     });
   } catch (err) {
-    console.error('Error en DELETE /ocean-pay/api/txs/clear:', err);
+    console.error('Error en DELETE /surface/api/txs/clear:', err);
     return res.status(500).json({ error: 'Error al limpiar historial de transacciones' });
   } finally {
     client.release();
@@ -50184,7 +50349,7 @@ app.delete(['/surface/api/txs/clear', '/surface/txs/:userId/clear', '/ocean-pay/
 
 // â”€â”€ Admin: consultar saldos unificados de un usuario â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // ── Admin: buscar usuario por ID o por Username ────────────────────
-app.get('/ocean-pay/admin/users/lookup', async (req, res) => {
+app.get('/surface/admin/users/lookup', async (req, res) => {
   if (!requireOwsStoreAdmin(req, res)) return;
   const searchTerm = String(req.query.query || '').trim();
   if (!searchTerm) return res.status(400).json({ error: 'Parámetro query requerido' });
@@ -50195,10 +50360,10 @@ app.get('/ocean-pay/admin/users/lookup', async (req, res) => {
     let queryParams = [];
 
     if (/^\d+$/.test(searchTerm)) {
-      queryText = 'SELECT id, username FROM ocean_pay_users WHERE id = $1';
+      queryText = 'SELECT id, username FROM surface_users WHERE id = $1';
       queryParams = [Number(searchTerm)];
     } else {
-      queryText = 'SELECT id, username FROM ocean_pay_users WHERE LOWER(username) = LOWER($1)';
+      queryText = 'SELECT id, username FROM surface_users WHERE LOWER(username) = LOWER($1)';
       queryParams = [searchTerm];
     }
 
@@ -50215,7 +50380,7 @@ app.get('/ocean-pay/admin/users/lookup', async (req, res) => {
   }
 });
 
-app.get('/ocean-pay/admin/balances/:userId', async (req, res) => {
+app.get('/surface/admin/balances/:userId', async (req, res) => {
   if (!requireOwsStoreAdmin(req, res)) return;
   const userId = Number(req.params.userId);
   if (!userId) return res.status(400).json({ error: 'userId invalido' });
@@ -50226,13 +50391,13 @@ app.get('/ocean-pay/admin/balances/:userId', async (req, res) => {
 
     // Comparar con fuentes originales para auditoria
     const { rows: userRows } = await client.query(
-      'SELECT aquabux, appbux, ecoxionums FROM ocean_pay_users WHERE id = $1',
+      'SELECT aquabux, appbux, ecoxionums FROM surface_users WHERE id = $1',
       [userId]
     );
     const { rows: cardRows } = await client.query(
       `SELECT b.currency_type, SUM(b.amount) AS total
-       FROM ocean_pay_card_balances b
-       JOIN ocean_pay_cards c ON c.id = b.card_id
+       FROM surface_card_balances b
+       JOIN surface_cards c ON c.id = b.card_id
        WHERE c.user_id = $1
        GROUP BY b.currency_type`,
       [userId]
@@ -50245,7 +50410,7 @@ app.get('/ocean-pay/admin/balances/:userId', async (req, res) => {
     let walletRows = [];
     try {
       const wr = await client.query(
-        'SELECT currency, amount, source, updated_at FROM ocean_pay_wallet WHERE user_id = $1 ORDER BY currency',
+        'SELECT currency, amount, source, updated_at FROM surface_wallet WHERE user_id = $1 ORDER BY currency',
         [userId]
       );
       walletRows = wr.rows;
@@ -50257,8 +50422,8 @@ app.get('/ocean-pay/admin/balances/:userId', async (req, res) => {
       unified: balances,
       wallet_table: walletRows,
       sources: {
-        ocean_pay_users: userRows[0] || {},
-        ocean_pay_card_balances: cardMap,
+        surface_users: userRows[0] || {},
+        surface_card_balances: cardMap,
       }
     });
   } finally {
@@ -50267,7 +50432,7 @@ app.get('/ocean-pay/admin/balances/:userId', async (req, res) => {
 });
 
 // â”€â”€ Admin: ajustar saldo unificado de un usuario â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app.patch('/ocean-pay/admin/balances/:userId', async (req, res) => {
+app.patch('/surface/admin/balances/:userId', async (req, res) => {
   if (!requireOwsStoreAdmin(req, res)) return;
   const userId = Number(req.params.userId);
   if (!userId) return res.status(400).json({ error: 'userId invalido' });
@@ -50306,15 +50471,15 @@ app.patch('/ocean-pay/admin/balances/:userId', async (req, res) => {
 });
 
 // â"€â"€ Admin: consultar TODOS los saldos de TODOS los usuarios (vista rapida) â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
-app.get('/ocean-pay/admin/wallet/all', async (req, res) => {
+app.get('/surface/admin/wallet/all', async (req, res) => {
   if (!requireOwsStoreAdmin(req, res)) return;
   
   const client = await pool.connect();
   try {
     const { rows } = await client.query(`
       SELECT w.user_id, u.username, w.currency, w.amount, w.source, w.updated_at
-      FROM ocean_pay_wallet w
-      JOIN ocean_pay_users u ON u.id = w.user_id
+      FROM surface_wallet w
+      JOIN surface_users u ON u.id = w.user_id
       WHERE w.amount > 0
       ORDER BY u.username, w.currency
     `);
@@ -50344,8 +50509,8 @@ app.get('/ocean-pay/admin/wallet/all', async (req, res) => {
   }
 });
 
-// â"€â"€ Admin: actualizar directamente la tabla unificada ocean_pay_wallet â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
-app.put('/ocean-pay/admin/wallet/:userId/:currency', async (req, res) => {
+// â"€â"€ Admin: actualizar directamente la tabla unificada surface_wallet â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
+app.put('/surface/admin/wallet/:userId/:currency', async (req, res) => {
   if (!requireOwsStoreAdmin(req, res)) return;
   const userId = Number(req.params.userId);
   const currency = String(req.params.currency || '').trim().toLowerCase();
@@ -50362,7 +50527,7 @@ app.put('/ocean-pay/admin/wallet/:userId/:currency', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query(`
-      INSERT INTO ocean_pay_wallet (user_id, currency, amount, source, updated_at)
+      INSERT INTO surface_wallet (user_id, currency, amount, source, updated_at)
       VALUES ($1, $2, $3, 'admin_direct', NOW())
       ON CONFLICT (user_id, currency) DO UPDATE
         SET amount = EXCLUDED.amount,
@@ -50381,7 +50546,7 @@ app.put('/ocean-pay/admin/wallet/:userId/:currency', async (req, res) => {
 });
 
 // â"€â"€ Admin: obtener todas las divisas disponibles â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
-app.get('/ocean-pay/admin/currencies', async (req, res) => {
+app.get('/surface/admin/currencies', async (req, res) => {
   if (!requireOwsStoreAdmin(req, res)) return;
   res.json({
     success: true,
@@ -51426,7 +51591,7 @@ const OWS_DECISION_STATUSES = new Set(['pending', 'decided']);
 const OWS_IDEA_OUTCOMES = new Set(['accepted', 'rejected', 'deferred', 'done', 'archive', 'none']);
 const OWS_IDEA_OUTCOME_ALIASES = new Map([
   ['accept', 'accepted'],
-  ['accepted', 'accepted'],
+  'accepted',
   ['aceptar', 'accepted'],
   ['aceptada', 'accepted'],
   ['aceptado', 'accepted'],
@@ -51438,7 +51603,7 @@ const OWS_IDEA_OUTCOME_ALIASES = new Map([
   ['hacer', 'accepted'],
   ['hacerlo', 'accepted'],
   ['reject', 'rejected'],
-  ['rejected', 'rejected'],
+  'rejected',
   ['rechazar', 'rejected'],
   ['rechazada', 'rejected'],
   ['rechazado', 'rejected'],
@@ -51451,7 +51616,7 @@ const OWS_IDEA_OUTCOME_ALIASES = new Map([
   ['cancelar', 'rejected'],
   ['cancelada', 'rejected'],
   ['defer', 'deferred'],
-  ['deferred', 'deferred'],
+  'deferred',
   ['esperar', 'deferred'],
   ['espera', 'deferred'],
   ['despues', 'deferred'],
@@ -51463,7 +51628,7 @@ const OWS_IDEA_OUTCOME_ALIASES = new Map([
   ['luego', 'deferred'],
   ['aplazar', 'deferred'],
   ['aplazada', 'deferred'],
-  ['done', 'done'],
+  'done',
   ['completar', 'done'],
   ['completada', 'done'],
   ['completado', 'done'],
@@ -51474,12 +51639,12 @@ const OWS_IDEA_OUTCOME_ALIASES = new Map([
   ['hecha', 'done'],
   ['listo', 'done'],
   ['lista', 'done'],
-  ['archive', 'archive'],
+  'archive',
   ['archived', 'archive'],
   ['archivar', 'archive'],
   ['archivada', 'archive'],
   ['archivado', 'archive'],
-  ['none', 'none'],
+  'none',
   ['nada', 'none'],
   ['sin efecto', 'none'],
   ['mantener', 'none'],
@@ -57103,8 +57268,8 @@ async function ensureWildMindTables() {
 
 // GET /wildmind/api/wilders
 function getWildMindUser(req) {
-  const token = getOceanPayTokenFromRequest(req);
-  const payload = decodeOceanPayTokenOrNull(token);
+  const token = getSurfaceTokenFromRequest(req);
+  const payload = decodeSurfaceTokenOrNull(token);
   if (!payload) return null;
   const id = Number(payload.id || payload.uid || payload.sub);
   const username = String(payload.username || '').trim();
@@ -57293,7 +57458,7 @@ app.delete('/wildmind/api/wilders/:id', async (req, res) => {
   try {
     await ensureWildMindTables();
     const user = getWildMindUser(req);
-    if (!user) return res.status(401).json({ error: 'Token de Ocean Pay requerido' });
+    if (!user) return res.status(401).json({ error: 'Token de Surface requerido' });
     const { id } = req.params;
 
     const query = 'DELETE FROM wildmind_wilders WHERE id = $1 AND LOWER(creator_username) = LOWER($2)';
@@ -57319,7 +57484,7 @@ const wildMindFriendPair = (u1, u2) => {
 };
 const wildMindDisplayName = async (lower) => {
   try {
-    const { rows } = await pool.query('SELECT username FROM ocean_pay_users WHERE LOWER(username) = $1 LIMIT 1', [lower]);
+    const { rows } = await pool.query('SELECT username FROM surface_users WHERE LOWER(username) = $1 LIMIT 1', [lower]);
     if (rows.length) return rows[0].username;
   } catch (e) {}
   return lower;
@@ -57362,7 +57527,7 @@ app.post('/wildmind/api/friends/request', async (req, res) => {
     const to = String(req.body?.to || '').trim();
     if (!from || !to) return res.status(400).json({ error: 'Faltan usuarios' });
     if (from.toLowerCase() === to.toLowerCase()) return res.status(400).json({ error: 'No puedes agregarte a vos mismo' });
-    const target = await pool.query('SELECT username FROM ocean_pay_users WHERE LOWER(username) = LOWER($1) LIMIT 1', [to]);
+    const target = await pool.query('SELECT username FROM surface_users WHERE LOWER(username) = LOWER($1) LIMIT 1', [to]);
     if (!target.rows.length) return res.status(404).json({ error: 'Ese jugador no existe' });
     const [a, b] = wildMindFriendPair(from, to);
     const existing = await pool.query('SELECT status, requested_by FROM wildmind_friends WHERE user_a = $1 AND user_b = $2', [a, b]);
@@ -57478,7 +57643,7 @@ app.post('/wildmind/api/wilders/:id/start-session', async (req, res) => {
 // ---------------------------------------------------------------------
 // Cada usuario sube sus propios archivos. El audio se guarda en Cloudinary
 // (resource_type "video", que incluye audio) y la fila queda asociada a
-// ocean_pay_users: la misma cuenta que usan Surface y Ocean Pay.
+// surface_users: la misma cuenta que usan Surface y Surface.
 // =====================================================================
 
 let wavernoteTablesReady = false;
@@ -57489,7 +57654,7 @@ async function ensureWaverNoteTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS wavernote_tracks (
       id              BIGSERIAL PRIMARY KEY,
-      user_id         INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id         INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       title           TEXT NOT NULL,
       artist          TEXT NOT NULL DEFAULT '',
       album           TEXT NOT NULL DEFAULT '',
@@ -57528,7 +57693,7 @@ async function ensureWaverNoteTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS wavernote_playlists (
       id          BIGSERIAL PRIMARY KEY,
-      user_id     INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id     INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       name        TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -57555,7 +57720,7 @@ async function ensureWaverNoteTables() {
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS wavernote_likes (
-      user_id    INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id    INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       track_id   BIGINT NOT NULL REFERENCES wavernote_tracks(id) ON DELETE CASCADE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (user_id, track_id)
@@ -57566,7 +57731,7 @@ async function ensureWaverNoteTables() {
   // ajustes que antes vivían solo en el navegador de cada dispositivo.
   await pool.query(`
     CREATE TABLE IF NOT EXISTS wavernote_user_state (
-      user_id    INTEGER PRIMARY KEY REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id    INTEGER PRIMARY KEY REFERENCES surface_users(id) ON DELETE CASCADE,
       data       JSONB NOT NULL DEFAULT '{}'::jsonb,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
@@ -57576,7 +57741,7 @@ async function ensureWaverNoteTables() {
   // tendencias y el historial viajen completos entre dispositivos.
   await pool.query(`
     CREATE TABLE IF NOT EXISTS wavernote_plays (
-      user_id         INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id         INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       track_id        BIGINT NOT NULL REFERENCES wavernote_tracks(id) ON DELETE CASCADE,
       play_count      INTEGER NOT NULL DEFAULT 0,
       first_played_at TIMESTAMPTZ,
@@ -57597,7 +57762,7 @@ async function ensureWaverNoteTables() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS wavernote_pending_tracks (
       id         BIGSERIAL PRIMARY KEY,
-      user_id    INTEGER NOT NULL REFERENCES ocean_pay_users(id) ON DELETE CASCADE,
+      user_id    INTEGER NOT NULL REFERENCES surface_users(id) ON DELETE CASCADE,
       title      TEXT NOT NULL,
       artist     TEXT NOT NULL DEFAULT '',
       album      TEXT NOT NULL DEFAULT '',
@@ -58378,7 +58543,7 @@ async function getWaverNoteAuthedUser(req) {
   if (!Number.isInteger(userId) || userId <= 0) return null;
 
   const { rows } = await pool.query(
-    'SELECT id, username FROM ocean_pay_users WHERE id = $1 LIMIT 1',
+    'SELECT id, username FROM surface_users WHERE id = $1 LIMIT 1',
     [userId]
   );
   return rows[0] || null;

@@ -21,13 +21,13 @@ Para usar otro backend:
 
 ## Cuenta
 
-El acceso usa la misma cuenta que Surface / Ocean Pay:
+El acceso usa la misma cuenta que Surface:
 
 - `POST /surface/login`
 - `POST /surface/register`
 - `GET /surface/me`
 
-El token queda en `ocean_pay_token` y el usuario en `ocean_pay_user`, así que la sesión se comparte con el resto del ecosistema OWS en el mismo navegador.
+El token queda en `surface_token` y el usuario en `surface_user`, así que la sesión se comparte con el resto del ecosistema OWS en el mismo navegador.
 
 Todo lo que hacés en WaverNote queda en tu cuenta y te sigue a cualquier dispositivo: favoritos, playlists, cola, canción y posición actuales, historial reciente, conteos de reproducción, volumen, silencio, aleatorio, repetición y preferencias de la interfaz (última pestaña, última pantalla y si «Ahora suena» se abre al elegir una canción). La app guarda una copia local para arrancar al instante y sincroniza en segundo plano; si el servidor no responde, sigue funcionando con esa copia y reintenta después.
 

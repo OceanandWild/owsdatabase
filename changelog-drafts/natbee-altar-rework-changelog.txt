@@ -159,12 +159,12 @@ Changes:
   - Linked battle deaths to decrement ownership counts when bees are defeated by spiders in Zone 2.
   - Enhanced sprite tinting: individual bee units render in real-time WebGL and Canvas 2D reflecting the exact color of their particular species.
 
-- Ocean Pay Authentication & Login Splash Screen
+- Surface Authentication & Login Splash Screen
   - Removed temporary debugging nectar giver (KeyN).
   - Designed and implemented a high-end entry Splash Screen displaying the NatBee icon with a springy pop-in scale animation and green expanding ripple rings.
-  - Smoothly translates the brand icon to the top-left upon load, transitioning to a glassmorphism Ocean Pay credentials card overlay.
+  - Smoothly translates the brand icon to the top-left upon load, transitioning to a glassmorphism Surface credentials card overlay.
   - Validates credentials using secure POST requests to the central authentication service.
-  - Built an integrated player profile setup: upon successful login, users choose between matching their Ocean Pay username or typing a different one for their NatBee local save.
+  - Built an integrated player profile setup: upon successful login, users choose between matching their Surface username or typing a different one for their NatBee local save.
   - On setup completion, displays a smooth, animated vector checkmark and a "Listo!" success sign before fading the overlay out softly to start the match.
   - Fixed an animation desync on the checkmark: the draw element is now replaced in the DOM each time the success view is triggered, guaranteeing the CSS keyframe starts fresh rather than resuming mid-cycle. The "Listo!" text pop animation is also reset in sync.
   - Added a minimal, unobtrusive session logout entry-point drawn in the bottom-right corner of the game canvas at very low opacity. Clicking it clears the local auth flag, resets all credential and username inputs, and re-runs the full splash-screen flow — icon pop-in, ripple rings, and credential card — without any impact on ongoing gameplay.

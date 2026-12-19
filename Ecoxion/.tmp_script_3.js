@@ -19,7 +19,7 @@
       currentTheme: 'espacial',
       zenMode: false,
       ecoxionums: 0,
-      oceanPayLinked: false,
+      surfaceLinked: false,
       subscriptionPlan: 'free',
       ecoxionMiniGamePlan: 'free',
       ecoxionMiniGamePlanSyncedAt: 0
@@ -40,7 +40,7 @@
         zenMode: incoming.zenMode === true,
         currentTheme: String(incoming.currentTheme || 'espacial'),
         ecoxionums: Number.isFinite(Number(incoming.ecoxionums)) ? Number(incoming.ecoxionums) : 0,
-        oceanPayLinked: incoming.oceanPayLinked === true,
+        surfaceLinked: incoming.surfaceLinked === true,
         subscriptionPlan: allowedPlans.includes(safeSubscriptionPlan) ? safeSubscriptionPlan : 'free',
         ecoxionMiniGamePlan: allowedPlans.includes(safeMiniGamePlan) ? safeMiniGamePlan : 'free',
         ecoxionMiniGamePlanSyncedAt: Number(incoming.ecoxionMiniGamePlanSyncedAt || 0)
@@ -53,7 +53,7 @@
     const STATE_SYNC_DEBOUNCE_MS = 1200;
 
     async function pushStateToServer(stateSnapshot) {
-      if (!stateSnapshot?.oceanPayLinked || !stateSnapshot?.userId) return;
+      if (!stateSnapshot?.surfaceLinked || !stateSnapshot?.userId) return;
       await fetch(`${API_BASE}/${stateSnapshot.userId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -80,7 +80,7 @@
     }
 
     function queueStateSync(state) {
-      if (!state?.oceanPayLinked || !state?.userId) return;
+      if (!state?.surfaceLinked || !state?.userId) return;
       stateSyncQueued = state;
       if (stateSyncTimer) clearTimeout(stateSyncTimer);
       stateSyncTimer = setTimeout(() => {
@@ -333,17 +333,17 @@
             
             <div style="margin-top:20px;padding:16px;background:var(--bg-1);border-radius:12px;border:1px solid rgba(255,255,255,.08);">
               <h4 style="margin:0 0 12px;font-size:15px;">ðŸ’° Retiro de Ecoxionums</h4>
-              <p style="margin:0 0 12px;color:var(--ink-1);font-size:13px;">Retira tus Ecoxionums ganados a tu cuenta de Ocean Pay.</p>
+              <p style="margin:0 0 12px;color:var(--ink-1);font-size:13px;">Retira tus Ecoxionums ganados a tu cuenta de Surface.</p>
               <div style="display:flex;flex-direction:column;gap:8px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;padding:8px;background:rgba(255,255,255,.05);border-radius:6px;">
                   <span style="color:var(--ink-1);font-size:13px;">Disponible para retirar:</span>
                   <span id="withdrawable-amount" style="color:var(--ok);font-weight:700;font-size:16px;">0 ðŸª™</span>
                 </div>
                 <button id="withdraw-btn" class="btn primary" onclick="withdrawEcoxionums()" style="width: 100%; opacity: 0.6;" disabled="">
-                  ðŸŒŠ Retirar a Ocean Pay
+                  ðŸŒŠ Retirar a Surface
                 </button>
                 <p style="margin:0;font-size:11px;color:var(--ink-1);opacity:.7;text-align:center;">
-                  Debes tener una cuenta vinculada con Ocean Pay para retirar
+                  Debes tener una cuenta vinculada con Surface para retirar
                 </p>
               </div>
             </div>
@@ -2287,8 +2287,8 @@
     window.withdrawEcoxionums = async function () {
       const state = await loadState();
 
-      if (!state.oceanPayLinked || !state.userId) {
-        showAlert('warning', 'Sin vincular', 'Debes vincular tu cuenta de Ocean Pay primero para retirar Ecoxionums.');
+      if (!state.surfaceLinked || !state.userId) {
+        showAlert('warning', 'Sin vincular', 'Debes vincular tu cuenta de Surface primero para retirar Ecoxionums.');
         return;
       }
 
@@ -2303,8 +2303,8 @@
       try {
         showAlert('info', 'Procesando', 'Retirando Ecoxionums a tu cuenta...');
 
-        // Transferir Ecoxionums a Ocean Pay (AWAIT es crucial)
-        const res = await fetch(`${API_GLOBAL}/ocean-pay/ecoxionums/change`, {
+        // Transferir Ecoxionums a Surface (AWAIT es crucial)
+        const res = await fetch(`${API_GLOBAL}/surface/ecoxionums/change`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2338,7 +2338,7 @@
         if (typeof updateClickyCoinPanel === 'function') updateClickyCoinPanel(state);
         await updateBalance(); // Ahora sí podemos llamar a updateBalance con seguridad
 
-        showAlert('success', 'Retiro exitoso', `Has retirado ${withdrawableAmount.toLocaleString()} Ecoxionums a tu cuenta de Ocean Pay. ðŸŽ‰`);
+        showAlert('success', 'Retiro exitoso', `Has retirado ${withdrawableAmount.toLocaleString()} Ecoxionums a tu cuenta de Surface. ðŸŽ‰`);
       } catch (error) {
         console.error('Error al retirar:', error);
         showAlert('error', 'Error', error.message || 'No se pudo completar el retiro. Intenta más tarde.');
@@ -2358,7 +2358,7 @@
       withdrawableEl.innerHTML = `${withdrawableAmount.toLocaleString()} <span class="icon-ecoxionum"></span>`;
 
       // Habilitar botón solo si hay fondos y está vinculado
-      if (withdrawableAmount > 0 && state.oceanPayLinked) {
+      if (withdrawableAmount > 0 && state.surfaceLinked) {
         withdrawBtn.disabled = false;
         withdrawBtn.style.opacity = '1';
       } else {
@@ -2949,9 +2949,9 @@
         const reward = this.calculateDailyReward(currentStreak);
 
         // Sincronizar con servidor ANTES de actualizar UI si está vinculado
-        if (state.oceanPayLinked && state.userId) {
+        if (state.surfaceLinked && state.userId) {
           try {
-            const res = await fetch(`${API_GLOBAL}/ocean-pay/ecoxionums/change`, {
+            const res = await fetch(`${API_GLOBAL}/surface/ecoxionums/change`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -3250,7 +3250,7 @@
         let planId = this.getMiniGamePlanFromState(state);
         const now = Date.now();
         const lastSyncAt = Number(state.ecoxionMiniGamePlanSyncedAt || 0);
-        const shouldSyncServer = !!(state.oceanPayLinked && state.userId)
+        const shouldSyncServer = !!(state.surfaceLinked && state.userId)
           && (forceSync || !lastSyncAt || (now - lastSyncAt) > (2 * 60 * 1000));
 
         if (shouldSyncServer) {
@@ -3371,8 +3371,8 @@
 
         let nextBalance = Math.max(0, currentBalance - resetCost);
         try {
-          if (state.oceanPayLinked && state.userId && localStorage.getItem('opToken')) {
-            const debitRes = await fetch(`${API_GLOBAL}/ocean-pay/ecoxionums/change`, {
+          if (state.surfaceLinked && state.userId && localStorage.getItem('opToken')) {
+            const debitRes = await fetch(`${API_GLOBAL}/surface/ecoxionums/change`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -4784,7 +4784,7 @@
       header.id = 'appbar';
       header.className = 'appbar normal-appbar';
 
-      const state = loadState().then(s => s).catch(() => ({ username: 'Explorador', oceanPayLinked: false }));
+      const state = loadState().then(s => s).catch(() => ({ username: 'Explorador', surfaceLinked: false }));
 
       header.innerHTML = `
     <div class="normal-appbar-shell">
@@ -4823,10 +4823,10 @@
         const usernameStateEl = header.querySelector('#username-state');
         const userInfo = header.querySelector('#user-info');
         const brandSubtitle = header.querySelector('#brand-subtitle');
-        const isLinked = s?.oceanPayLinked === true;
+        const isLinked = s?.surfaceLinked === true;
 
         if (usernameEl) usernameEl.textContent = normalizeUiText(s?.username, 'Explorador');
-        if (usernameStateEl) usernameStateEl.textContent = isLinked ? 'Ocean Pay Vinculado' : 'Cuenta local';
+        if (usernameStateEl) usernameStateEl.textContent = isLinked ? 'Surface Vinculado' : 'Cuenta local';
 
         if (brandSubtitle) {
           brandSubtitle.innerHTML = isLinked
@@ -4854,7 +4854,7 @@
       const sidebar = document.createElement('div');
       sidebar.className = 'zen-sidebar';
 
-      const state = loadState().then(s => s).catch(() => ({ username: 'Explorador', oceanPayLinked: false }));
+      const state = loadState().then(s => s).catch(() => ({ username: 'Explorador', surfaceLinked: false }));
 
       sidebar.innerHTML = `
     <div style="padding:28px 16px;border-bottom:2px solid rgba(100, 167, 255, 0.2);position:relative;overflow:hidden;background:linear-gradient(180deg, rgba(15,23,42,0.8), rgba(30,41,59,0.6));">
@@ -4909,10 +4909,10 @@
         }
 
         if (brandSubtitleEl) {
-          brandSubtitleEl.textContent = s.oceanPayLinked ? 'Conectado' : 'Prototipo';
+          brandSubtitleEl.textContent = s.surfaceLinked ? 'Conectado' : 'Prototipo';
         }
 
-        if (userInfoEl && s.oceanPayLinked) {
+        if (userInfoEl && s.surfaceLinked) {
           userInfoEl.style.borderColor = 'rgba(100, 167, 255, 0.3)';
           userInfoEl.style.background = 'rgba(100, 167, 255, 0.1)';
         }
@@ -5071,7 +5071,7 @@
       summary.style.marginBottom = '16px';
       const totalExts = Object.keys(state.installed || {}).length;
       const ecoBalance = state.ecoxionums || 0;
-      const linked = state.oceanPayLinked;
+      const linked = state.surfaceLinked;
       summary.innerHTML = `
     <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;justify-content:space-between;">
       <div>
@@ -5084,7 +5084,7 @@
           <div style="font-size:18px;font-weight:700;color:var(--accent);" id="dashboard-eco-balance">1733</div>
         </div>
         <div style="min-width:130px;padding:10px 12px;border-radius:10px;background:rgba(55,214,122,.08);border:1px solid rgba(55,214,122,.4);">
-          <div style="font-size:11px;color:var(--ink-1);text-transform:uppercase;letter-spacing:.5px;">Ocean Pay</div>
+          <div style="font-size:11px;color:var(--ink-1);text-transform:uppercase;letter-spacing:.5px;">Surface</div>
           <div style="font-size:13px;font-weight:600;color:${linked ? 'var(--ok)' : 'var(--warn)'};">
             ${linked ? 'Conectado' : 'No vinculado'}
           </div>
@@ -5642,9 +5642,9 @@
 
       // Sincronizar con servidor si es necesario
       // Sincronizar con servidor si es necesario
-      if (state.oceanPayLinked && state.userId) {
+      if (state.surfaceLinked && state.userId) {
         try {
-          await fetch(`${API_GLOBAL}/ocean-pay/ecoxionums/change`, {
+          await fetch(`${API_GLOBAL}/surface/ecoxionums/change`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -5776,8 +5776,8 @@
             state.ecoxionums += compensation;
 
             // Sincronizar compensación
-            if (state.oceanPayLinked && state.userId) {
-              await fetch(`${API_GLOBAL}/ocean-pay/ecoxionums/change`, {
+            if (state.surfaceLinked && state.userId) {
+              await fetch(`${API_GLOBAL}/surface/ecoxionums/change`, {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
@@ -6054,7 +6054,7 @@
           ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(cx, cy - 12.5, 4, 0, Math.PI * 2); ctx.fill();
           ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(cx, cy + 12.5, 4, 0, Math.PI * 2); ctx.fill();
           break;
-        case 'ocean-pay': // Credit Card
+        case 'surface': // Credit Card
           ctx.fillStyle = '#09f';
           roundRect(ctx, 15, 30, 66, 40, 6, true, false);
           ctx.fillStyle = '#004'; ctx.fillRect(15, 40, 66, 8); // Strip
@@ -6307,9 +6307,9 @@
       if (currentTab === 'marketplace') renderMarketplace();
       else if (currentTab === 'dashboard') renderDashboard();
 
-      // Sincronización en segundo plano si hay precio y Ocean Pay
-      if (ext.price > 0 && state.oceanPayLinked && state.userId) {
-        fetch(`${API_GLOBAL}/ocean-pay/ecoxionums/change`, {
+      // Sincronización en segundo plano si hay precio y Surface
+      if (ext.price > 0 && state.surfaceLinked && state.userId) {
+        fetch(`${API_GLOBAL}/surface/ecoxionums/change`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -6561,7 +6561,7 @@
 
       const state = await loadState();
       let currentSubscription = null;
-      if (state.oceanPayLinked && state.userId) {
+      if (state.surfaceLinked && state.userId) {
         try {
           const res = await fetch(`${API_GLOBAL}/api/ecoxion/subscription/${state.userId}`, {
             headers: { 'Authorization': `Bearer ${localStorage.getItem('opToken') || ''}` }
@@ -6640,7 +6640,7 @@
           <div class="eco-subs-header">
             <div>
               <h2 style="margin:0;font-size:28px;">Suscripciones Ecoxion</h2>
-              <p style="margin:8px 0 0;color:var(--ink-1);">Sincronizadas con Ocean Pay (renovacion y saldo en tiempo real).</p>
+              <p style="margin:8px 0 0;color:var(--ink-1);">Sincronizadas con Surface (renovacion y saldo en tiempo real).</p>
             </div>
             ${subscriptionMeta}
           </div>
@@ -6731,10 +6731,10 @@
             </div>
           </div>
 
-          ${!state.oceanPayLinked ? `
+          ${!state.surfaceLinked ? `
             <div class="card" style="border-color:var(--accent);">
-              <p style="margin:0 0 12px;color:var(--ink-0);">Debes vincular Ocean Pay para suscribirte.</p>
-              <button class="btn primary" onclick="openOceanPay()">Vincular Ocean Pay</button>
+              <p style="margin:0 0 12px;color:var(--ink-0);">Debes vincular Surface para suscribirte.</p>
+              <button class="btn primary" onclick="openSurface()">Vincular Surface</button>
             </div>
           ` : ''}
         </div>
@@ -6746,9 +6746,9 @@
       const planPrices = { plus: 420, pro: 750, ultra: 1250 };
       const planLabels = { plus: getEcoxionPlanName('plus'), pro: getEcoxionPlanName('pro'), ultra: getEcoxionPlanName('ultra') };
 
-      if (!state.oceanPayLinked || !state.userId) {
-        showAlert('warning', 'Sin vincular', 'Debes vincular tu cuenta de Ocean Pay para suscribirte.');
-        openOceanPay();
+      if (!state.surfaceLinked || !state.userId) {
+        showAlert('warning', 'Sin vincular', 'Debes vincular tu cuenta de Surface para suscribirte.');
+        openSurface();
         return;
       }
 
@@ -6815,7 +6815,7 @@
 
     window.cancelSubscription = async function () {
       const state = await loadState();
-      if (!state.oceanPayLinked || !state.userId) return;
+      if (!state.surfaceLinked || !state.userId) return;
 
       const confirmed = confirm('Cancelar la renovacion automatica? Mantendras beneficios hasta la fecha de vencimiento.');
       if (!confirmed) return;
@@ -7016,18 +7016,18 @@
                 <div class="achievement-icon ${activeExtensions >= 5 ? 'achievement-unlocked' : ''}" title="Coleccionista (5+ Apps)">ðŸ“±</div>
                 <div class="achievement-icon ${dailyStreak >= 7 ? 'achievement-unlocked' : ''}" title="Fidelidad (Racha 7 días)">�x�</div>
                 <div class="achievement-icon ${totalHistorical > 1000 ? 'achievement-unlocked' : ''}" title="Millonario Eco"><span class="icon-ecoxionum"></span></div>
-                <div class="achievement-icon ${state.oceanPayLinked ? 'achievement-unlocked' : ''}" title="Ciudadano Verificado">ðŸŒŠ</div>
+                <div class="achievement-icon ${state.surfaceLinked ? 'achievement-unlocked' : ''}" title="Ciudadano Verificado">ðŸŒŠ</div>
              </div>
              <div style="margin-top:20px; font-size:12px; color:var(--ink-1);">
-                Has desbloqueado ${[totalHistorical > 100, activeExtensions >= 5, dailyStreak >= 7, totalHistorical > 1000, state.oceanPayLinked].filter(Boolean).length} de 5 hitos.
+                Has desbloqueado ${[totalHistorical > 100, activeExtensions >= 5, dailyStreak >= 7, totalHistorical > 1000, state.surfaceLinked].filter(Boolean).length} de 5 hitos.
              </div>
           </div>
 
           <div class="stat-card-premium" style="display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; background:linear-gradient(135deg, rgba(100,167,255,0.05), rgba(179,136,255,0.05));">
              <div style="font-size:48px; margin-bottom:10px;">ðŸ›¡ï¸</div>
              <div style="font-weight:700; font-size:18px; margin-bottom:4px;">Estatus de Cuenta</div>
-             <div style="color:${state.oceanPayLinked ? 'var(--ok)' : 'var(--warn)'}; font-size:14px; font-weight:600;">
-               ${state.oceanPayLinked ? 'Sincronizada con Ocean Pay' : 'Local (No sincronizada)'}
+             <div style="color:${state.surfaceLinked ? 'var(--ok)' : 'var(--warn)'}; font-size:14px; font-weight:600;">
+               ${state.surfaceLinked ? 'Sincronizada con Surface' : 'Local (No sincronizada)'}
              </div>
              <button class="btn" onclick="switchTab('commerce')" style="margin-top:16px; font-size:12px;">Gestionar</button>
           </div>
@@ -7113,7 +7113,7 @@
       <div style="font-size:48px;margin-bottom:12px;">ðŸ’³</div>
       <h2 style="margin:0 0 8px;font-size:32px;color:var(--ok);">Centro de Comercio</h2>
       <p style="color:var(--ink-1);margin:0 auto 20px;max-width:500px;">
-        Gestiona tus Ecoxionums, realiza transferencias y conecta con Ocean Pay.
+        Gestiona tus Ecoxionums, realiza transferencias y conecta con Surface.
       </p>
       
       <div style="display:inline-flex;flex-direction:column;gap:8px;padding:20px 40px;background:rgba(0,0,0,.2);border-radius:16px;border:1px solid rgba(255,255,255,.1);">
@@ -7125,21 +7125,21 @@
     </div>
 
     <div class="grid cols-2" style="margin-bottom:24px;">
-      <!-- Tarjeta Ocean Pay -->
-      <div class="card" style="background:var(--bg-1);border:1px solid ${state.oceanPayLinked ? 'var(--accent)' : 'var(--warn)'};">
+      <!-- Tarjeta Surface -->
+      <div class="card" style="background:var(--bg-1);border:1px solid ${state.surfaceLinked ? 'var(--accent)' : 'var(--warn)'};">
         <h3 style="margin:0 0 16px;display:flex;align-items:center;gap:10px;color:var(--accent);">
           <span>ðŸŒŠ</span>
-          <span>Estado de Ocean Pay</span>
+          <span>Estado de Surface</span>
         </h3>
         
         <div style="margin-bottom:20px;">
           <div style="display:flex;justify-content:space-between;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid rgba(255,255,255,.05);">
             <span style="color:var(--ink-1);">Estado</span>
-            <span style="font-weight:600;color:${state.oceanPayLinked ? 'var(--ok)' : 'var(--warn)'};">
-              ${state.oceanPayLinked ? '? Vinculado' : 'âš ï¸ No vinculado'}
+            <span style="font-weight:600;color:${state.surfaceLinked ? 'var(--ok)' : 'var(--warn)'};">
+              ${state.surfaceLinked ? '? Vinculado' : 'âš ï¸ No vinculado'}
             </span>
           </div>
-          ${state.oceanPayLinked ? `
+          ${state.surfaceLinked ? `
             <div style="display:flex;justify-content:space-between;margin-bottom:12px;">
               <span style="color:var(--ink-1);">Usuario</span>
               <span style="font-weight:600;color:var(--ink-0);">${state.username}</span>
@@ -7151,11 +7151,11 @@
           `}
         </div>
         
-        ${state.oceanPayLinked ? `
-          <button class="btn" onclick="unlinkOceanPay()" style="width:100%;margin-bottom:8px;">Desvincular</button>
+        ${state.surfaceLinked ? `
+          <button class="btn" onclick="unlinkSurface()" style="width:100%;margin-bottom:8px;">Desvincular</button>
           <button class="btn primary" onclick="updateBalance()" style="width:100%;">ðŸ”„ Sincronizar Saldo</button>
         ` : `
-          <button class="btn primary" onclick="openOceanPay()" style="width:100%;">ðŸŒŠ Conectar Ocean Pay</button>
+          <button class="btn primary" onclick="openSurface()" style="width:100%;">ðŸŒŠ Conectar Surface</button>
         `}
       </div>
 
@@ -7192,7 +7192,7 @@
     `;
 
       // Cargar historial si está conectado
-      if (state.oceanPayLinked && state.userId) {
+      if (state.surfaceLinked && state.userId) {
         loadTransactionHistory(state.userId).then(txs => {
           const container = document.getElementById('tx-history-list');
           if (!container) return;
@@ -7223,7 +7223,7 @@
 
     async function loadTransactionHistory(userId) {
       try {
-        const res = await fetch(`${API_GLOBAL}/ocean-pay/history/${userId}`);
+        const res = await fetch(`${API_GLOBAL}/surface/history/${userId}`);
         if (res.ok) return await res.json();
       } catch (e) { console.error(e); }
       return [];
@@ -7235,8 +7235,8 @@
     async function showTransferModal() {
       const state = await loadState();
 
-      if (!state.oceanPayLinked) {
-        showAlert('warning', 'Requiere Ocean Pay', 'Debes vincular tu cuenta de Ocean Pay para realizar transferencias.');
+      if (!state.surfaceLinked) {
+        showAlert('warning', 'Requiere Surface', 'Debes vincular tu cuenta de Surface para realizar transferencias.');
         return;
       }
 
@@ -7299,7 +7299,7 @@
 
         try {
           const opToken = localStorage.getItem('opToken');
-          const res = await fetch(`${API_GLOBAL}/ocean-pay/transfer`, {
+          const res = await fetch(`${API_GLOBAL}/surface/transfer`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -7379,15 +7379,15 @@
       </div>
       
       <div style="margin-top:32px;padding-top:24px;border-top:1px solid rgba(255,255,255,.1);">
-        <h3 style="margin:0 0 12px;font-size:16px;">Ocean Pay</h3>
-        ${state.oceanPayLinked
-          ? `<p style="color:var(--ok);margin:0 0 12px;">âœ… Vinculado con Ocean Pay</p>
+        <h3 style="margin:0 0 12px;font-size:16px;">Surface</h3>
+        ${state.surfaceLinked
+          ? `<p style="color:var(--ok);margin:0 0 12px;">âœ… Vinculado con Surface</p>
              <p style="color:var(--ink-1);font-size:13px;margin:0 0 16px;">Usuario: ${state.username}</p>
-             <button class="btn" onclick="unlinkOceanPay()" style="width:100%;background:var(--warn);border-color:var(--warn);">
+             <button class="btn" onclick="unlinkSurface()" style="width:100%;background:var(--warn);border-color:var(--warn);">
                ?? Cerrar Sesi?n
              </button>`
-          : `<p style="color:var(--ink-1);margin:0 0 12px;">No vinculado con Ocean Pay</p>
-             <button class="btn primary" onclick="openOceanPay()" style="width:100%;">ðŸŒŠ Vincular Ocean Pay</button>`
+          : `<p style="color:var(--ink-1);margin:0 0 12px;">No vinculado con Surface</p>
+             <button class="btn primary" onclick="openSurface()" style="width:100%;">ðŸŒŠ Vincular Surface</button>`
         }
       </div>
 
@@ -7496,10 +7496,10 @@
       // Actualizar UI con lo que tenemos localmente primero
       updateBalanceUI(state.ecoxionums);
 
-      // Si está vinculado con Ocean Pay, obtener desde servidor para asegurar sincronía
-      if (state.oceanPayLinked && state.userId) {
+      // Si está vinculado con Surface, obtener desde servidor para asegurar sincronía
+      if (state.surfaceLinked && state.userId) {
         try {
-          const res = await fetch(`${API_GLOBAL}/ocean-pay/ecoxionums/balance`, {
+          const res = await fetch(`${API_GLOBAL}/surface/ecoxionums/balance`, {
             headers: {
               'Authorization': `Bearer ${localStorage.getItem('opToken') || ''}`
             }
@@ -7525,7 +7525,7 @@
       await saveState(state);
       updateBalanceUI(state.ecoxionums);
 
-      if (state.oceanPayLinked && state.userId) {
+      if (state.surfaceLinked && state.userId) {
         try {
           const token = localStorage.getItem('opToken');
           if (!token) {
@@ -7541,7 +7541,7 @@
             return state.ecoxionums;
           }
 
-          const res = await fetch(`${API_GLOBAL}/ocean-pay/ecoxionums/change`, {
+          const res = await fetch(`${API_GLOBAL}/surface/ecoxionums/change`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -7566,7 +7566,7 @@
             const errData = await res.json().catch(() => ({}));
             console.warn('Error syncing earnings:', errData);
             if (res.status === 401) {
-              showAlert('error', 'Sesión Caducada', 'Inicia sesión en Ocean Pay nuevamente para guardar tu progreso.');
+              showAlert('error', 'Sesión Caducada', 'Inicia sesión en Surface nuevamente para guardar tu progreso.');
             } else {
               showAlert('warning', 'Error de Nube', `No se pudo guardar: ${errData.error || 'Error desconocido'}`);
             }
@@ -7660,7 +7660,7 @@
 
       if (usernameEl) {
         usernameEl.textContent = normalizeUiText(state.username, 'Explorador');
-        if (state.oceanPayLinked) {
+        if (state.surfaceLinked) {
           usernameEl.style.color = 'var(--accent)';
           const userInfo = usernameEl.closest('#user-info');
           if (userInfo) {
@@ -7671,7 +7671,7 @@
       }
 
       if (brandSubtitleEl) {
-        brandSubtitleEl.textContent = state.oceanPayLinked ? 'Conectado' : 'Prototipo';
+        brandSubtitleEl.textContent = state.surfaceLinked ? 'Conectado' : 'Prototipo';
       }
 
       // Actualizar también en Zen Mode
@@ -7680,29 +7680,29 @@
       }
 
       if (zenBrandSubtitleEl) {
-        zenBrandSubtitleEl.textContent = state.oceanPayLinked ? 'Conectado' : 'Prototipo';
+        zenBrandSubtitleEl.textContent = state.surfaceLinked ? 'Conectado' : 'Prototipo';
       }
 
-      if (zenUserInfoEl && state.oceanPayLinked) {
+      if (zenUserInfoEl && state.surfaceLinked) {
         zenUserInfoEl.style.borderColor = 'rgba(100, 167, 255, 0.3)';
         zenUserInfoEl.style.background = 'rgba(100, 167, 255, 0.1)';
       }
     }
 
     /* =========================
-       OCEAN PAY
+       SURFACE
        ========================= */
-    async function openOceanPay() {
+    async function openSurface() {
       // Si ya está vinculado, solo mostrar mensaje o panel de usuario
       const state = await loadState();
-      if (state.oceanPayLinked) {
-        showAlert('info', 'Ya vinculado', 'Tu cuenta Ocean Pay está activa.');
+      if (state.surfaceLinked) {
+        showAlert('info', 'Ya vinculado', 'Tu cuenta Surface está activa.');
         return;
       }
 
       // Mostrar modal
-      const modal = document.getElementById('ocean-pay-modal');
-      const box = modal.querySelector('.ocean-pay-box');
+      const modal = document.getElementById('surface-modal');
+      const box = modal.querySelector('.surface-box');
       modal.classList.remove('hidden');
 
       // Animación de entrada
@@ -7711,7 +7711,7 @@
       }
     }
 
-    async function submitOceanPayLogin() {
+    async function submitSurfaceLogin() {
       const u = document.getElementById('op-username').value.trim();
       const p = document.getElementById('op-password').value.trim();
       const err = document.getElementById('op-error');
@@ -7729,7 +7729,7 @@
       if (err) err.textContent = '';
 
       try {
-        const res = await fetch(`${API_GLOBAL}/ocean-pay/login`, {
+        const res = await fetch(`${API_GLOBAL}/surface/login`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: u, password: p })
@@ -7746,13 +7746,13 @@
 
           const state = await loadState();
           state.userId = data.user.id;
-          state.username = data.user.username; // Usar nombre de Ocean Pay
-          state.oceanPayLinked = true;
+          state.username = data.user.username; // Usar nombre de Surface
+          state.surfaceLinked = true;
           state.ecoxionums = data.ecoxionums || 0;
 
           await saveState(state);
 
-          document.getElementById('ocean-pay-modal').classList.add('hidden');
+          document.getElementById('surface-modal').classList.add('hidden');
 
           // Refrescar UI
           updateBalance();
@@ -7767,7 +7767,7 @@
         }
       } catch (e) {
         console.error(e);
-        if (err) err.textContent = 'Error de conexión con el servidor Ocean Pay.';
+        if (err) err.textContent = 'Error de conexión con el servidor Surface.';
       }
 
       if (btn) {
@@ -7776,26 +7776,26 @@
       }
     }
 
-    function skipOceanPay() {
-      const modal = document.getElementById('ocean-pay-modal');
+    function skipSurface() {
+      const modal = document.getElementById('surface-modal');
       modal.classList.add('hidden');
-      localStorage.setItem('ecoSkipOceanPay', 'true');
+      localStorage.setItem('ecoSkipSurface', 'true');
       showAlert('info', 'Modo Local', 'Puedes vincular tu cuenta más tarde en Ajustes.');
     }
 
     /* =========================
        CERRAR SESIÃ“N Y ELIMINAR CUENTA
        ========================= */
-    async function unlinkOceanPay() {
-      const confirmed = confirm('¿Estás seguro de que deseas cerrar sesión de Ocean Pay?\n\nTus Ecoxionums se mantendrán en tu cuenta de Ocean Pay.');
+    async function unlinkSurface() {
+      const confirmed = confirm('¿Estás seguro de que deseas cerrar sesión de Surface?\n\nTus Ecoxionums se mantendrán en tu cuenta de Surface.');
 
       if (!confirmed) return;
 
       try {
         const state = await loadState();
 
-        // Limpiar datos de Ocean Pay
-        state.oceanPayLinked = false;
+        // Limpiar datos de Surface
+        state.surfaceLinked = false;
         state.userId = crypto.randomUUID();
 
         // Mantener el username pero limpiar vinculación
@@ -7807,7 +7807,7 @@
         await updateBalance();
         await updateUserInfo();
 
-        showAlert('success', 'Sesión cerrada', 'Has cerrado sesión de Ocean Pay correctamente.');
+        showAlert('success', 'Sesión cerrada', 'Has cerrado sesión de Surface correctamente.');
 
         // Recargar configuración para mostrar cambios
         renderTab('settings');
@@ -7819,7 +7819,7 @@
 
     let isOpRegisterMode = false;
 
-    window.toggleOceanPayMode = function () {
+    window.toggleSurfaceMode = function () {
       isOpRegisterMode = !isOpRegisterMode;
       const title = document.getElementById('op-title');
       const btn = document.getElementById('op-login-btn');
@@ -7829,17 +7829,17 @@
       if (errorMsg) errorMsg.textContent = ''; // Clear errors on toggle
 
       if (isOpRegisterMode) {
-        if (title) title.textContent = 'ðŸŒŠ Crear Cuenta Ocean Pay';
+        if (title) title.textContent = 'ðŸŒŠ Crear Cuenta Surface';
         if (btn) btn.textContent = 'ðŸ“ Registrarse y Vincular';
         if (toggleMsg) toggleMsg.textContent = '¿Ya tienes cuenta? Inicia sesión';
       } else {
-        if (title) title.textContent = 'ðŸŒŠ Ocean Pay Access';
+        if (title) title.textContent = 'ðŸŒŠ Surface Access';
         if (btn) btn.textContent = '?? Iniciar Sesi?n';
         if (toggleMsg) toggleMsg.textContent = '¿No tienes cuenta? Regístrate aquí';
       }
     };
 
-    window.submitOceanPayAuth = async function () {
+    window.submitSurfaceAuth = async function () {
       const u = document.getElementById('op-username').value.trim();
       const p = document.getElementById('op-password').value.trim();
       const err = document.getElementById('op-error');
@@ -7856,7 +7856,7 @@
         btn.innerHTML = '<span class="loader-spinner" style="width:14px;height:14px;border-width:2px;"></span> Procesando...';
       }
 
-      const endpoint = isOpRegisterMode ? '/ocean-pay/register' : '/ocean-pay/login';
+      const endpoint = isOpRegisterMode ? '/surface/register' : '/surface/login';
 
       try {
         const res = await fetch(`${API_GLOBAL}${endpoint}`, {
@@ -7878,7 +7878,7 @@
           const currentLocal = (await loadState()).ecoxionums || 0;
           if (currentLocal > 0) {
             try {
-              const syncRes = await fetch(`${API_GLOBAL}/ocean-pay/sync-ecoxionums`, {
+              const syncRes = await fetch(`${API_GLOBAL}/surface/sync-ecoxionums`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + data.token },
                 body: JSON.stringify({ amount: currentLocal })
@@ -7911,12 +7911,12 @@
           const state = await loadState();
           state.userId = data.user.id;
           state.username = data.user.username;
-          state.oceanPayLinked = true;
+          state.surfaceLinked = true;
           // state.ecoxionums is already set above
 
           await saveState(state);
 
-          document.getElementById('ocean-pay-modal').classList.add('hidden');
+          document.getElementById('surface-modal').classList.add('hidden');
 
           updateBalance();
           updateUserInfo();
@@ -7953,19 +7953,19 @@
       renderNavigation();
       switchTab(currentTab || 'dashboard');
 
-      // Verificar si necesita vincular Ocean Pay
+      // Verificar si necesita vincular Surface
       const opUser = JSON.parse(localStorage.getItem('opUser') || '{}');
-      const skipModal = localStorage.getItem('ecoSkipOceanPay');
+      const skipModal = localStorage.getItem('ecoSkipSurface');
 
       if (opUser.id) {
         // Ya está vinculado, actualizar estado
         state.userId = opUser.id;
         state.username = opUser.username || state.username;
-        state.oceanPayLinked = true;
+        state.surfaceLinked = true;
 
         // FETCH SERVER BALANCE on init to keep in sync
         try {
-          const res = await fetch(`${API_GLOBAL}/ocean-pay/ecoxionums/${opUser.id}`);
+          const res = await fetch(`${API_GLOBAL}/surface/ecoxionums/${opUser.id}`);
           const sData = await res.json();
           if (sData && sData.ecoxionums !== undefined) {
             const serverBal = parseFloat(sData.ecoxionums || 0);
@@ -7987,7 +7987,7 @@
       } else if (!skipModal) {
         // Mostrar modal después de un pequeño delay solo si no se saltó antes
         setTimeout(() => {
-          document.getElementById('ocean-pay-modal').classList.remove('hidden');
+          document.getElementById('surface-modal').classList.remove('hidden');
         }, 500);
       }
 
@@ -8042,7 +8042,7 @@
       await updateBalance();
       await updateUserInfo();
 
-      // Escuchar actualizaciones de balance desde Ocean Pay
+      // Escuchar actualizaciones de balance desde Surface
       window.addEventListener('message', (e) => {
         if (e.data?.type === 'eco-balance-update') {
           loadState().then(state => {
@@ -8053,7 +8053,7 @@
         }
       });
 
-      if (!document.getElementById('ocean-pay-modal').classList.contains('hidden')) {
+      if (!document.getElementById('surface-modal').classList.contains('hidden')) {
         return; // No mostrar alerta si el modal está abierto
       }
 

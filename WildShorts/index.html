@@ -711,8 +711,8 @@
 
     <script>
         const API_URL = 'https://owsdatabase.onrender.com';
-        let oceanPayToken = localStorage.getItem('opToken');
-        let oceanPayUser = JSON.parse(localStorage.getItem('opUser') || 'null');
+        let surfaceToken = localStorage.getItem('opToken');
+        let surfaceUser = JSON.parse(localStorage.getItem('opUser') || 'null');
         let userBalance = 0;
         let userCards = [];
         let selected_card_id = localStorage.getItem('ws_selected_card_id');
@@ -807,9 +807,9 @@
             const card = userCards.find(c => c.id == selected_card_id);
             if (!card) { showCardSelector(true); return false; }
             try {
-                const res = await fetch(`${API_URL}/ocean-pay/cards/change-balance`, {
+                const res = await fetch(`${API_URL}/surface/cards/change-balance`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${oceanPayToken}` },
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${surfaceToken}` },
                     body: JSON.stringify({
                         cardNumber: card.card_number,
                         currencyType: 'wildgems',
@@ -4727,24 +4727,24 @@ Y nadie, por primera vez, está seguro de cuál opción es realmente la más seg
         ];
 
         async function checkAuthAndCards() {
-            if (!oceanPayToken || oceanPayToken === 'undefined' || oceanPayToken === 'null') {
+            if (!surfaceToken || surfaceToken === 'undefined' || surfaceToken === 'null') {
                 localStorage.removeItem('opToken');
-                oceanPayToken = null;
+                surfaceToken = null;
                 showLoginForm();
                 return;
             }
             try {
-                const res = await fetch(`${API_URL}/ocean-pay/me`, { headers: { 'Authorization': `Bearer ${oceanPayToken}` } });
+                const res = await fetch(`${API_URL}/surface/me`, { headers: { 'Authorization': `Bearer ${surfaceToken}` } });
                 if (!res.ok) throw new Error("Auth failed");
                 const data = await res.json();
-                if (data.token) oceanPayToken = data.token;
-                oceanPayUser = data.id ? data : oceanPayUser;
+                if (data.token) surfaceToken = data.token;
+                surfaceUser = data.id ? data : surfaceUser;
                 premiumPlan = 'free';
 
                 // Verificamos suscripciones
                 try {
-                    const subRes = await fetch(`${API_URL}/ocean-pay/subscriptions/me`, {
-                        headers: { 'Authorization': `Bearer ${oceanPayToken}` }
+                    const subRes = await fetch(`${API_URL}/surface/subscriptions/me`, {
+                        headers: { 'Authorization': `Bearer ${surfaceToken}` }
                     });
                     const subs = await subRes.json();
                     if (Array.isArray(subs) && subs.some(s => s.plan_name && s.plan_name.includes('Premium') && new Date(s.end_date) > new Date())) {
@@ -4778,12 +4778,12 @@ Y nadie, por primera vez, está seguro de cuál opción es realmente la más seg
             showModal(`
                 <div class="ws-auth-shell">
                     <div class="ws-auth-lock"><i class="fa-solid fa-lock"></i></div>
-                    <h2 class="ws-auth-title">Ingresar a Ocean Pay</h2>
+                    <h2 class="ws-auth-title">Ingresar a Surface</h2>
                     <p class="ws-auth-subtitle">Conecta tu cuenta para gestionar compras, episodios y recompensas de WildGems sin salir de WildShorts.</p>
                     <div class="ws-auth-form" id="ws-login-form">
                         <div class="ws-input-group">
                             <label>Nombre de Usuario</label>
-                            <input type="text" id="ws-user" class="ws-input" placeholder="Tu usuario de Ocean Pay" autocomplete="username">
+                            <input type="text" id="ws-user" class="ws-input" placeholder="Tu usuario de Surface" autocomplete="username">
                         </div>
                         <div class="ws-input-group">
                             <label>Contraseña</label>
@@ -4805,15 +4805,15 @@ Y nadie, por primera vez, está seguro de cuál opción es realmente la más seg
             if (!user || !pass) { errorEl.textContent = "Campos requeridos"; errorEl.style.display = 'block'; return; }
             if (loginBtn) { loginBtn.disabled = true; loginBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Conectando...'; }
             try {
-                const res = await fetch(`${API_URL}/ocean-pay/login`, {
+                const res = await fetch(`${API_URL}/surface/login`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username: user, password: pass })
                 });
                 const data = await res.json();
                 if (res.ok) {
-                    oceanPayToken = data.token;
-                    localStorage.setItem('opToken', oceanPayToken);
+                    surfaceToken = data.token;
+                    localStorage.setItem('opToken', surfaceToken);
                     localStorage.setItem('opUser', JSON.stringify(data.user));
                     closeModal();
                     await checkAuthAndCards();
@@ -5028,9 +5028,9 @@ Y nadie, por primera vez, está seguro de cuál opción es realmente la más seg
 
             let success = false;
             try {
-                const res = await fetch(`${API_URL}/ocean-pay/cards/change-balance`, {
+                const res = await fetch(`${API_URL}/surface/cards/change-balance`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${oceanPayToken}` },
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${surfaceToken}` },
                     body: JSON.stringify({
                         cardNumber: card.card_number,
                         currencyType: 'wildgems',
@@ -5043,7 +5043,7 @@ Y nadie, por primera vez, está seguro de cuál opción es realmente la más seg
                     const data = await res.json().catch(() => ({}));
                     if (data.error?.includes('token') || data.error?.includes('jwt')) {
                         localStorage.removeItem('opToken');
-                        oceanPayToken = null;
+                        surfaceToken = null;
                         alert('Sesión expirada o inválida. Inicia sesión nuevamente.');
                         showLoginForm();
                         return;
@@ -5109,9 +5109,9 @@ Y nadie, por primera vez, está seguro de cuál opción es realmente la más seg
             }
             let success = false;
             try {
-                const res = await fetch(`${API_URL}/ocean-pay/cards/change-balance`, {
+                const res = await fetch(`${API_URL}/surface/cards/change-balance`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${oceanPayToken}` },
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${surfaceToken}` },
                     body: JSON.stringify({
                         cardNumber: card.card_number,
                         currencyType: 'wildgems',
@@ -5134,7 +5134,7 @@ Y nadie, por primera vez, está seguro de cuál opción es realmente la más seg
                     const data = await res.json();
                     if (data.error?.includes('token') || data.error?.includes('jwt')) {
                         localStorage.removeItem('opToken');
-                        oceanPayToken = null;
+                        surfaceToken = null;
                         alert("Sesión expirada o inválida. Por favor, inicia sesión de nuevo.");
                         showLoginForm();
                     } else {
@@ -5192,9 +5192,9 @@ Y nadie, por primera vez, está seguro de cuál opción es realmente la más seg
             btn.disabled = true;
 
             try {
-                const res = await fetch(`${API_URL}/ocean-pay/subscriptions/subscribe`, {
+                const res = await fetch(`${API_URL}/surface/subscriptions/subscribe`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${oceanPayToken}` },
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${surfaceToken}` },
                     body: JSON.stringify({
                         cardId: selected_card_id,
                         plan: 'Premium VIP',
@@ -5213,7 +5213,7 @@ Y nadie, por primera vez, está seguro de cuál opción es realmente la más seg
                 } else {
                     if (data.error?.includes('token') || data.error?.includes('jwt')) {
                         localStorage.removeItem('opToken');
-                        oceanPayToken = null;
+                        surfaceToken = null;
                         alert("Sesión expirada o inválida. Por favor, inicia sesión de nuevo.");
                         showLoginForm();
                     } else {

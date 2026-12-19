@@ -11,7 +11,7 @@
 - `Core/PieceSkinConfig.cs`: enum `SkinAnimation` (None, Breathing, Fire, Ice, Spectral,
   Embers, Necrotic, Solar, Abyssal), `SkinRarity`, `PieceSkinLibrary`.
 - `Core/PieceSkinManager.cs`: 8 skins en fallback hardcodeado, propiedad y selección en
-  `PlayerPrefs` (`Skin_Owned_*`, `Skin_Selected_*`), moneda Gambits, `OceanPayService`
+  `PlayerPrefs` (`Skin_Owned_*`, `Skin_Selected_*`), moneda Gambits, `SurfaceService`
   si existe.
 - `UI/YourPiecesModal.cs`: grid de compra/equipar, miniaturas (`GetSkinThumbnail`),
   precios, rarezas.
@@ -98,7 +98,7 @@ Reglas:
 
 ### Fase 6 — Persistencia y sincronía (0,5 día)
 - Ownership/selección de animaciones con las mismas claves `Anim_Owned_*` / `Anim_Equipped_<Trigger>`.
-- `OceanPayService.Sync` incluye animaciones (mismo camino que skins hoy).
+- `SurfaceService.Sync` incluye animaciones (mismo camino que skins hoy).
 - **Aceptación:** borrar/regenerar PlayerPrefs no pierde nada comprado con sesión.
 
 ### Fase 7 — QA y lanzamiento (1 día)

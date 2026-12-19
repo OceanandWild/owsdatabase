@@ -1,4 +1,4 @@
-// Surface — billetera del ecosistema OWS (antes Ocean Pay).
+// Surface — billetera del ecosistema OWS .
 // Mismo backend, misma sesión y mismo token que el resto de OWS: el login es
 // compartido (SSO) y por eso se conservan las claves de localStorage.
 //
@@ -17,9 +17,9 @@ function resolveOwsApiBase() {
 
 const API_BASE = resolveOwsApiBase();
 
-// Claves compartidas con Ocean Pay / OWS Hub: cambiarlas rompería el SSO.
-const TOKEN_KEY = 'ocean_pay_token';
-const USER_KEY  = 'ocean_pay_user';
+// Claves compartidas con el resto del ecosistema OWS: cambiarlas rompería el SSO.
+const TOKEN_KEY = 'surface_token';
+const USER_KEY  = 'surface_user';
 
 let currentUser = null;
 // Se activa cuando el servidor rechaza el token (401). La pantalla se conserva
@@ -43,10 +43,10 @@ let verifiedRecipientUser = null;
 let recipientCheckTimeout = null;
 
 // Preferencias de Surface (solo locales: no tocan la sesión ni el backend)
-const LAYOUT_KEY = 'ocean_pay_layout_mode';
-const VIEW_KEY = 'ocean_pay_last_section';
-const ANIM_KEY = 'ocean_pay_pref_animations';
-const DEFAULT_CURRENCY_KEY = 'ocean_pay_pref_currency';
+const LAYOUT_KEY = 'surface_layout_mode';
+const VIEW_KEY = 'surface_last_section';
+const ANIM_KEY = 'surface_pref_animations';
+const DEFAULT_CURRENCY_KEY = 'surface_pref_currency';
 const LAYOUT_MODES = ['left', 'right', 'top', 'bottom'];
 const SURFACE_VIEWS = ['overview', 'transfer', 'tides', 'card', 'history', 'management', 'settings'];
 
@@ -111,7 +111,7 @@ const FEE_CONFIG = {
 
 // Envíos sin comisión por mes (global para todas las divisas)
 const FREE_TRANSFERS_PER_MONTH = 5;
-const TX_COUNTER_KEY = 'ocean_pay_global_monthly_tx';
+const TX_COUNTER_KEY = 'surface_global_monthly_tx';
 
 function getMonthlyTxData() {
   const today = new Date();
@@ -3080,7 +3080,7 @@ function updateAccountPanel() {
 // GESTIÓN — límites, equivalencias y controles
 // =========================================
 
-const MG_KEY_PREFIX = 'ocean_pay_management::';
+const MG_KEY_PREFIX = 'surface_management::';
 const MG_LOG_LIMIT = 60;
 const MG_TABS = ['summary', 'limits', 'credit', 'rates', 'controls'];
 const MG_PERIODS = {
@@ -5160,7 +5160,7 @@ function currencyLabel(code) {
   return raw.toUpperCase();
 }
 
-/* Nombres e íconos de los juegos que escriben en ocean_pay_txs.
+/* Nombres e íconos de los juegos que escriben en surface_txs.
    Un origen nuevo se muestra tal cual, con un ícono genérico. */
 const GAME_META = {
   'wildweapon mayhem':  { label: 'WildWeapon Mayhem',   ico: '⚔️' },
@@ -5179,8 +5179,8 @@ const GAME_META = {
   'allapp':             { label: 'AllApp',              ico: '📱' },
   'all app':            { label: 'AllApp',              ico: '📱' },
   'surface p2p':        { label: 'Surface · envíos',    ico: '💸' },
-  'ocean pay':          { label: 'Surface',             ico: '💠' },
-  'oceanpay':           { label: 'Surface',             ico: '💠' },
+  'surface':          { label: 'Surface',             ico: '💠' },
+  'surface':           { label: 'Surface',             ico: '💠' },
   'surfacetransfer':    { label: 'Surface · envíos',    ico: '💸' },
   'wildtransfer':       { label: 'WildTransfer',        ico: '🔁' },
   'tiger tasks':        { label: 'Tiger Tasks',         ico: '🐯' },
@@ -5508,8 +5508,8 @@ function renderOverviewRecent() {
 // AUTO-LIMPIEZA DEL HISTORIAL
 // =========================================
 
-const AUTO_CLEAR_PREF_KEY = 'ocean_pay_auto_clear_period';
-const LAST_CLEAR_TIMESTAMP_KEY = 'ocean_pay_last_clear_time';
+const AUTO_CLEAR_PREF_KEY = 'surface_auto_clear_period';
+const LAST_CLEAR_TIMESTAMP_KEY = 'surface_last_clear_time';
 
 function getAutoClearPeriod() {
   return localStorage.getItem(AUTO_CLEAR_PREF_KEY) || 'never';

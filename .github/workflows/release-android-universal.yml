@@ -54,7 +54,7 @@ jobs:
           $packageId = ''
           switch ($slug) {
             'ows-store'            { $dir = 'OWS Store';            $targetRepo = 'owsdatabase';          $packageId = 'com.oceanandwild.owsstore' }
-            'oceanpay'             { $dir = 'Ocean Pay';            $targetRepo = 'oceanpay';             $packageId = 'com.oceanwildstudios.oceanpay' }
+            'surface'             { $dir = 'Surface';            $targetRepo = 'surface';             $packageId = 'com.oceanwildstudios.surface' }
             'floretshop'           { $dir = 'Floret Shop';          $targetRepo = 'floretshop';           $packageId = 'com.ows.floretshop' }
             'wildtransfer'         { $dir = 'WildTransfer';         $targetRepo = 'wildtransfer';         $packageId = 'com.oceanandwild.wildtransfer' }
             'a-wild-question-game' { $dir = 'A Wild Question Game'; $targetRepo = 'a-wild-question-game'; $packageId = 'com.oceanandwild.awildquestiongame' }

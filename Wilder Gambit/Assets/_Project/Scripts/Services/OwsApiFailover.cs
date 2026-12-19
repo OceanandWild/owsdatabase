@@ -154,7 +154,7 @@ namespace WilderGambit.Services
     /// <summary>
     /// Petición HTTP con failover incluido. Se consume como una corrutina:
     ///
-    ///     var call = OwsApiFailover.Get("/ocean-pay/me", token);
+    ///     var call = OwsApiFailover.Get("/surface/me", token);
     ///     yield return call;
     ///     if (call.Success) { ... usará call.text ... }
     ///

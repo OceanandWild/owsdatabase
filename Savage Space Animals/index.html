@@ -1622,8 +1622,8 @@
         }
 
 
-        /* === OCEAN PAY REDESIGN === */
-        #ocean-pay-panel {
+        /* === SURFACE REDESIGN === */
+        #surface-panel {
             max-width: 500px;
             background: var(--panel-bg);
             backdrop-filter: blur(40px);
@@ -2471,7 +2471,7 @@
             gap: 12px;
         }
 
-        .header-oceanpay-btn {
+        .header-surface-btn {
             margin: 0;
             padding: 10px 16px;
             font-size: 0.74rem;
@@ -3517,8 +3517,8 @@
                     </div>
                     <div class="header-actions">
                         <div class="version-badge">v5.0</div>
-                        <button class="btn header-oceanpay-btn" onclick="SoundManager.menuClick(); UIManager.show('ocean-pay-panel')">
-                            OCEAN PAY
+                        <button class="btn header-surface-btn" onclick="SoundManager.menuClick(); UIManager.show('surface-panel')">
+                            SURFACE
                         </button>
                     </div>
                 </div>
@@ -3654,12 +3654,12 @@
             </div>
         </div>
 
-        <!-- Ocean Pay Panel -->
-        <div id="ocean-pay-panel" class="panel">
+        <!-- Surface Panel -->
+        <div id="surface-panel" class="panel">
             <!-- Login Form (shown when not logged in) -->
             <div id="op-login-view">
                 <div class="op-header">
-                    <h2>&#x1F30A; Ocean Pay</h2>
+                    <h2>&#x1F30A; Surface</h2>
                     <p>Vincula tu cuenta para desbloquear beneficios</p>
                 </div>
                 <form class="op-form" id="op-login-form">
@@ -3669,7 +3669,7 @@
                     <button type="submit" class="op-btn" id="op-login-btn">Iniciar Sesi&oacute;n</button>
                 </form>
                 <div class="op-toggle">
-                    &iquest;No tienes cuenta? <a onclick="OceanPayManager.toggleRegister()">Reg&iacute;strate</a>
+                    &iquest;No tienes cuenta? <a onclick="SurfaceManager.toggleRegister()">Reg&iacute;strate</a>
                 </div>
 
                 <!-- Register Form (hidden by default) -->
@@ -3681,7 +3681,7 @@
                     <button type="submit" class="op-btn">Crear Cuenta</button>
                 </form>
                 <div class="op-toggle" id="op-toggle-login" style="display:none;">
-                    &iquest;Ya tienes cuenta? <a onclick="OceanPayManager.toggleLogin()">Inicia Sesi&oacute;n</a>
+                    &iquest;Ya tienes cuenta? <a onclick="SurfaceManager.toggleLogin()">Inicia Sesi&oacute;n</a>
                 </div>
             </div>
 
@@ -3702,14 +3702,14 @@
                         <span id="op-sync-status" style="font-size:0.72rem; color:rgba(255,255,255,0.6);">Sincronizando...</span>
                     </div>
                     <div class="cosmicdust-amount" id="op-cosmicdust-amount">0</div>
-                    <div class="cosmicdust-info">Saldo sincronizado entre Savage Space Animals y Ocean Pay.</div>
+                    <div class="cosmicdust-info">Saldo sincronizado entre Savage Space Animals y Surface.</div>
                     <div class="cosmicdust-actions">
-                        <button class="op-btn" onclick="OceanPayManager.forceSyncNow()">Sincronizar ahora</button>
-                        <button class="op-btn" onclick="OceanPayManager.loadCosmicDust()">Recargar saldo</button>
+                        <button class="op-btn" onclick="SurfaceManager.forceSyncNow()">Sincronizar ahora</button>
+                        <button class="op-btn" onclick="SurfaceManager.loadCosmicDust()">Recargar saldo</button>
                     </div>
                 </div>
 
-                <button class="op-btn op-logout" onclick="OceanPayManager.logout()">Cerrar Sesi&oacute;n</button>
+                <button class="op-btn op-logout" onclick="SurfaceManager.logout()">Cerrar Sesi&oacute;n</button>
             </div>
 
             <div style="text-align: center; margin-top: 20px;">
@@ -6721,7 +6721,7 @@
             },
 
             getToken() {
-                // Try to get token from Ocean Pay
+                // Try to get token from Surface
                 const opUser = JSON.parse(localStorage.getItem('opUser') || '{}');
                 return opUser.token || null;
             },
@@ -6729,7 +6729,7 @@
             async fetchBenefits() {
                 const token = this.getToken();
                 if (!token) {
-                    console.log('[Subscription] No Ocean Pay token found');
+                    console.log('[Subscription] No Surface token found');
                     return;
                 }
 
@@ -6847,7 +6847,7 @@
                     if (State.subscription.cosmicDustBonus > 0) benefitDust.classList.add('active');
                 }
 
-                // Also update Ocean Pay panel if logged in
+                // Also update Surface panel if logged in
                 const opBadge = document.getElementById('op-plan-badge');
                 if (opBadge) {
                     opBadge.textContent = State.subscription.plan.toUpperCase();
@@ -6855,8 +6855,8 @@
                 }
             },
 
-            openOceanPay() {
-                window.open('../Ocean Pay/index.html', '_blank');
+            openSurface() {
+                window.open('../Surface/index.html', '_blank');
             },
 
             // Get boss cooldown with subscription reduction
@@ -6871,8 +6871,8 @@
             }
         };
 
-        // === OCEAN PAY MANAGER ===
-        const OceanPayManager = {
+        // === SURFACE MANAGER ===
+        const SurfaceManager = {
             API_URL: 'https://owsdatabase.onrender.com',
             user: null,
             token: null,
@@ -6947,7 +6947,7 @@
                 const msgEl = document.getElementById('op-login-message');
 
                 try {
-                    const res = await fetch(`${this.API_URL}/ocean-pay/login`, {
+                    const res = await fetch(`${this.API_URL}/surface/login`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ username, password })
@@ -6993,7 +6993,7 @@
                 }
 
                 try {
-                    const res = await fetch(`${this.API_URL}/ocean-pay/register`, {
+                    const res = await fetch(`${this.API_URL}/surface/register`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ username, password })
@@ -7129,7 +7129,7 @@
             async refreshToken() {
                 if (!this.token) return false;
                 try {
-                    const res = await fetch(`${this.API_URL}/ocean-pay/refresh-token`, {
+                    const res = await fetch(`${this.API_URL}/surface/refresh-token`, {
                         method: 'POST',
                         headers: { Authorization: `Bearer ${this.token}` }
                     });
@@ -7164,7 +7164,7 @@
             async refreshProfile() {
                 if (!this.token) return false;
                 try {
-                    const res = await this.apiFetch('/ocean-pay/me');
+                    const res = await this.apiFetch('/surface/me');
                     if (!res.ok) return false;
                     const data = await res.json();
                     this.user = {
@@ -7793,8 +7793,8 @@
                 State.dust += dustReward;
                 State.score += scoreReward;
                 localStorage.setItem('ssa_dust', State.dust);
-                if (OceanPayManager && typeof OceanPayManager.queueCosmicDustSync === 'function') {
-                    OceanPayManager.queueCosmicDustSync(true, 'Victoria de jefe SSA');
+                if (SurfaceManager && typeof SurfaceManager.queueCosmicDustSync === 'function') {
+                    SurfaceManager.queueCosmicDustSync(true, 'Victoria de jefe SSA');
                 }
 
                 // Show victory screen
@@ -11604,7 +11604,7 @@
                 DailyMissions.init(); // Initialize daily missions
                 RunIntel.init();
                 SubscriptionManager.init(); // Load subscription benefits
-                OceanPayManager.init(); // Initialize Ocean Pay login/cosmic dust sync
+                SurfaceManager.init(); // Initialize Surface login/cosmic dust sync
 
                 ANIMALS.forEach(anim => {
                     if (anim.reqScore > 0 && State.bestScore >= anim.reqScore && !State.unlocked.includes(anim.id)) {
@@ -11712,8 +11712,8 @@
                 SoundManager.gameOver(); // Play game over sound
                 State.dust += Math.floor(State.score / 12);
                 localStorage.setItem('ssa_dust', State.dust);
-                if (OceanPayManager && typeof OceanPayManager.queueCosmicDustSync === 'function') {
-                    OceanPayManager.queueCosmicDustSync(true, 'Fin de partida SSA');
+                if (SurfaceManager && typeof SurfaceManager.queueCosmicDustSync === 'function') {
+                    SurfaceManager.queueCosmicDustSync(true, 'Fin de partida SSA');
                 }
                 PowerupManager.reset();
                 const multiplierEl = document.getElementById('multiplier-display');
@@ -12449,8 +12449,8 @@
                 if (bestEl) bestEl.textContent = Math.floor(Number(State.bestScore || 0));
                 EventManager.renderMenuWidget();
                 RunIntel.renderMainMenu();
-                if (OceanPayManager && typeof OceanPayManager.queueCosmicDustSync === 'function') {
-                    OceanPayManager.queueCosmicDustSync();
+                if (SurfaceManager && typeof SurfaceManager.queueCosmicDustSync === 'function') {
+                    SurfaceManager.queueCosmicDustSync();
                 }
             },
             populateSanctuary() {

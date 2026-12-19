@@ -78,7 +78,7 @@ namespace WilderGambit.Services
         {
             while (CurrentState == MatchState.Searching)
             {
-                var token = OceanPayService.Instance?.SavedToken;
+                var token = SurfaceService.Instance?.SavedToken;
                 if (string.IsNullOrEmpty(token))
                 {
                     SetState(MatchState.Error);
@@ -106,7 +106,7 @@ namespace WilderGambit.Services
 
         private IEnumerator SendMoveCoroutine(string uciMove)
         {
-            var token = OceanPayService.Instance?.SavedToken;
+            var token = SurfaceService.Instance?.SavedToken;
             if (string.IsNullOrEmpty(token)) yield break;
 
             string json = $"{{\"match_id\":\"{MatchId}\",\"move\":\"{uciMove}\"}}";
@@ -121,7 +121,7 @@ namespace WilderGambit.Services
 
         private IEnumerator ForfeitCoroutine()
         {
-            var token = OceanPayService.Instance?.SavedToken;
+            var token = SurfaceService.Instance?.SavedToken;
             if (string.IsNullOrEmpty(token)) yield break;
 
             string json = $"{{\"match_id\":\"{MatchId}\"}}";

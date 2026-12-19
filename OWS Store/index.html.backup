@@ -1410,8 +1410,8 @@
         .download-dock-index { font-size:0.65rem; color:var(--ink-2); font-family:var(--font-mono); }
         @keyframes spin { to { transform:rotate(360deg); } }
 
-        /* Ocean Pay card in sidebar */
-        .sidebar-oceanpay {
+        /* Surface card in sidebar */
+        .sidebar-surface {
             margin: 0.75rem 0.75rem 0;
             background: linear-gradient(135deg, rgba(38,212,232,0.08), rgba(242,104,48,0.06));
             border: 1px solid rgba(38,212,232,0.15);
@@ -1419,8 +1419,8 @@
             padding: 0.75rem;
             font-size: 0.75rem;
         }
-        .sidebar-oceanpay-label { font-size:0.65rem; font-family:var(--font-body); font-weight:600; letter-spacing:0.3px; color:var(--ink-1); margin-bottom:0.35rem; }
-        .sidebar-oceanpay-title { font-weight:700; font-size:0.82rem; margin-bottom:0.25rem; }
+        .sidebar-surface-label { font-size:0.65rem; font-family:var(--font-body); font-weight:600; letter-spacing:0.3px; color:var(--ink-1); margin-bottom:0.35rem; }
+        .sidebar-surface-title { font-weight:700; font-size:0.82rem; margin-bottom:0.25rem; }
         .op-mini-status { color:var(--ink-1); font-size:0.72rem; line-height:1.4; }
         .op-mini-user { font-weight:600; color:var(--ink-0); margin-top:0.2rem; }
         .op-mini-balance { color:var(--cyan); font-family:var(--font-mono); font-size:0.72rem; margin-top:0.1rem; }
@@ -4817,10 +4817,10 @@
         .boot-canvas-wrap { min-height: 120px; }
 
         /* ═══════════════════════════════════════════════
-           OCEAN PAY SIDEBAR — MINIMIZADO Y COLAPSABLE
+           SURFACE SIDEBAR — MINIMIZADO Y COLAPSABLE
         ═══════════════════════════════════════════════ */
 
-        .sidebar-oceanpay {
+        .sidebar-surface {
             margin: 0.5rem 0.75rem 0.75rem;
             background: var(--surface-2);
             border: 1px solid var(--border);
@@ -5654,7 +5654,7 @@
                     <div id="prelogin-transition-loader" class="prelogin-transition-loader"></div>
                     <div id="prelogin-transition-result" class="prelogin-transition-result"></div>
                     <div id="prelogin-transition-title" class="prelogin-transition-title">Iniciando Sesion...</div>
-                    <div id="prelogin-transition-detail" class="prelogin-transition-detail">Validando acceso con Ocean Pay.</div>
+                    <div id="prelogin-transition-detail" class="prelogin-transition-detail">Validando acceso con Surface.</div>
                 </div>
             </div>
         </div>
@@ -5717,7 +5717,7 @@
                     <div class="boot-scene">Ecoxion: renderizando horizonte cian activo.</div>
                     <div class="boot-scene">Velocity Surge: telemetria de pistas en vivo.</div>
                     <div class="boot-scene">WildWeapon: estado tactico listo para despliegue.</div>
-                    <div class="boot-scene">Ocean Pay: identidad y wallet verificadas.</div>
+                    <div class="boot-scene">Surface: identidad y wallet verificadas.</div>
                     <div class="boot-scene">SSA: fauna orbital inicializada.</div>
                 </div>
             </div>
@@ -5854,9 +5854,9 @@
                 </div>
                 <div id="prelogin-two-factor-modal" class="prelogin-two-factor-modal" aria-hidden="true">
                     <div class="prelogin-two-factor-card">
-                        <div class="prelogin-two-factor-kicker">Seguridad Ocean Pay</div>
+                        <div class="prelogin-two-factor-kicker">Seguridad Surface</div>
                         <h3 class="prelogin-two-factor-title">Verificacion en 2 pasos</h3>
-                        <p id="prelogin-two-factor-text" class="prelogin-two-factor-text">Para continuar, abre Ocean Pay, ve a Configuración > Seguridad, copia el código solicitado por OWS Store y pégalo aquí.</p>
+                        <p id="prelogin-two-factor-text" class="prelogin-two-factor-text">Para continuar, abre Surface, ve a Configuración > Seguridad, copia el código solicitado por OWS Store y pégalo aquí.</p>
                         <label class="prelogin-two-factor-field" for="prelogin-two-factor-code">
                             <span>Código de verificación</span>
                             <input id="prelogin-two-factor-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
@@ -5938,13 +5938,13 @@
             </div>
         </div>
 
-        <div class="sidebar-oceanpay" id="oceanpay-placeholder-card">
+        <div class="sidebar-surface" id="surface-placeholder-card">
             <div id="update-indicator-dot" class="update-indicator" style="display:none;"></div>
-            <div class="op-sidebar-header" onclick="toggleOceanPaySidebar()">
+            <div class="op-sidebar-header" onclick="toggleSurfaceSidebar()">
                 <div class="op-sidebar-left">
                     <div class="op-sidebar-icon"><i class="fas fa-shield-halved"></i></div>
                     <div>
-                        <div class="op-sidebar-label">Ocean Pay</div>
+                        <div class="op-sidebar-label">Surface</div>
                         <div id="op-connection-status" class="op-sidebar-status">Sin conexion</div>
                     </div>
                 </div>
@@ -5955,13 +5955,13 @@
                 <div id="op-connection-balance" class="op-mini-balance"></div>
                 <div id="op-connection-currencies" class="op-mini-currencies"></div>
                 <div id="op-mini-form" class="op-mini-form">
-                    <input id="op-mini-username" class="op-mini-input" type="text" autocomplete="username" placeholder="Usuario Ocean Pay">
+                    <input id="op-mini-username" class="op-mini-input" type="text" autocomplete="username" placeholder="Usuario Surface">
                     <input id="op-mini-password" class="op-mini-input" type="password" autocomplete="current-password" placeholder="Contrasena">
                 </div>
                 <div class="op-mini-actions">
-                    <button id="op-mini-connect" class="op-mini-btn primary" onclick="connectOceanPayStore()">Conectar</button>
-                    <button id="op-mini-refresh" class="op-mini-btn" onclick="refreshOceanPayStore()" disabled>Sync</button>
-                    <button id="op-mini-disconnect" class="op-mini-btn warn" onclick="disconnectOceanPayStore()" disabled>Salir</button>
+                    <button id="op-mini-connect" class="op-mini-btn primary" onclick="connectSurfaceStore()">Conectar</button>
+                    <button id="op-mini-refresh" class="op-mini-btn" onclick="refreshSurfaceStore()" disabled>Sync</button>
+                    <button id="op-mini-disconnect" class="op-mini-btn warn" onclick="disconnectSurfaceStore()" disabled>Salir</button>
                 </div>
             </div>
             <div id="app-version" class="op-app-version">v-</div>
@@ -6708,7 +6708,7 @@
 
 <script>
         let opSidebarOpen = false;
-        function toggleOceanPaySidebar() {
+        function toggleSurfaceSidebar() {
             opSidebarOpen = !opSidebarOpen;
             const body = document.getElementById('op-sidebar-body');
             const chevron = document.getElementById('op-sidebar-chevron');
@@ -6794,8 +6794,8 @@
         const WILDWEAPON_LOCAL_ICON = 'https://raw.githubusercontent.com/OceanandWild/owsdatabase/main/OWS%20Store/build/wildweaponmayhem.ico';
         const SSA_RELEASES_URL = 'https://github.com/OceanandWild/savagespaceanimals/releases/latest';
         const SSA_RELEASES_API_URL = `${GITHUB_RELEASES_PROXY_BASE}/savagespaceanimals/releases/latest`;
-        const OCEAN_PAY_RELEASES_URL = 'https://github.com/OceanandWild/oceanpay/releases/';
-        const OCEAN_PAY_RELEASES_API_URL = `${GITHUB_RELEASES_PROXY_BASE}/oceanpay/releases/latest`;
+        const SURFACE_RELEASES_URL = 'https://github.com/OceanandWild/surface/releases/';
+        const SURFACE_RELEASES_API_URL = `${GITHUB_RELEASES_PROXY_BASE}/surface/releases/latest`;
         const OWS_STORE_RELEASES_URL = 'https://github.com/OceanandWild/owsdatabase/releases';
         const OWS_STORE_RELEASES_API_URL = `${GITHUB_RELEASES_PROXY_BASE}/owsdatabase/releases/latest`;
         const OWS_STORE_ANDROID_ARTIFACT_FALLBACK_URL = OWS_STORE_RELEASES_URL;
@@ -6827,7 +6827,7 @@
         const OWSNEWS_RELEASES_URL = 'https://github.com/OceanandWild/ocean-and-wild-studios-news/releases/latest';
         const OWSNEWS_RELEASES_API_URL = `${GITHUB_RELEASES_PROXY_BASE}/ocean-and-wild-studios-news/releases/latest`;
         const SSA_LOCAL_ICON = 'https://raw.githubusercontent.com/OceanandWild/owsdatabase/main/OWS%20Store/build/ssa.ico';
-        const OCEAN_PAY_LOCAL_ICON = 'https://raw.githubusercontent.com/OceanandWild/owsdatabase/main/OWS%20Store/build/oceanpay.ico';
+        const SURFACE_LOCAL_ICON = 'https://raw.githubusercontent.com/OceanandWild/owsdatabase/main/OWS%20Store/build/surface.ico';
         const FLORET_LOCAL_ICON = 'https://raw.githubusercontent.com/OceanandWild/owsdatabase/main/Floret%20Shop/assets/floretshopicon.png?v=20260224-1938';
         const WILDTRANSFER_LOCAL_ICON = 'https://raw.githubusercontent.com/OceanandWild/owsdatabase/main/OWS%20Store/build/wildtransfer.ico';
         const AWQG_LOCAL_ICON = 'https://raw.githubusercontent.com/OceanandWild/owsdatabase/main/OWS%20Store/build/awqg.ico';
@@ -6875,10 +6875,10 @@
         const OWS_STORE_ANDROID_UNKNOWN_SOURCES_ACK_KEY = 'ows_store_android_unknown_sources_ack_ts';
         const OWS_STORE_ANDROID_APK_MODE_KEY = 'ows_store_android_apk_mode';
         const OWS_STORE_ANDROID_UNKNOWN_SOURCES_ACK_TTL_MS = 2 * 60 * 1000;
-        const OCEAN_PAY_STORAGE_USER = 'opUser';
-        const OCEAN_PAY_STORAGE_TOKEN = 'opToken';
-        const OCEAN_PAY_STORAGE_STATE = 'opStoreState';
-        const OWS_STORE_OCEAN_PAY_AUTOCOMPLETE_USERS_KEY = 'ows_store_ocean_pay_autocomplete_users_v1';
+        const SURFACE_STORAGE_USER = 'opUser';
+        const SURFACE_STORAGE_TOKEN = 'opToken';
+        const SURFACE_STORAGE_STATE = 'opStoreState';
+        const OWS_STORE_SURFACE_AUTOCOMPLETE_USERS_KEY = 'ows_store_surface_autocomplete_users_v1';
         const WILD_DESTINY_RELEASE_DATE_ISO = '2026-03-07T18:00:00Z';
         const STORE_TRAILER_PREMIERE_VIDEO_URL = 'https://archive.org/download/23.03.2026-22.57.46-rec/23.03.2026_22.57.46_REC.mp4';
         const STORE_TRAILER_PREMIERE_START_ISO = '2026-03-24T23:00:00Z'; // 24/03/2026 20:00 (America/Montevideo, UTC-3)
@@ -7088,7 +7088,7 @@
             platform: 'windows',
             install_type: 'external',
             installer_url: WILDWAVE_RELEASES_URL,
-            description: 'Red social OWS con verificacion, suscripciones y sincronizacion con Ocean Pay.',
+            description: 'Red social OWS con verificacion, suscripciones y sincronizacion con Surface.',
             icon_url: WILDWAVE_LOCAL_ICON
         };
         const DINOBOX_PROJECT = {
@@ -7176,18 +7176,18 @@
                 slug: 'wildweapon',
             },
             {
-                key: 'ocean-pay-core',
+                key: 'surface-core',
                 label: 'Core',
-                title: 'Ocean Pay conecta el ecosistema',
+                title: 'Surface conecta el ecosistema',
                 text: 'Identidad y transacciones unificadas para apps OWS.',
-                slug: 'ocean-pay',
+                slug: 'surface',
             },
         ];
-        const ONE_SHOT_RECOMMENDED_SLUGS = new Set(['ocean-pay']);
+        const ONE_SHOT_RECOMMENDED_SLUGS = new Set(['surface']);
         const ONE_SHOT_RECOMMEND_PREFIX = 'ows_store_recommend_shown_';
         let wildWeaponReleaseCache = null;
         let ssaReleaseCache = null;
-        let oceanPayProjectReleaseCache = null;
+        let surfaceProjectReleaseCache = null;
         let floretProjectReleaseCache = null;
         let wildTransferReleaseCache = null;
         let awqgAndroidReleaseCache = null;
@@ -7316,7 +7316,7 @@
         let bulkUpdateProcessed = 0;
         let bulkUpdateFailed = 0;
         let storeNewsModalMode = 'store';
-        let oceanPayState = {
+        let surfaceState = {
             user: null,
             token: '',
             balance: 0,
@@ -7326,7 +7326,7 @@
         };
         let preloginAnnouncementIndex = 0;
         let preloginAnnouncementTimer = null;
-        let pendingOceanPayTwoFactorChallenge = null;
+        let pendingSurfaceTwoFactorChallenge = null;
         let owsStoreBootstrapStarted = false;
         const STORE_OFFERS_ENABLED = false;
         const projectCommerceOfferCache = new Map();
@@ -7935,19 +7935,19 @@
             renderProjectUpdatesList();
         }
 
-        function getOceanPayToken() {
-            if (oceanPayState.token) return oceanPayState.token;
-            const fromStorage = localStorage.getItem(OCEAN_PAY_STORAGE_TOKEN) || '';
+        function getSurfaceToken() {
+            if (surfaceState.token) return surfaceState.token;
+            const fromStorage = localStorage.getItem(SURFACE_STORAGE_TOKEN) || '';
             if (fromStorage) return fromStorage;
             try {
-                const parsed = JSON.parse(localStorage.getItem(OCEAN_PAY_STORAGE_USER) || 'null');
+                const parsed = JSON.parse(localStorage.getItem(SURFACE_STORAGE_USER) || 'null');
                 return parsed?.token || '';
             } catch (_) {
                 return '';
             }
         }
 
-        const OCEAN_PAY_CURRENCY_LABELS = {
+        const SURFACE_CURRENCY_LABELS = {
             aquabux: 'AquaBux',
             ecoxionums: 'Ecoxionums',
             wildcredits: 'WildCredits',
@@ -7964,7 +7964,7 @@
             cosmicdust: 'Polvora Cosmica'
         };
 
-        const OCEAN_PAY_CURRENCY_ORDER = [
+        const SURFACE_CURRENCY_ORDER = [
             'aquabux',
             'ecoxionums',
             'wildcredits',
@@ -7980,24 +7980,24 @@
             'mayhemcoins'
         ];
 
-        function toOceanPayNumber(value) {
+        function toSurfaceNumber(value) {
             const n = Number(value);
             return Number.isFinite(n) ? n : 0;
         }
 
-        function oceanPaySortRank(code) {
-            const idx = OCEAN_PAY_CURRENCY_ORDER.indexOf(code);
+        function surfaceSortRank(code) {
+            const idx = SURFACE_CURRENCY_ORDER.indexOf(code);
             return idx === -1 ? 999 : idx;
         }
 
-        function extractOceanPayBalances(payload = {}) {
+        function extractSurfaceBalances(payload = {}) {
             const totals = {};
             const absorb = (source) => {
                 if (!source || typeof source !== 'object') return;
                 Object.entries(source).forEach(([code, value]) => {
-                    const amount = toOceanPayNumber(value);
+                    const amount = toSurfaceNumber(value);
                     if (!Number.isFinite(amount)) return;
-                    totals[code] = toOceanPayNumber(totals[code]) + amount;
+                    totals[code] = toSurfaceNumber(totals[code]) + amount;
                 });
             };
 
@@ -8016,8 +8016,8 @@
                 if (totals[code] !== undefined) return;
                 const rootValue = payload?.[code];
                 const userValue = payload?.user?.[code];
-                if (rootValue !== undefined) totals[code] = toOceanPayNumber(rootValue);
-                else if (userValue !== undefined) totals[code] = toOceanPayNumber(userValue);
+                if (rootValue !== undefined) totals[code] = toSurfaceNumber(rootValue);
+                else if (userValue !== undefined) totals[code] = toSurfaceNumber(userValue);
             });
 
             if (totals.ecorebits === undefined && totals.ecobits !== undefined) totals.ecorebits = totals.ecobits;
@@ -8025,20 +8025,20 @@
             return totals;
         }
 
-        function renderOceanPayCurrencyChips() {
+        function renderSurfaceCurrencyChips() {
             const container = document.getElementById('op-connection-currencies');
             if (!container) return;
-            const connected = Boolean(oceanPayState.connected);
+            const connected = Boolean(surfaceState.connected);
             if (!connected) {
                 container.style.display = 'none';
                 container.innerHTML = '';
                 return;
             }
 
-            const entries = Object.entries(oceanPayState.balances || {})
-                .map(([code, value]) => [code, toOceanPayNumber(value)]);
-            const known = OCEAN_PAY_CURRENCY_ORDER.map((code) => [code, toOceanPayNumber(oceanPayState?.balances?.[code])]);
-            const knownSet = new Set(OCEAN_PAY_CURRENCY_ORDER);
+            const entries = Object.entries(surfaceState.balances || {})
+                .map(([code, value]) => [code, toSurfaceNumber(value)]);
+            const known = SURFACE_CURRENCY_ORDER.map((code) => [code, toSurfaceNumber(surfaceState?.balances?.[code])]);
+            const knownSet = new Set(SURFACE_CURRENCY_ORDER);
             const extra = entries
                 .filter(([code]) => !knownSet.has(code))
                 .sort((a, b) => b[1] - a[1]);
@@ -8052,7 +8052,7 @@
             }
 
             const chipsHtml = visible.map(([code, value]) => {
-                const label = OCEAN_PAY_CURRENCY_LABELS[code] || code.toUpperCase();
+                const label = SURFACE_CURRENCY_LABELS[code] || code.toUpperCase();
                 return `
                     <div class="op-mini-currency-chip">
                         <span class="label">${label}</span>
@@ -8065,14 +8065,14 @@
             container.style.display = 'grid';
         }
 
-        function setOceanPaySession({ user = null, token = '', balance = 0, balances = null }) {
+        function setSurfaceSession({ user = null, token = '', balance = 0, balances = null }) {
             const normalizedBalances = balances && typeof balances === 'object'
                 ? { ...balances }
-                : (token ? { ...(oceanPayState.balances || {}) } : {});
-            const aquabuxFromBalances = toOceanPayNumber(normalizedBalances.aquabux);
-            const explicitBalance = toOceanPayNumber(balance);
-            oceanPayState = {
-                ...oceanPayState,
+                : (token ? { ...(surfaceState.balances || {}) } : {});
+            const aquabuxFromBalances = toSurfaceNumber(normalizedBalances.aquabux);
+            const explicitBalance = toSurfaceNumber(balance);
+            surfaceState = {
+                ...surfaceState,
                 user: user || null,
                 token: token || '',
                 balance: aquabuxFromBalances > 0 ? aquabuxFromBalances : explicitBalance,
@@ -8080,22 +8080,22 @@
                 connected: Boolean(token)
             };
             if (token && user) {
-                localStorage.setItem(OCEAN_PAY_STORAGE_TOKEN, token);
-                localStorage.setItem(OCEAN_PAY_STORAGE_USER, JSON.stringify({ ...user, token }));
-                localStorage.setItem(OCEAN_PAY_STORAGE_STATE, JSON.stringify({
-                    user: oceanPayState.user || null,
-                    balance: oceanPayState.balance || 0,
-                    balances: oceanPayState.balances || {}
+                localStorage.setItem(SURFACE_STORAGE_TOKEN, token);
+                localStorage.setItem(SURFACE_STORAGE_USER, JSON.stringify({ ...user, token }));
+                localStorage.setItem(SURFACE_STORAGE_STATE, JSON.stringify({
+                    user: surfaceState.user || null,
+                    balance: surfaceState.balance || 0,
+                    balances: surfaceState.balances || {}
                 }));
             } else if (!token) {
-                localStorage.removeItem(OCEAN_PAY_STORAGE_TOKEN);
-                localStorage.removeItem(OCEAN_PAY_STORAGE_USER);
-                localStorage.removeItem(OCEAN_PAY_STORAGE_STATE);
+                localStorage.removeItem(SURFACE_STORAGE_TOKEN);
+                localStorage.removeItem(SURFACE_STORAGE_USER);
+                localStorage.removeItem(SURFACE_STORAGE_STATE);
             }
-            renderOceanPayCard();
+            renderSurfaceCard();
         }
 
-        function renderOceanPayCard() {
+        function renderSurfaceCard() {
             const status = document.getElementById('op-connection-status');
             const userEl = document.getElementById('op-connection-user');
             const balanceEl = document.getElementById('op-connection-balance');
@@ -8103,56 +8103,56 @@
             const btnConnect = document.getElementById('op-mini-connect');
             const btnRefresh = document.getElementById('op-mini-refresh');
             const btnDisconnect = document.getElementById('op-mini-disconnect');
-            const connected = Boolean(oceanPayState.connected);
+            const connected = Boolean(surfaceState.connected);
             if (status) {
-                if (oceanPayState.loading) status.textContent = 'Sincronizando Ocean Pay...';
-                else if (connected) status.textContent = 'Ocean Pay conectado correctamente.';
-                else status.textContent = 'Sin conexion. Inicia sesion para sincronizar Ocean Pay en OWS Store.';
+                if (surfaceState.loading) status.textContent = 'Sincronizando Surface...';
+                else if (connected) status.textContent = 'Surface conectado correctamente.';
+                else status.textContent = 'Sin conexion. Inicia sesion para sincronizar Surface en OWS Store.';
             }
             if (userEl) {
                 userEl.style.display = connected ? 'block' : 'none';
-                userEl.textContent = connected ? `Usuario: ${oceanPayState.user?.username || 'desconocido'}` : '';
+                userEl.textContent = connected ? `Usuario: ${surfaceState.user?.username || 'desconocido'}` : '';
             }
             if (balanceEl) {
                 balanceEl.style.display = connected ? 'block' : 'none';
-                const aquabux = toOceanPayNumber(oceanPayState?.balances?.aquabux ?? oceanPayState.balance);
+                const aquabux = toSurfaceNumber(surfaceState?.balances?.aquabux ?? surfaceState.balance);
                 balanceEl.textContent = connected ? `AquaBux: ${Math.floor(aquabux).toLocaleString()}` : '';
             }
-            renderOceanPayCurrencyChips();
+            renderSurfaceCurrencyChips();
             if (form) form.style.display = connected ? 'none' : 'flex';
-            if (btnConnect) btnConnect.disabled = oceanPayState.loading || connected;
-            if (btnRefresh) btnRefresh.disabled = oceanPayState.loading || !connected;
-            if (btnDisconnect) btnDisconnect.disabled = oceanPayState.loading || !connected;
+            if (btnConnect) btnConnect.disabled = surfaceState.loading || connected;
+            if (btnRefresh) btnRefresh.disabled = surfaceState.loading || !connected;
+            if (btnDisconnect) btnDisconnect.disabled = surfaceState.loading || !connected;
         }
 
-        async function oceanPayApi(path, options = {}, retry = true) {
-            const token = getOceanPayToken();
+        async function surfaceApi(path, options = {}, retry = true) {
+            const token = getSurfaceToken();
             const cfg = { ...options, headers: { ...(options.headers || {}) } };
             if (token) cfg.headers.Authorization = `Bearer ${token}`;
             let res = await fetch(`${API_URL}${path}`, cfg);
             if (res.status === 401 && token && retry) {
-                const refreshed = await refreshOceanPayToken();
-                if (refreshed) return oceanPayApi(path, options, false);
+                const refreshed = await refreshSurfaceToken();
+                if (refreshed) return surfaceApi(path, options, false);
             }
             return res;
         }
 
-        async function refreshOceanPayToken() {
-            const token = getOceanPayToken();
+        async function refreshSurfaceToken() {
+            const token = getSurfaceToken();
             if (!token) return false;
             try {
-                const res = await fetch(`${API_URL}/ocean-pay/refresh-token`, {
+                const res = await fetch(`${API_URL}/surface/refresh-token`, {
                     method: 'POST',
                     headers: { Authorization: `Bearer ${token}` }
                 });
                 if (!res.ok) return false;
                 const data = await res.json();
                 if (!data?.token) return false;
-                const oldUser = JSON.parse(localStorage.getItem(OCEAN_PAY_STORAGE_USER) || '{}');
-                setOceanPaySession({
+                const oldUser = JSON.parse(localStorage.getItem(SURFACE_STORAGE_USER) || '{}');
+                setSurfaceSession({
                     user: { ...oldUser, ...(data.user || {}) },
                     token: data.token,
-                    balance: oceanPayState.balance
+                    balance: surfaceState.balance
                 });
                 return true;
             } catch (_) {
@@ -8160,48 +8160,48 @@
             }
         }
 
-        async function refreshOceanPayStore() {
-            const token = getOceanPayToken();
+        async function refreshSurfaceStore() {
+            const token = getSurfaceToken();
             if (!token) {
-                setOceanPaySession({ user: null, token: '', balance: 0, balances: {} });
+                setSurfaceSession({ user: null, token: '', balance: 0, balances: {} });
                 return false;
             }
-            oceanPayState.loading = true;
-            renderOceanPayCard();
+            surfaceState.loading = true;
+            renderSurfaceCard();
             try {
-                const res = await oceanPayApi('/ocean-pay/me');
+                const res = await surfaceApi('/surface/me');
                 if (!res.ok) throw new Error('Sesion no valida');
                 const data = await res.json();
-                const currentUser = JSON.parse(localStorage.getItem(OCEAN_PAY_STORAGE_USER) || '{}');
-                const balances = extractOceanPayBalances(data);
-                setOceanPaySession({
+                const currentUser = JSON.parse(localStorage.getItem(SURFACE_STORAGE_USER) || '{}');
+                const balances = extractSurfaceBalances(data);
+                setSurfaceSession({
                     user: {
                         ...currentUser,
                         id: data.id || currentUser.id,
                         uid: data.id || currentUser.uid,
                         username: data.username || currentUser.username
                     },
-                    token: getOceanPayToken(),
-                    balance: toOceanPayNumber(balances.aquabux),
+                    token: getSurfaceToken(),
+                    balance: toSurfaceNumber(balances.aquabux),
                     balances
                 });
-                addNotification('Ocean Pay sincronizado.', 'success');
+                addNotification('Surface sincronizado.', 'success');
                 return true;
             } catch (err) {
-                setOceanPaySession({ user: null, token: '', balance: 0, balances: {} });
-                addNotification('Sesion de Ocean Pay expirada. Vuelve a iniciar sesion.', 'warning');
+                setSurfaceSession({ user: null, token: '', balance: 0, balances: {} });
+                addNotification('Sesion de Surface expirada. Vuelve a iniciar sesion.', 'warning');
                 return false;
             } finally {
-                oceanPayState.loading = false;
-                renderOceanPayCard();
+                surfaceState.loading = false;
+                renderSurfaceCard();
             }
         }
 
-        async function loginOceanPayStoreWithCredentials(username, password) {
-            oceanPayState.loading = true;
-            renderOceanPayCard();
+        async function loginSurfaceStoreWithCredentials(username, password) {
+            surfaceState.loading = true;
+            renderSurfaceCard();
             try {
-                const res = await fetch(`${API_URL}/ocean-pay/login`, {
+                const res = await fetch(`${API_URL}/surface/login`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username, password, client: 'ows-store' })
@@ -8220,73 +8220,73 @@
                     ...(data?.user || {}),
                     cards: data?.cards || data?.user?.cards || []
                 };
-                const balances = extractOceanPayBalances(loginPayload);
-                setOceanPaySession({
+                const balances = extractSurfaceBalances(loginPayload);
+                setSurfaceSession({
                     user: { ...(data.user || {}), username },
                     token: data.token,
-                    balance: toOceanPayNumber(balances.aquabux || data?.user?.aquabux || data?.aquabux || 0),
+                    balance: toSurfaceNumber(balances.aquabux || data?.user?.aquabux || data?.aquabux || 0),
                     balances
                 });
-                const refreshed = await refreshOceanPayStore();
-                if (!refreshed) throw new Error('No se pudo sincronizar Ocean Pay luego del login.');
-                rememberOceanPayAutocompleteUser(username);
+                const refreshed = await refreshSurfaceStore();
+                if (!refreshed) throw new Error('No se pudo sincronizar Surface luego del login.');
+                rememberSurfaceAutocompleteUser(username);
                 return { ok: true };
             } catch (err) {
                 throw err;
             } finally {
-                oceanPayState.loading = false;
-                renderOceanPayCard();
+                surfaceState.loading = false;
+                renderSurfaceCard();
             }
         }
 
-        async function connectOceanPayStore() {
+        async function connectSurfaceStore() {
             const userInput = document.getElementById('op-mini-username');
             const passInput = document.getElementById('op-mini-password');
             const username = String(userInput?.value || '').trim();
             const password = String(passInput?.value || '').trim();
             if (!username || !password) {
-                addNotification('Completa usuario y contrasena de Ocean Pay.', 'warning');
+                addNotification('Completa usuario y contrasena de Surface.', 'warning');
                 return;
             }
             try {
-                const loginState = await loginOceanPayStoreWithCredentials(username, password);
+                const loginState = await loginSurfaceStoreWithCredentials(username, password);
                 if (loginState?.requiresTwoFactor) {
-                    addNotification('Ocean Pay requiere verificacion en 2 pasos para OWS Store.', 'warning');
+                    addNotification('Surface requiere verificacion en 2 pasos para OWS Store.', 'warning');
                     return;
                 }
                 if (userInput) userInput.value = '';
                 if (passInput) passInput.value = '';
-                addNotification('Ocean Pay conectado correctamente.', 'success');
+                addNotification('Surface conectado correctamente.', 'success');
             } catch (err) {
-                addNotification(`Ocean Pay: ${err?.message || 'error de conexion'}`, 'error');
+                addNotification(`Surface: ${err?.message || 'error de conexion'}`, 'error');
             }
         }
 
-        function disconnectOceanPayStore() {
-            setOceanPaySession({ user: null, token: '', balance: 0, balances: {} });
-            addNotification('Sesion de Ocean Pay cerrada en OWS Store.', 'neutral');
+        function disconnectSurfaceStore() {
+            setSurfaceSession({ user: null, token: '', balance: 0, balances: {} });
+            addNotification('Sesion de Surface cerrada en OWS Store.', 'neutral');
         }
 
-        function initOceanPayStore() {
-            const token = getOceanPayToken();
+        function initSurfaceStore() {
+            const token = getSurfaceToken();
             let cached = null;
             try {
-                cached = JSON.parse(localStorage.getItem(OCEAN_PAY_STORAGE_STATE) || 'null');
+                cached = JSON.parse(localStorage.getItem(SURFACE_STORAGE_STATE) || 'null');
             } catch (_) {
                 cached = null;
             }
             if (token) {
                 let user = null;
-                try { user = JSON.parse(localStorage.getItem(OCEAN_PAY_STORAGE_USER) || 'null'); } catch (_) {}
-                setOceanPaySession({
+                try { user = JSON.parse(localStorage.getItem(SURFACE_STORAGE_USER) || 'null'); } catch (_) {}
+                setSurfaceSession({
                     user: user || cached?.user || null,
                     token,
-                    balance: toOceanPayNumber(cached?.balance || 0),
+                    balance: toSurfaceNumber(cached?.balance || 0),
                     balances: cached?.balances && typeof cached.balances === 'object' ? cached.balances : {}
                 });
-                refreshOceanPayStore();
+                refreshSurfaceStore();
             } else {
-                renderOceanPayCard();
+                renderSurfaceCard();
             }
         }
 
@@ -8299,9 +8299,9 @@
             status.textContent = message || '';
         }
 
-        function readOceanPayAutocompleteUsers() {
+        function readSurfaceAutocompleteUsers() {
             try {
-                const raw = localStorage.getItem(OWS_STORE_OCEAN_PAY_AUTOCOMPLETE_USERS_KEY) || '[]';
+                const raw = localStorage.getItem(OWS_STORE_SURFACE_AUTOCOMPLETE_USERS_KEY) || '[]';
                 const parsed = JSON.parse(raw);
                 if (!Array.isArray(parsed)) return [];
                 const cleaned = parsed
@@ -8313,28 +8313,28 @@
             }
         }
 
-        function writeOceanPayAutocompleteUsers(users = []) {
+        function writeSurfaceAutocompleteUsers(users = []) {
             const cleaned = (Array.isArray(users) ? users : [])
                 .map((item) => String(item || '').trim())
                 .filter((item) => item.length >= 2 && item.length <= 64);
             const normalized = [...new Set(cleaned)].slice(0, 15);
-            localStorage.setItem(OWS_STORE_OCEAN_PAY_AUTOCOMPLETE_USERS_KEY, JSON.stringify(normalized));
+            localStorage.setItem(OWS_STORE_SURFACE_AUTOCOMPLETE_USERS_KEY, JSON.stringify(normalized));
             return normalized;
         }
 
-        function rememberOceanPayAutocompleteUser(username = '') {
+        function rememberSurfaceAutocompleteUser(username = '') {
             const safe = String(username || '').trim();
             if (!safe) return;
-            const list = readOceanPayAutocompleteUsers();
+            const list = readSurfaceAutocompleteUsers();
             const withoutCurrent = list.filter((item) => item.toLowerCase() !== safe.toLowerCase());
-            writeOceanPayAutocompleteUsers([safe, ...withoutCurrent]);
+            writeSurfaceAutocompleteUsers([safe, ...withoutCurrent]);
             renderPreloginUsernameAutocomplete();
         }
 
         function renderPreloginUsernameAutocomplete() {
             const listEl = document.getElementById('prelogin-username-list');
             if (!listEl) return;
-            const users = readOceanPayAutocompleteUsers();
+            const users = readSurfaceAutocompleteUsers();
             listEl.innerHTML = users.map((name) => `<option value="${String(name).replace(/"/g, '&quot;')}"></option>`).join('');
         }
 
@@ -8351,8 +8351,8 @@
             const text = document.getElementById('prelogin-two-factor-text');
             const codeInput = document.getElementById('prelogin-two-factor-code');
             if (!modal || !text || !codeInput) return;
-            pendingOceanPayTwoFactorChallenge = challengeId ? String(challengeId) : null;
-            text.textContent = 'Para continuar, abre Ocean Pay > Ajustes > Seguridad, copia el código solicitado por OWS Store y pégalo aquí.';
+            pendingSurfaceTwoFactorChallenge = challengeId ? String(challengeId) : null;
+            text.textContent = 'Para continuar, abre Surface > Ajustes > Seguridad, copia el código solicitado por OWS Store y pégalo aquí.';
             codeInput.value = '';
             setPreloginTwoFactorStatus('');
             modal.classList.add('active');
@@ -8368,9 +8368,9 @@
         }
 
         async function verifyPreloginTwoFactorCode(code = '') {
-            const challengeId = String(pendingOceanPayTwoFactorChallenge || '').trim();
+            const challengeId = String(pendingSurfaceTwoFactorChallenge || '').trim();
             if (!challengeId) throw new Error('No hay solicitud 2FA activa.');
-            const res = await fetch(`${API_URL}/ocean-pay/ows-store/two-factor/verify`, {
+            const res = await fetch(`${API_URL}/surface/ows-store/two-factor/verify`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -8387,15 +8387,15 @@
                 ...(data?.user || {}),
                 cards: data?.cards || data?.user?.cards || []
             };
-            const balances = extractOceanPayBalances(loginPayload);
-            setOceanPaySession({
+            const balances = extractSurfaceBalances(loginPayload);
+            setSurfaceSession({
                 user: data.user || null,
                 token: data.token,
-                balance: toOceanPayNumber(balances.aquabux || data?.user?.aquabux || data?.aquabux || 0),
+                balance: toSurfaceNumber(balances.aquabux || data?.user?.aquabux || data?.aquabux || 0),
                 balances
             });
-            const refreshed = await refreshOceanPayStore();
-            if (!refreshed) throw new Error('No se pudo sincronizar Ocean Pay luego del codigo.');
+            const refreshed = await refreshSurfaceStore();
+            if (!refreshed) throw new Error('No se pudo sincronizar Surface luego del codigo.');
             return true;
         }
 
@@ -8525,9 +8525,9 @@
             hydratePreloginAnnouncementsFromApi().catch(() => {});
 
             try {
-                const cachedUser = JSON.parse(localStorage.getItem(OCEAN_PAY_STORAGE_USER) || 'null');
+                const cachedUser = JSON.parse(localStorage.getItem(SURFACE_STORAGE_USER) || 'null');
                 if (cachedUser?.username) userInput.value = String(cachedUser.username);
-                if (cachedUser?.username) rememberOceanPayAutocompleteUser(String(cachedUser.username));
+                if (cachedUser?.username) rememberSurfaceAutocompleteUser(String(cachedUser.username));
             } catch (_) {}
 
             const setFormDisabled = (disabled) => {
@@ -8602,7 +8602,7 @@
                 }
                 twoFactorVerifyBtn.disabled = true;
                 twoFactorCancelBtn.disabled = true;
-                setPreloginTwoFactorStatus('Validando código con Ocean Pay...');
+                setPreloginTwoFactorStatus('Validando código con Surface...');
                 try {
                     await verifyPreloginTwoFactorCode(code);
                     closePreloginTwoFactorModal();
@@ -8642,7 +8642,7 @@
                 transitionDetail.innerHTML = `
                     <div style="display:grid; gap:.55rem; margin-top:.25rem;">
                         <div style="color:#c7dbed; font-size:.86rem; line-height:1.4;">
-                            Abre Ocean Pay, copia el código solicitado y pégalo aquí para continuar.
+                            Abre Surface, copia el código solicitado y pégalo aquí para continuar.
                         </div>
                         <input id="prelogin-inline-2fa-code" type="text" inputmode="numeric" maxlength="6" placeholder="000000"
                             style="width:100%; border-radius:10px; border:1px solid rgba(130,176,206,.38); background:rgba(3,10,19,.85); color:#eaf8ff; font-size:1rem; letter-spacing:2px; text-align:center; padding:.65rem .75rem; outline:none;" />
@@ -8674,7 +8674,7 @@
                     }
                     inlineVerify.disabled = true;
                     inlineCancel.disabled = true;
-                    setInlineStatus('Validando código con Ocean Pay...');
+                    setInlineStatus('Validando código con Surface...');
                     try {
                         await verifyPreloginTwoFactorCode(code);
                         showTransition({
@@ -8704,7 +8704,7 @@
                 };
 
                 inlineCancel.onclick = () => {
-                    pendingOceanPayTwoFactorChallenge = null;
+                    pendingSurfaceTwoFactorChallenge = null;
                     hideTransition();
                     setFormDisabled(false);
                     setPreloginStatus('Validación 2FA cancelada.', 'error');
@@ -8723,7 +8723,7 @@
 
             twoFactorCancelBtn.onclick = () => {
                 closePreloginTwoFactorModal();
-                pendingOceanPayTwoFactorChallenge = null;
+                pendingSurfaceTwoFactorChallenge = null;
                 hideTransition();
                 setFormDisabled(false);
                 setPreloginStatus('Validación 2FA cancelada.', 'error');
@@ -8744,11 +8744,11 @@
                 showTransition({
                     mode: 'loading',
                     title: 'Verificando si hay credenciales guardadas...',
-                    detail: 'Comprobando sesion guardada de Ocean Pay.',
+                    detail: 'Comprobando sesion guardada de Surface.',
                     scope: 'full'
                 });
 
-                const token = getOceanPayToken();
+                const token = getSurfaceToken();
                 if (!token) {
                     await new Promise((r) => setTimeout(r, 420));
                     hideTransition();
@@ -8756,7 +8756,7 @@
                     return;
                 }
 
-                const ok = await refreshOceanPayStore();
+                const ok = await refreshSurfaceStore();
                 if (!ok) {
                     await new Promise((r) => setTimeout(r, 480));
                     hideTransition();
@@ -8796,19 +8796,19 @@
                 showTransition({
                     mode: 'loading',
                     title: 'Iniciando Sesion...',
-                    detail: 'Validando credenciales en Ocean Pay.',
+                    detail: 'Validando credenciales en Surface.',
                     scope: 'left'
                 });
                 try {
-                    const loginState = await loginOceanPayStoreWithCredentials(username, password);
+                    const loginState = await loginSurfaceStoreWithCredentials(username, password);
                     if (loginState?.requiresTwoFactor) {
-                        pendingOceanPayTwoFactorChallenge = loginState.challengeId || null;
+                        pendingSurfaceTwoFactorChallenge = loginState.challengeId || null;
                         passInput.value = '';
                         setFormDisabled(false);
                         showTransition({
                             mode: 'loading',
                             title: 'Verificación adicional requerida',
-                            detail: 'Abre Ocean Pay y copia el código solicitado para validar acceso.',
+                            detail: 'Abre Surface y copia el código solicitado para validar acceso.',
                             scope: 'left'
                         });
                         closePreloginTwoFactorModal();
@@ -8816,7 +8816,7 @@
                         renderInlineTwoFactorPrompt();
                         return;
                     }
-                    rememberOceanPayAutocompleteUser(username);
+                    rememberSurfaceAutocompleteUser(username);
                     passInput.value = '';
                     showTransition({
                         mode: 'success',
@@ -8846,7 +8846,7 @@
                     showTransition({
                         mode: 'error',
                         title: 'No se pudo iniciar sesion',
-                        detail: err?.message || 'Error desconocido al conectar con Ocean Pay.',
+                        detail: err?.message || 'Error desconocido al conectar con Surface.',
                         scope: 'left'
                     });
                     await new Promise((r) => setTimeout(r, 1300));
@@ -10616,7 +10616,7 @@
                     ...((metadata && typeof metadata === 'object') ? metadata : {})
                 }
             };
-            const token = getOceanPayToken();
+            const token = getSurfaceToken();
             const headers = { 'Content-Type': 'application/json' };
             if (token) headers.Authorization = `Bearer ${token}`;
             try {
@@ -11378,10 +11378,10 @@
                 aliases.add('wild-wave');
                 aliases.add('wildx');
             }
-            if (isOceanPayProject(project)) {
-                aliases.add('ocean pay');
-                aliases.add('oceanpay');
-                aliases.add('ocean-pay');
+            if (isSurfaceProject(project)) {
+                aliases.add('surface');
+                aliases.add('surface');
+                aliases.add('surface');
             }
             if (isOWSNewsProject(project)) aliases.add('ows news');
             return [...aliases].filter(Boolean);
@@ -11644,7 +11644,7 @@
             const legacySyncKeys = new Set([
                 'seed:ows-store:welcome',
                 'seed:dinobox:launch',
-                'seed:oceanpay:ecoxion-integration-pack'
+                'seed:surface:ecoxion-integration-pack'
             ]);
             const merged = [
                 ...((owsNewsUpdatesCache || []).filter((entry) => {
@@ -11655,7 +11655,7 @@
                     if (
                         title === 'ows store centraliza noticias, changelogs y eventos' ||
                         title === 'dinobox - lanzamiento programado en ows store' ||
-                        title === 'ocean pay + ecoxion: integracion ampliada'
+                        title === 'surface + ecoxion: integracion ampliada'
                     ) {
                         return false;
                     }
@@ -12019,10 +12019,10 @@
             return `Stock disponible (${remaining} restante${remaining === 1 ? '' : 's'} de ${limit})`;
         }
 
-        function getOceanPayBalanceForCurrency(currency) {
+        function getSurfaceBalanceForCurrency(currency) {
             const curr = String(currency || '').toLowerCase();
             if (!curr) return 0;
-            return Math.max(0, Number(oceanPayState?.balances?.[curr] || 0));
+            return Math.max(0, Number(surfaceState?.balances?.[curr] || 0));
         }
 
         async function fetchProjectCommerceCatalog(surface = 'ows-store', force = false) {
@@ -12032,7 +12032,7 @@
             const now = Date.now();
             if (!force && cached && (now - cached.ts) < 45000) return cached.offers;
 
-            const token = getOceanPayToken();
+            const token = getSurfaceToken();
             const headers = {};
             if (token) headers.Authorization = `Bearer ${token}`;
             const url = `${API_URL}/project-commerce/offers/catalog?surface=${encodeURIComponent(surface)}&hide_purchased=0`;
@@ -12075,7 +12075,7 @@
             const projectName = String(offer?.projectName || offer?.projectSlug || 'Proyecto');
             const title = String(offer?.title || 'Oferta');
             const curr = String(offer?.currency || 'voltbit').toLowerCase();
-            const currentBalance = getOceanPayBalanceForCurrency(curr);
+            const currentBalance = getSurfaceBalanceForCurrency(curr);
             const finalPrice = Number(offer?.surfacePrice || offer?.basePrice || 0);
             const nextBalance = Math.max(0, Number(currentBalance || 0) - Number(finalPrice || 0));
             const soldOut = isOfferSoldOutForUser(offer);
@@ -12132,15 +12132,15 @@
         }
 
         async function purchaseProjectCommerceOffer(projectSlug, offerCode, surface = 'ows-store') {
-            if (!oceanPayState?.connected || !getOceanPayToken()) {
-                addNotification('Conecta Ocean Pay para comprar ofertas.', 'warning');
+            if (!surfaceState?.connected || !getSurfaceToken()) {
+                addNotification('Conecta Surface para comprar ofertas.', 'warning');
                 return null;
             }
             const slug = String(projectSlug || '').trim().toLowerCase();
             const code = String(offerCode || '').trim().toLowerCase();
             if (!slug || !code) return null;
 
-            const res = await oceanPayApi(`/project-commerce/${encodeURIComponent(slug)}/offers/${encodeURIComponent(code)}/purchase`, {
+            const res = await surfaceApi(`/project-commerce/${encodeURIComponent(slug)}/offers/${encodeURIComponent(code)}/purchase`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ surface })
@@ -12156,12 +12156,12 @@
             const currency = String(data?.balance?.currency || data?.offer?.currency || '').toLowerCase();
             const amount = Number(data?.balance?.amount || 0);
             if (currency) {
-                oceanPayState.balances = {
-                    ...(oceanPayState.balances || {}),
+                surfaceState.balances = {
+                    ...(surfaceState.balances || {}),
                     [currency]: amount
                 };
-                if (currency === 'aquabux') oceanPayState.balance = amount;
-                renderOceanPayCard();
+                if (currency === 'aquabux') surfaceState.balance = amount;
+                renderSurfaceCard();
             }
             return data;
         }
@@ -12204,7 +12204,7 @@
                     const purchaseLimit = getOfferPurchaseLimit(offer);
                     const soldOut = isOfferSoldOutForUser(offer);
                     const stockLabel = getOfferStockLabel(offer);
-                    const balance = getOceanPayBalanceForCurrency(offer.currency);
+                    const balance = getSurfaceBalanceForCurrency(offer.currency);
                     const canBuy = balance >= surfacePrice && !soldOut;
                     const key = getOfferVisualKey(slug, offer);
                     return `
@@ -12321,7 +12321,7 @@
                 const purchaseLimit = getOfferPurchaseLimit(offer);
                 const soldOut = isOfferSoldOutForUser(offer);
                 const stockLabel = getOfferStockLabel(offer);
-                const balance = getOceanPayBalanceForCurrency(offer.currency);
+                const balance = getSurfaceBalanceForCurrency(offer.currency);
                 const canBuy = balance >= surfacePrice && !soldOut;
                 const key = getOfferVisualKey(offer.projectSlug, offer);
                 return `
@@ -12898,11 +12898,11 @@
             return slug.includes('savagespaceanimals') || slug.includes('savage-space-animals') || name.includes('savage space animals');
         }
 
-        function isOceanPayProject(project) {
+        function isSurfaceProject(project) {
             if (!project) return false;
             const slug = String(project.slug || '').toLowerCase();
             const name = String(project.name || '').toLowerCase();
-            return slug.includes('ocean-pay') || slug.includes('oceanpay') || name.includes('ocean pay');
+            return slug.includes('surface') || slug.includes('surface') || name.includes('surface');
         }
 
         function isFloretProject(project) {
@@ -13003,7 +13003,7 @@
         function isReleaseTrackedProject(project) {
             return isWildWeaponProject(project)
                 || isSSAProject(project)
-                || isOceanPayProject(project)
+                || isSurfaceProject(project)
                 || isFloretProject(project)
                 || isWildTransferProject(project)
                 || isAWQGProject(project)
@@ -13024,7 +13024,7 @@
                 : String(valueOrProject?.name || '').toLowerCase().trim();
             const token = `${slug} ${name}`.replace(/[^a-z0-9]+/g, '');
 
-            if (slug === 'ocean-pay' || slug === 'oceanpay' || name === 'ocean pay' || token.includes('oceanpay')) return 'oceanpay';
+            if (slug === 'surface' || slug === 'surface' || name === 'surface' || token.includes('surface')) return 'surface';
             if (slug === 'floret-shop' || slug === 'floretshop' || slug === 'floret' || name === 'floret shop' || token.includes('floretshop')) return 'floretshop';
             if (slug === 'savage-space-animals' || slug === 'savagespaceanimals' || slug === 'ssa' || name === 'savage space animals' || token.includes('savagespaceanimals')) return 'savagespaceanimals';
             if (slug === 'wild-transfer' || slug === 'wildtransfer' || name === 'wild transfer' || name === 'wildtransfer' || token.includes('wildtransfer')) return 'wildtransfer';
@@ -14090,7 +14090,7 @@
                     'ows-store': '../package.json',
                     'wildweapon-mayhem': '../../WildWeapon Mayhem/package.json',
                     'savagespaceanimals': '../../Savage Space Animals/package.json',
-                    'oceanpay': '../../Ocean Pay Electron/package.json',
+                    'surface': '../../Surface Electron/package.json',
                     'floretshop': '../../Floret Shop/package.json',
                     'wildtransfer': '../../WildTransfer/package.json',
                     'a-wild-question-game': '../../A Wild Question Game/package.json',
@@ -14875,7 +14875,7 @@
                     { ...VELOCITY_SURGE_PROJECT },
                     { ...WILDWAVE_PROJECT },
                     { slug: 'wildweapon', name: 'WildWeapon Mayhem', status: 'launched', version: '22.2.26-1900', platform: 'windows', install_type: 'external', installer_url: WILDWEAPON_RELEASES_URL, description: 'Combate tactico definitivo, ahora disponible en ejecutable para Windows.' },
-                    { slug: 'ocean-pay', name: 'Ocean Pay', status: 'launched', version: '3.1.0', platform: 'windows', install_type: 'external', installer_url: OCEAN_PAY_RELEASES_URL, icon_url: OCEAN_PAY_LOCAL_ICON, description: 'Pasarela universal.' }
+                    { slug: 'surface', name: 'Surface', status: 'launched', version: '3.1.0', platform: 'windows', install_type: 'external', installer_url: SURFACE_RELEASES_URL, icon_url: SURFACE_LOCAL_ICON, description: 'Pasarela universal.' }
                 ];
             }
             allProjects = dedupeProjectCatalog(Array.isArray(allProjects) ? allProjects : []);
@@ -15620,13 +15620,13 @@
             return payload;
         }
 
-        async function fetchLatestOceanPayRelease() {
+        async function fetchLatestSurfaceRelease() {
             const now = Date.now();
-            if (oceanPayProjectReleaseCache && (now - oceanPayProjectReleaseCache.checkedAt) < 120000) {
-                return oceanPayProjectReleaseCache;
+            if (surfaceProjectReleaseCache && (now - surfaceProjectReleaseCache.checkedAt) < 120000) {
+                return surfaceProjectReleaseCache;
             }
 
-            const res = await fetch(`${OCEAN_PAY_RELEASES_API_URL}?nocache=${Date.now()}`, {
+            const res = await fetch(`${SURFACE_RELEASES_API_URL}?nocache=${Date.now()}`, {
                 cache: 'no-store',
                 headers: { 'Accept': 'application/vnd.github+json' }
             });
@@ -15639,11 +15639,11 @@
                 asset: a,
                 version: extractVersionFromText(a.name),
                 updatedAtMs: Date.parse(a.updated_at || '') || 0,
-                hasOceanPayName: /ocean\s*pay|oceanpay/i.test(String(a.name || '')),
+                hasSurfaceName: /ocean\s*pay|surface/i.test(String(a.name || '')),
             }));
 
             scoredCandidates.sort((x, y) => {
-                if (x.hasOceanPayName !== y.hasOceanPayName) return x.hasOceanPayName ? -1 : 1;
+                if (x.hasSurfaceName !== y.hasSurfaceName) return x.hasSurfaceName ? -1 : 1;
                 const cmp = compareVersionLike(y.version, x.version);
                 if (cmp !== 0) return cmp;
                 return y.updatedAtMs - x.updatedAtMs;
@@ -15672,7 +15672,7 @@
                 warning,
                 checkedAt: now,
             };
-            oceanPayProjectReleaseCache = payload;
+            surfaceProjectReleaseCache = payload;
             return payload;
         }
 
@@ -16963,7 +16963,7 @@
         function getProjectIcon(project, size = 64) {
             if (isWildWeaponProject(project)) return WILDWEAPON_LOCAL_ICON;
             if (isSSAProject(project)) return project?.icon_url || `https://placehold.co/${size}/0f172a/00f3ff?text=SSA`;
-            if (isOceanPayProject(project)) return project?.icon_url || OCEAN_PAY_LOCAL_ICON;
+            if (isSurfaceProject(project)) return project?.icon_url || SURFACE_LOCAL_ICON;
             if (isFloretProject(project)) return project?.icon_url || FLORET_LOCAL_ICON || `https://placehold.co/${size}/2b0a45/f2a3ff?text=FLR`;
             if (isWildTransferProject(project)) return project?.icon_url || WILDTRANSFER_LOCAL_ICON || `https://placehold.co/${size}/0a1120/35d7ff?text=WTR`;
             if (isWildDestinyProject(project)) return project?.icon_url || WILDDESTINY_LOCAL_ICON || `https://placehold.co/${size}/111827/67e8f9?text=WD`;
@@ -17019,7 +17019,7 @@
             if (!project) return false;
             if (isAWQGProject(project)) return true;
             const tokens = getPlatformTokens(project);
-            if (isWildWeaponProject(project) || isSSAProject(project) || isOceanPayProject(project) || isWildTransferProject(project) || isVelocitySurgeProject(project) || isWildWaveProject(project)) return true;
+            if (isWildWeaponProject(project) || isSSAProject(project) || isSurfaceProject(project) || isWildTransferProject(project) || isVelocitySurgeProject(project) || isWildWaveProject(project)) return true;
             if (tokens.has('windows') || tokens.has('win')) return true;
             return Boolean(project.installer_url || project.release_url || project.windows_installer_url);
         }
@@ -17282,7 +17282,7 @@
             );
             const wildWeapon = projects.find(p => isWildWeaponProject(p));
             const ssa = projects.find(p => isSSAProject(p));
-            const oceanPay = projects.find(p => isOceanPayProject(p));
+            const surface = projects.find(p => isSurfaceProject(p));
             const floret = projects.find(p => isFloretProject(p));
             const wildTransfer = projects.find(p => isWildTransferProject(p));
             const awqg = projects.find(p => isAWQGProject(p));
@@ -17385,65 +17385,65 @@
                 }
             }
 
-            if (oceanPay) {
-                oceanPay.platform = 'android,windows';
-                oceanPay.install_type = 'external';
-                if (!oceanPay.installer_url) oceanPay.installer_url = OCEAN_PAY_RELEASES_URL;
-                if (!oceanPay.android_release_url) oceanPay.android_release_url = OCEAN_PAY_RELEASES_URL;
-                if (!oceanPay.android_apk_url) oceanPay.android_apk_url = '';
-                if (!oceanPay.android_apk_direct_url) oceanPay.android_apk_direct_url = '';
-                if (!oceanPay.android_apk_proxy_url) oceanPay.android_apk_proxy_url = '';
-                if (!oceanPay.android_sha256) oceanPay.android_sha256 = '';
-                oceanPay.icon_url = OCEAN_PAY_LOCAL_ICON;
-                oceanPay.installer_available = false;
-                oceanPay.android_available = false;
-                oceanPay.last_update_at = null;
-                oceanPay.windows_last_update_at = null;
-                oceanPay.android_last_update_at = null;
-                oceanPay.pending_release = false;
-                oceanPay.installer_size = Number(oceanPay.installer_size || 0);
-                oceanPay.android_apk_size = Number(oceanPay.android_apk_size || 0);
-                if (!oceanPay.windows_release_notes) oceanPay.windows_release_notes = '';
-                if (!oceanPay.android_release_notes) oceanPay.android_release_notes = '';
+            if (surface) {
+                surface.platform = 'android,windows';
+                surface.install_type = 'external';
+                if (!surface.installer_url) surface.installer_url = SURFACE_RELEASES_URL;
+                if (!surface.android_release_url) surface.android_release_url = SURFACE_RELEASES_URL;
+                if (!surface.android_apk_url) surface.android_apk_url = '';
+                if (!surface.android_apk_direct_url) surface.android_apk_direct_url = '';
+                if (!surface.android_apk_proxy_url) surface.android_apk_proxy_url = '';
+                if (!surface.android_sha256) surface.android_sha256 = '';
+                surface.icon_url = SURFACE_LOCAL_ICON;
+                surface.installer_available = false;
+                surface.android_available = false;
+                surface.last_update_at = null;
+                surface.windows_last_update_at = null;
+                surface.android_last_update_at = null;
+                surface.pending_release = false;
+                surface.installer_size = Number(surface.installer_size || 0);
+                surface.android_apk_size = Number(surface.android_apk_size || 0);
+                if (!surface.windows_release_notes) surface.windows_release_notes = '';
+                if (!surface.android_release_notes) surface.android_release_notes = '';
 
                 try {
-                    const latest = await fetchLatestOceanPayRelease();
-                    if (latest?.version) oceanPay.version = latest.version;
-                    oceanPay.windows_version = latest?.version || oceanPay.windows_version || oceanPay.version || '';
-                    if (latest?.installerUrl) oceanPay.installer_url = latest.installerUrl;
-                    oceanPay.installer_size = Number(latest?.installerSize || 0);
-                    oceanPay.installer_available = Boolean(latest?.installerAvailable);
-                    oceanPay.last_update_at = latest?.publishedAt || null;
-                    oceanPay.windows_last_update_at = latest?.publishedAt || null;
-                    oceanPay.windows_release_notes = latest?.windowsReleaseNotes || oceanPay.windows_release_notes || '';
+                    const latest = await fetchLatestSurfaceRelease();
+                    if (latest?.version) surface.version = latest.version;
+                    surface.windows_version = latest?.version || surface.windows_version || surface.version || '';
+                    if (latest?.installerUrl) surface.installer_url = latest.installerUrl;
+                    surface.installer_size = Number(latest?.installerSize || 0);
+                    surface.installer_available = Boolean(latest?.installerAvailable);
+                    surface.last_update_at = latest?.publishedAt || null;
+                    surface.windows_last_update_at = latest?.publishedAt || null;
+                    surface.windows_release_notes = latest?.windowsReleaseNotes || surface.windows_release_notes || '';
                     if (latest?.warning) {
-                        oceanPay.release_warning = latest.warning;
+                        surface.release_warning = latest.warning;
                     } else {
-                        oceanPay.release_warning = '';
+                        surface.release_warning = '';
                     }
 
                     try {
-                        const androidLatest = await fetchLatestAndroidReleaseFromStoreApi('oceanpay', OCEAN_PAY_RELEASES_URL);
-                        if (androidLatest?.version) oceanPay.android_version = androidLatest.version;
-                        oceanPay.android_version_code = Number(androidLatest?.versionCode || 0);
-                        if (androidLatest?.downloadUrl) oceanPay.android_apk_url = androidLatest.downloadUrl;
-                        oceanPay.android_apk_direct_url = androidLatest?.directDownloadUrl || oceanPay.android_apk_direct_url || '';
-                        oceanPay.android_apk_proxy_url = androidLatest?.downloadUrl || oceanPay.android_apk_proxy_url || '';
-                        oceanPay.android_sha256 = androidLatest?.sha256 || oceanPay.android_sha256 || '';
-                        oceanPay.android_apk_size = Number(androidLatest?.sizeBytes || 0);
-                        oceanPay.android_release_notes = androidLatest?.notes || oceanPay.android_release_notes || '';
-                        oceanPay.android_last_update_at = androidLatest?.publishedAt || null;
-                        oceanPay.android_available = Boolean(oceanPay.android_apk_url);
+                        const androidLatest = await fetchLatestAndroidReleaseFromStoreApi('surface', SURFACE_RELEASES_URL);
+                        if (androidLatest?.version) surface.android_version = androidLatest.version;
+                        surface.android_version_code = Number(androidLatest?.versionCode || 0);
+                        if (androidLatest?.downloadUrl) surface.android_apk_url = androidLatest.downloadUrl;
+                        surface.android_apk_direct_url = androidLatest?.directDownloadUrl || surface.android_apk_direct_url || '';
+                        surface.android_apk_proxy_url = androidLatest?.downloadUrl || surface.android_apk_proxy_url || '';
+                        surface.android_sha256 = androidLatest?.sha256 || surface.android_sha256 || '';
+                        surface.android_apk_size = Number(androidLatest?.sizeBytes || 0);
+                        surface.android_release_notes = androidLatest?.notes || surface.android_release_notes || '';
+                        surface.android_last_update_at = androidLatest?.publishedAt || null;
+                        surface.android_available = Boolean(surface.android_apk_url);
                     } catch (androidErr) {
-                        console.log('No se pudo resolver la ultima release Android de Ocean Pay:', androidErr?.message || androidErr);
-                        oceanPay.android_available = false;
+                        console.log('No se pudo resolver la ultima release Android de Surface:', androidErr?.message || androidErr);
+                        surface.android_available = false;
                     }
 
-                    oceanPay.pending_release = !(oceanPay.installer_available || oceanPay.android_available);
+                    surface.pending_release = !(surface.installer_available || surface.android_available);
                 } catch (err) {
-                    console.log('No se pudo resolver la ultima release de Ocean Pay:', err?.message || err);
-                    oceanPay.pending_release = true;
-                    oceanPay.release_warning = 'No se pudo validar el instalador de la ultima release.';
+                    console.log('No se pudo resolver la ultima release de Surface:', err?.message || err);
+                    surface.pending_release = true;
+                    surface.release_warning = 'No se pudo validar el instalador de la ultima release.';
                 }
             }
 
@@ -17959,7 +17959,7 @@
             const dedicatedHandledSlugs = new Set([
                 'wildweapon-mayhem',
                 'savagespaceanimals',
-                'oceanpay',
+                'surface',
                 'floretshop',
                 'wildtransfer',
                 'a-wild-question-game',
@@ -18072,7 +18072,7 @@
                 project.release_url,
                 isWildWeaponProject(project) ? WILDWEAPON_RELEASES_URL : '',
                 isSSAProject(project) ? SSA_RELEASES_URL : '',
-                isOceanPayProject(project) ? OCEAN_PAY_RELEASES_URL : '',
+                isSurfaceProject(project) ? SURFACE_RELEASES_URL : '',
                 isFloretProject(project) ? FLORET_RELEASES_URL : '',
                 isWildTransferProject(project) ? WILDTRANSFER_RELEASES_URL : '',
                 isAWQGProject(project) ? AWQG_RELEASES_URL : '',
@@ -18569,7 +18569,7 @@
                 'ows-store': '../package.json',
                 'wildweapon-mayhem': '../../WildWeapon Mayhem/package.json',
                 'savagespaceanimals': '../../Savage Space Animals/package.json',
-                'oceanpay': '../../Ocean Pay Electron/package.json',
+                'surface': '../../Surface Electron/package.json',
                 'floretshop': '../../Floret Shop/package.json',
                 'wildtransfer': '../../WildTransfer/package.json',
                 'a-wild-question-game': '../../A Wild Question Game/package.json',
@@ -19559,7 +19559,7 @@
             if (force) {
                 if (isWildWeaponProject(project)) wildWeaponReleaseCache = null;
                 if (isSSAProject(project)) ssaReleaseCache = null;
-                if (isOceanPayProject(project)) oceanPayProjectReleaseCache = null;
+                if (isSurfaceProject(project)) surfaceProjectReleaseCache = null;
                 if (isWildTransferProject(project)) wildTransferReleaseCache = null;
                 if (isAWQGProject(project)) awqgAndroidReleaseCache = null;
             if (isWildDestinyProject(project)) wildDestinyReleaseCache = null;
@@ -19581,8 +19581,8 @@
                 latest = await fetchLatestWildWeaponRelease();
             } else if (isSSAProject(project)) {
                 latest = await fetchLatestSSARelease();
-            } else if (isOceanPayProject(project)) {
-                latest = await fetchLatestOceanPayRelease();
+            } else if (isSurfaceProject(project)) {
+                latest = await fetchLatestSurfaceRelease();
             } else if (isFloretProject(project)) {
                 latest = await fetchLatestFloretRelease();
             } else if (isWildTransferProject(project)) {
@@ -21483,7 +21483,7 @@
             const LATEST_URLS = {
                 'wildweapon-mayhem':    `${GITHUB_RELEASES_PROXY_BASE}/wildweapon-mayhem/releases/latest`,
                 'savagespaceanimals':   `${GITHUB_RELEASES_PROXY_BASE}/savagespaceanimals/releases/latest`,
-                'oceanpay':             `${GITHUB_RELEASES_PROXY_BASE}/oceanpay/releases/latest`,
+                'surface':             `${GITHUB_RELEASES_PROXY_BASE}/surface/releases/latest`,
                 'wildtransfer':         `${GITHUB_RELEASES_PROXY_BASE}/wildtransfer/releases/latest`,
                 'a-wild-question-game': `${GITHUB_RELEASES_PROXY_BASE}/a-wild-question-game/releases/latest`,
                 'velocity-surge':       `${GITHUB_RELEASES_PROXY_BASE}/velocity-surge/releases/latest`,
@@ -21761,7 +21761,7 @@
                 { key: 'ecoxion_space', label: 'Ecoxion | Espacio profundo', tag: 'Ecoxion' },
                 { key: 'velocity_racers', label: 'Velocity Surge | Corredores en aceleracion', tag: 'Velocity Surge' },
                 { key: 'wildweapon_battle', label: 'WildWeapon Mayhem | Duelo tactico', tag: 'WildWeapon' },
-                { key: 'oceanpay_tx', label: 'Ocean Pay | Transaccion submarina', tag: 'Ocean Pay' },
+                { key: 'surface_tx', label: 'Surface | Transaccion submarina', tag: 'Surface' },
                 { key: 'ssa_swim', label: 'Savage Space Animals | Fauna estelar', tag: 'SSA' },
             ];
         }
@@ -21867,7 +21867,7 @@
                     ctx.arc(w * 0.5 + Math.cos(ang) * rr, centerY + Math.sin(ang) * rr, 2.2, 0, Math.PI * 2);
                     ctx.fill();
                 }
-            } else if (sceneKey === 'oceanpay_tx') {
+            } else if (sceneKey === 'surface_tx') {
                 const sea = ctx.createLinearGradient(0, h * 0.35, 0, h);
                 sea.addColorStop(0, 'rgba(23,76,110,0.35)');
                 sea.addColorStop(1, 'rgba(9,31,56,0.85)');
@@ -22177,7 +22177,7 @@
                     run: async () => {
                         initTheme();
                         renderOWSStoreAndroidMeta();
-                        initOceanPayStore();
+                        initSurfaceStore();
                         bindStoreTimelineModalEvents();
                         renderDownloadSurfaces();
                         initSearch();
@@ -22298,7 +22298,7 @@
                 }
 
                 renderOWSStoreAndroidMeta();
-                initOceanPayStore();
+                initSurfaceStore();
                 bindStoreTimelineModalEvents();
                 renderDownloadSurfaces();
                 initBrandCycle();
@@ -22560,14 +22560,14 @@
             'eventos': 'events',
             'Sin eventos cargados.': 'No events loaded.',
             
-            // Ocean Pay / Login
-            'Seguridad Ocean Pay': 'Ocean Pay Security',
+            // Surface / Login
+            'Seguridad Surface': 'Surface Security',
             'Instalador programado para lanzamiento futuro.': 'Installer scheduled for future release.',
 
             'Instalador programado para lanzamiento futuro.': 'Installer scheduled for future release.',
 
             'Verificacion en 2 pasos': '2-Step Verification',
-            'Para continuar, abre Ocean Pay, ve a Configuración > Seguridad, copia el código solicitado por OWS Store y pégalo aquí.': 'To continue, open Ocean Pay, go to Settings > Security, copy the code requested by OWS Store and paste it here.',
+            'Para continuar, abre Surface, ve a Configuración > Seguridad, copia el código solicitado por OWS Store y pégalo aquí.': 'To continue, open Surface, go to Settings > Security, copy the code requested by OWS Store and paste it here.',
             'Código de verificación': 'Verification Code',
             'Verificar y entrar': 'Verify and Enter',
             'Inteligencia oceánica para el ecosistema digital moderno.': 'Oceanic intelligence for the modern digital ecosystem.',
@@ -22894,7 +22894,7 @@
             
             // Boot y carga inicial
             'Iniciando Sesion...': 'Signing In...',
-            'Validando acceso con Ocean Pay.': 'Validating access with Ocean Pay.',
+            'Validando acceso con Surface.': 'Validating access with Surface.',
             'Ocean and Wild Studios Launcher': 'Ocean and Wild Studios Launcher',
             'Sistema listo': 'System Ready',
             'Iniciando...': 'Starting...',
@@ -22942,7 +22942,7 @@
             'Autor': 'Author',
             'Categoria': 'Category',
             
-            // Ocean Pay
+            // Surface
             'Saldo': 'Balance',
             'Transacciones': 'Transactions',
             'Historial': 'History',
@@ -23069,10 +23069,10 @@
             'Sin descargas': 'No Downloads',
             'En espera': 'Waiting',
             
-            // Ocean Pay sidebar
-            'Ocean Pay': 'Ocean Pay',
+            // Surface sidebar
+            'Surface': 'Surface',
             'Sin conexion': 'No Connection',
-            'Usuario Ocean Pay': 'Ocean Pay Username',
+            'Usuario Surface': 'Surface Username',
             'Contrasena': 'Password',
             'Conectar': 'Connect',
             'Salir': 'Sign Out',
@@ -23252,8 +23252,8 @@
             'Aplicando cambios en': 'Applying Changes in',
             'Actualizar ahora': 'Update Now',
             
-            // Textos de Ocean Pay específicos
-            'Ocean Pay: identidad y wallet verificadas.': 'Ocean Pay: identity and wallet verified.',
+            // Textos de Surface específicos
+            'Surface: identidad y wallet verificadas.': 'Surface: identity and wallet verified.',
             
             // Más textos de boot
             'Cada 15s': 'Every 15s',
@@ -23419,7 +23419,7 @@
             // Sidebar
             'STUDIO HUB': 'STUDIO HUB',
             'Light Theme': 'Light Theme',
-            'Ocean Pay conectado corre...': 'Ocean Pay connected corre...',
+            'Surface conectado corre...': 'Surface connected corre...',
             
             // Estado del ecosistema
             'ESTADO DEL ECOSISTEMA': 'ECOSYSTEM STATUS',
@@ -23503,9 +23503,9 @@
             '0 entradas': '0 entries',
             '0 eventos': '0 events',
             
-            // Sidebar Ocean Pay
+            // Sidebar Surface
             'Studio Hub': 'Studio Hub',
-            'Ocean Pay conectado correctamente.': 'Ocean Pay connected successfully.',
+            'Surface conectado correctamente.': 'Surface connected successfully.',
             'Usuario: OceanandWild': 'User: OceanandWild',
             'AquaBux: 7420': 'AquaBux: 7420',
             
@@ -23566,7 +23566,7 @@
             'Cargando noticias...': 'Loading news...',
             
             // Notificaciones
-            'Ocean Pay sincronizado.': 'Ocean Pay synced.',
+            'Surface sincronizado.': 'Surface synced.',
             'Preferencias de OWS Store': 'OWS Store Preferences',
             
             // Versiones
@@ -23608,7 +23608,7 @@
             
             // Login y verificación (pre-boot)
             'Verificando si hay credenciales guardadas...': 'Checking for saved credentials...',
-            'Comprobando sesion guardada de Ocean Pay.': 'Checking saved Ocean Pay session.',
+            'Comprobando sesion guardada de Surface.': 'Checking saved Surface session.',
             'Inteligencia oceánica para el ecosistema digital moderno.': 'Oceanic intelligence for the modern digital ecosystem.',
             'Capas cifradas inspiradas en las profundidades.': 'Encrypted layers inspired by the depths.',
             'Navega el ecosistema desde un único hub adaptable.': 'Navigate the ecosystem from a single adaptable hub.',
@@ -23635,7 +23635,7 @@
             
             // Modales de sesión
             'Iniciando Sesion...': 'Starting Session...',
-            'Validando credenciales en Ocean Pay.': 'Validating credentials in Ocean Pay.',
+            'Validando credenciales en Surface.': 'Validating credentials in Surface.',
             'Entrando...': 'Entering...',
             'Preparando entorno del ecosistema.': 'Preparing ecosystem environment.',
             
@@ -23767,7 +23767,7 @@
             'Proyecto por confirmar': 'Project to be confirmed',
             
             // Notificaciones
-            'Ocean Pay sincronizado.': 'Ocean Pay synced.',
+            'Surface sincronizado.': 'Surface synced.',
             'Sin bridge de instalacion local. Usa ?preview=1 para pruebas sin build.': 'No local installation bridge. Use ?preview=1 for tests without build.'
         };
         

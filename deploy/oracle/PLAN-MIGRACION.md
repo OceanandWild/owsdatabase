@@ -25,7 +25,7 @@ Cloud, que es el único gratuito sin límites "pesados" para proyectos grandes:
 | Costo | $0 con límites | $0 para siempre, uso comercial permitido |
 
 **Objetivos:**
-1. Que el ecosistema (Hub, Ocean Pay, OWS Store, web) funcione 24/7 sin cortes por bandwidth.
+1. Que el ecosistema (Hub, Surface, OWS Store, web) funcione 24/7 sin cortes por bandwidth.
 2. Que aguante el crecimiento de los proyectos (12 GB RAM, 200 GB disco, 10 TB/mes).
 3. Todo reproducible: cualquier reinstalación se reconstruye en ~30 min con los scripts del repo.
 4. Render queda **vivo como fallback legacy** — ningún cliente queda sin servicio durante la transición.
@@ -35,7 +35,7 @@ Cloud, que es el único gratuito sin límites "pesados" para proyectos grandes:
 ## 2. Arquitectura destino
 
 ```
-  Clientes (web netlify · Hub desktop · Hub Android · Ocean Pay · OWS Store)
+  Clientes (web netlify · Hub desktop · Hub Android · Surface · OWS Store)
         │  HTTPS
         ▼
   https://owsdatabase.<IP-PUBLICA>.nip.io      ← Caddy (TLS Let's Encrypt, renovación automática)
@@ -86,7 +86,7 @@ Si cambian, se invalidan los tokens de usuarios logueados y firmas existentes.
 | `web/OWS/app.js` | `OWS_DEFAULT_API` (líneas 5-8) — **el más importante** (lo heredan Hub desktop y Android) |
 | `web/OWS/library.js` | línea 125 |
 | `web/OWS/admin/admin-app.js` | líneas 3, 12 (panel local) |
-| `web/OWS/Ocean Pay/app.js` | líneas 2, 3 |
+| `web/OWS/Surface/app.js` | líneas 2, 3 |
 | `OWS-Desktop/src-tauri/tauri.conf.json` | línea 28 (CSP `connect-src`) |
 | `OWS-Desktop/.github/workflows/android.yml` | línea 280 |
 | `OWS Store/scripts/fetch-projects.js` | líneas 4, 7 (build-time) |
@@ -289,12 +289,12 @@ jobs:
 | # | Cliente | Archivos | Cómo llega el cambio |
 |---|---|---|---|
 | 1 | **Web OWS** (owshub.netlify.app) | `web/OWS/app.js`, `library.js` | push a `main` → Netlify auto-deploy |
-| 1 | **Ocean Pay web** | `web/OWS/Ocean Pay/app.js` | push a `main` |
+| 1 | **Surface web** | `web/OWS/Surface/app.js` | push a `main` |
 | 1 | **Panel admin** (local) | `admin-app.js` | directo al abrir |
 | 1 | **Scripts internos** | `ows-session.ps1`, `release.ps1`, `release-ows-store.ps1` | commit |
 | 2 | **Hub Desktop** | frontend sincronizado + CSP en `tauri.conf.json` (agregar el host nuevo y **conservar** el viejo) | release **3.4.17** (updater) |
 | 3 | **Hub Android** | `android.yml` (línea 280) + frontend | APK nuevo |
-| 4 | **Ocean Pay desktop** | su flujo de release | próxima release |
+| 4 | **Surface desktop** | su flujo de release | próxima release |
 | 4 | **OWS Store** | `fetch-projects.js` (build-time) + auditar uso runtime de la API | próxima release |
 
 Reglas de convivencia (importantes):
@@ -421,7 +421,7 @@ Los clientes web del ecosistema ahora caen solos al espejo `https://owsdatabase2
 cuando la principal no responde, y vuelven solos cuando se recupera. No hay que tocar cada
 endpoint: `web/OWS/ows-api-failover.js` envuelve `window.fetch` una sola vez.
 - **Cubre:** Hub web (owshub.netlify.app), OWS Hub desktop y Android (llegan vía `sync:app`),
-  Ocean Pay web y el panel admin local (se puede publicar noticias aunque la principal esté
+  Surface web y el panel admin local (se puede publicar noticias aunque la principal esté
   caída). Los links de descarga también apuntan a la base sana (`preferredUrl`).
 - **Mecánica:** error de red/CORS o HTTP 502/503/504 → se reintenta contra la otra base; sonda a
   `/ecoconsole/health` cada 45 s para volver a la principal; la pestaña recuerda la última base
@@ -432,7 +432,7 @@ endpoint: `web/OWS/ows-api-failover.js` envuelve `window.fetch` una sola vez.
   Idealmente el espejo vive en OTRA cuenta/workspace de Render (una suspensión de bandwidth no
   voltea los dos).
 - **OWS Store:** mismo failover inline en su `index.html` (toma efecto en su próximo build).
-  Otras apps propias (OWS News, WildTransfer, Ocean Pay desktop): pueden incluir el mismo módulo
+  Otras apps propias (OWS News, WildTransfer, Surface desktop): pueden incluir el mismo módulo
   antes de su primer fetch.
 
 ---

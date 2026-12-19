@@ -54,7 +54,7 @@ $PROJECTS = @{
     "ows-store"            = @{ repo = "owsdatabase";            dir = "OWS Store";              platforms = @("windows","android") }
     "wildweapon-mayhem"    = @{ repo = "wildweapon-mayhem";      dir = "WildWeapon Mayhem";       platforms = @("windows") }
     "savagespaceanimals"   = @{ repo = "savagespaceanimals";     dir = "Savage Space Animals";    platforms = @("windows") }
-    "oceanpay"             = @{ repo = "oceanpay";               dir = "Ocean Pay";               platforms = @("windows","android") }
+    "surface"             = @{ repo = "surface";               dir = "Surface";               platforms = @("windows","android") }
     "floretshop"           = @{ repo = "floretshop";             dir = "Floret Shop";             platforms = @("windows","android") }
     "wildtransfer"         = @{ repo = "wildtransfer";           dir = "WildTransfer";            platforms = @("windows","android") }
     "a-wild-question-game" = @{ repo = "a-wild-question-game";   dir = "A Wild Question Game";    platforms = @("windows","android") }
@@ -212,7 +212,7 @@ Start-ScheduledExecutionLog -LogPath $scheduledLogPath
 
 function Require-Token {
     if (-not $TOKEN) {
-        Write-Err "OWS_ADMIN_SECRET no definido. Ejecuta: `$env:OWS_ADMIN_SECRET = 'MUFASA1939'"
+        Write-Err "OWS_ADMIN_SECRET no definido. Exportá la variable de entorno antes de ejecutar."
         Exit-Script 1
     }
 }

@@ -140,7 +140,7 @@ propia) sin romper el equilibrio base.
 2. Icono/sprite propio en `Assets/Resources/Pieces/<Color>/<Pieza>.png`.
 3. Entrada en la pestaña `02 VARIANTES` de la tienda con preview en stage.
 4. Nombre de id estable (`variant_bishop_mirror`) para persistencia de propiedad
-   (mismo sistema que `PieceSkinManager`: PlayerPrefs + OceanPay).
+   (mismo sistema que `PieceSkinManager`: PlayerPrefs + Surface).
 5. Modo de uso: o bien (a) skin que **cambia las reglas de esa pieza en todas las
    partidas**, o bien (b) equipada por ranura como hoy — **decidir en el Plan de Skins**
    para no mezlear reglas con cosmética.

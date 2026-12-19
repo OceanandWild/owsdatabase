@@ -1619,7 +1619,7 @@
                         <button class="avatar accountBtn">O</button>
                         <div class="accountMenu">
                             <div class="accTitle">Tu Cuenta</div>
-                            <div class="accSoon">Ocean Pay + WildFireworks</div>
+                            <div class="accSoon">Surface + WildFireworks</div>
                             <div class="accGhost">
                                 Conecta tu cuenta para sincronizar Sparks.
                             </div>
@@ -1678,7 +1678,7 @@
                                 <div class="accountMenu">
                                     <div class="accTitle">Tu Cuenta</div>
                                     <div class="accSoon">
-                                        Ocean Pay + WildFireworks
+                                        Surface + WildFireworks
                                     </div>
                                     <div class="accGhost">
                                         Conecta tu cuenta para sincronizar
@@ -3139,13 +3139,13 @@
               <h4 class="coSectionTitle">Pago</h4>
               <div class="coMethod">
                 <div class="coPill">
-                  <span>Ocean Pay Checkout</span>
+                  <span>Surface Checkout</span>
                   <span>${isLinked ? "Cuenta vinculada" : "Cuenta no vinculada"}</span>
                 </div>
 
                 <div class="coCard">
                   <div class="coCardTitle">
-                    <span>Cuenta Ocean Pay</span>
+                    <span>Cuenta Surface</span>
                     <button class="coLinkBtn ${account.opUser?.username ? "secondary" : ""}" id="checkoutLinkOcean">Vincular</button>
                   </div>
                   <div class="coCardSub">${esc(account.opUser?.username || "No vinculada")}</div>
@@ -3200,7 +3200,7 @@
                 <button class="checkoutCancel" id="checkoutClear">Vaciar carrito</button>
                 <button class="checkoutPay" id="checkoutPayNow" ${hasFundsIssue ? "disabled" : ""}>Finalizar Compra</button>
               </div>
-              <div class="coNotice">Transaccion segura cifrada en Ocean Pay</div>
+              <div class="coNotice">Transaccion segura cifrada en Surface</div>
             </aside>
           </div>
         `;
@@ -3339,7 +3339,7 @@
                             if (!soon || !ghost || !btn) return;
                             if (linked) {
                                 const opName = String(
-                                    account.opUser?.username || "Ocean Pay",
+                                    account.opUser?.username || "Surface",
                                 );
                                 const wfName = String(
                                     account.wfUser?.username || "WildFireworks",
@@ -3364,13 +3364,13 @@
                                 return;
                             }
                             if (account.opReady) {
-                                soon.textContent = "Ocean Pay verificado";
+                                soon.textContent = "Surface verificado";
                                 ghost.textContent =
                                     "Falta completar WildFireworks para activar la tarjeta.";
                                 btn.textContent = "Continuar";
                                 return;
                             }
-                            soon.textContent = "Ocean Pay + WildFireworks";
+                            soon.textContent = "Surface + WildFireworks";
                             ghost.textContent =
                                 "Conecta tu cuenta para sincronizar Sparks.";
                             btn.textContent = "Cuenta";
@@ -3441,7 +3441,7 @@
                         mount.innerHTML = `
             <div class="accountCard">
               <div class="accountLabel">Tarjeta de acceso</div>
-              <div class="accountCardRow"><span>Ocean Pay</span><span class="accountStrong">${esc(account.opUser.username)} (#${Number(account.opUser.id || 0)})</span></div>
+              <div class="accountCardRow"><span>Surface</span><span class="accountStrong">${esc(account.opUser.username)} (#${Number(account.opUser.id || 0)})</span></div>
               <div class="accountCardRow"><span>WildFireworks</span><span class="accountStrong">${esc(account.wfUser.username)} (#${Number(account.wfUser.id || 0)})</span></div>
               <div class="accountCardRow"><span>Sparks sincronizados</span><span class="accountStrong">${sparksVal}</span></div>
               <div class="accountHint">${syncText}</div>
@@ -3475,7 +3475,7 @@
           <div class="accountGrid">
             <div class="accountStep">
               <div class="accountStepHead">
-                <div class="accountStepTitle">Paso 1 · Ocean Pay</div>
+                <div class="accountStepTitle">Paso 1 · Surface</div>
                 <div class="accountStepState">${opState.icon}<span>${opState.label}</span></div>
               </div>
               <div class="accountModes">
@@ -3483,14 +3483,14 @@
                 <button class="accountModeBtn ${opMode === "register" ? "active" : ""}" id="opModeRegister">Registrarse</button>
               </div>
               <div class="accountField">
-                <label class="accountLabel" for="opUserInput">Usuario Ocean Pay</label>
+                <label class="accountLabel" for="opUserInput">Usuario Surface</label>
                 <input id="opUserInput" class="accountInput" autocomplete="username" value="${esc(account.opUsername || "")}">
               </div>
               <div class="accountField">
                 <label class="accountLabel" for="opPassInput">Contrasena</label>
                 <input id="opPassInput" type="password" class="accountInput" autocomplete="${opMode === "register" ? "new-password" : "current-password"}">
               </div>
-              <button class="accountSubmit" id="opStepSubmit">${opMode === "register" ? "Registrar Ocean Pay" : "Verificar Ocean Pay"}</button>
+              <button class="accountSubmit" id="opStepSubmit">${opMode === "register" ? "Registrar Surface" : "Verificar Surface"}</button>
               <div class="accountStatusNote">${esc(opState.message || "Completa este paso para continuar con WildFireworks.")}</div>
             </div>
 
@@ -3512,7 +3512,7 @@
                 <input id="wfPassInput" type="password" class="accountInput" autocomplete="${wfMode === "register" ? "new-password" : "current-password"}" ${wfLocked ? "disabled" : ""}>
               </div>
               <button class="accountSubmit" id="wfStepSubmit" ${wfLocked ? "disabled" : ""}>${wfMode === "register" ? "Registrar y vincular" : "Vincular cuenta existente"}</button>
-              <div class="accountStatusNote">${esc(wfState.message || (wfLocked ? "Primero valida Ocean Pay en el paso 1." : "Completa este paso para activar la tarjeta de acceso."))}</div>
+              <div class="accountStatusNote">${esc(wfState.message || (wfLocked ? "Primero valida Surface en el paso 1." : "Completa este paso para activar la tarjeta de acceso."))}</div>
             </div>
           </div>
           <div class="accountHint">Cada cuenta se valida por separado: puedes iniciar sesion en una y registrarte en la otra si lo necesitas.</div>
@@ -3551,13 +3551,13 @@
                             this.renderAccountPanel();
                         };
                     $("opStepSubmit").onclick = () =>
-                        this.completeOceanPayStep();
+                        this.completeSurfaceStep();
                     const wfSubmit = $("wfStepSubmit");
                     if (wfSubmit)
                         wfSubmit.onclick = () =>
                             this.completeWildFireworksStep();
                 },
-                async completeOceanPayStep() {
+                async completeSurfaceStep() {
                     const mode =
                         this.state.account?.opMode === "register"
                             ? "register"
@@ -3570,7 +3570,7 @@
                     ).trim();
                     if (!opUsername || !opPassword) {
                         this.toast(
-                            "Completa usuario y contrasena de Ocean Pay.",
+                            "Completa usuario y contrasena de Surface.",
                             "bad",
                         );
                         return;
@@ -3579,8 +3579,8 @@
                     this.state.account.opStatus = "loading";
                     this.state.account.opMessage =
                         mode === "register"
-                            ? "Creando cuenta Ocean Pay..."
-                            : "Validando Ocean Pay...";
+                            ? "Creando cuenta Surface..."
+                            : "Validando Surface...";
                     this.state.account.opUsername = opUsername;
                     this.save();
                     this.renderAccountPanel();
@@ -3588,8 +3588,8 @@
                     try {
                         const endpoint =
                             mode === "register"
-                                ? "/ocean-pay/register"
-                                : "/ocean-pay/login";
+                                ? "/surface/register"
+                                : "/surface/login";
                         const res = await fetch(`${API}${endpoint}`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
@@ -3603,7 +3603,7 @@
                             this.state.account.opReady = false;
                             this.state.account.opStatus = "error";
                             this.state.account.opMessage = String(
-                                data?.error || "No se pudo validar Ocean Pay.",
+                                data?.error || "No se pudo validar Surface.",
                             );
                             this.save();
                             this.renderAccountPanel();
@@ -3619,8 +3619,8 @@
                         this.state.account.opStatus = "success";
                         this.state.account.opMessage =
                             mode === "register"
-                                ? "Cuenta de Ocean Pay registrada."
-                                : "Ocean Pay verificado.";
+                                ? "Cuenta de Surface registrada."
+                                : "Surface verificado.";
                         this.state.account.opUser = {
                             id: Number(opUserData.id || data?.id || 0),
                             username: String(opUserData.username || opUsername),
@@ -3638,37 +3638,37 @@
                         this.save();
                         this.renderAccountPanel();
                         this.toast(
-                            "Ocean Pay listo. Continua con WildFireworks.",
+                            "Surface listo. Continua con WildFireworks.",
                         );
                     } catch (err) {
                         console.error(err);
                         this.state.account.opReady = false;
                         this.state.account.opStatus = "error";
                         this.state.account.opMessage =
-                            "Error de conexion con Ocean Pay.";
+                            "Error de conexion con Surface.";
                         this.save();
                         this.renderAccountPanel();
-                        this.toast("Error de conexion con Ocean Pay.", "bad");
+                        this.toast("Error de conexion con Surface.", "bad");
                     }
                 },
                 async completeWildFireworksStep() {
                     const account = this.state.account || {};
                     if (!account.opReady) {
                         this.toast(
-                            "Primero completa el paso de Ocean Pay.",
+                            "Primero completa el paso de Surface.",
                             "bad",
                         );
                         return;
                     }
                     if (!this._opPasswordSession) {
                         this.toast(
-                            "Vuelve a validar Ocean Pay para continuar.",
+                            "Vuelve a validar Surface para continuar.",
                             "bad",
                         );
                         this.state.account.opReady = false;
                         this.state.account.opStatus = "idle";
                         this.state.account.opMessage =
-                            "Revalidar Ocean Pay requerido.";
+                            "Revalidar Surface requerido.";
                         this.save();
                         this.renderAccountPanel();
                         return;
@@ -3739,10 +3739,10 @@
                         this.state.account.linked = true;
                         this.state.account.opUser = {
                             id: Number(
-                                data?.oceanPay?.id || account.opUser?.id || 0,
+                                data?.surface?.id || account.opUser?.id || 0,
                             ),
                             username: String(
-                                data?.oceanPay?.username ||
+                                data?.surface?.username ||
                                     account.opUsername ||
                                     "",
                             ),
@@ -3837,7 +3837,7 @@
                             return;
                         }
                         this.state.account.opUser = {
-                            id: Number(data?.oceanPay?.id || 0),
+                            id: Number(data?.surface?.id || 0),
                             username: String(
                                 account.opUser?.username ||
                                     account.opUsername ||
@@ -3857,7 +3857,7 @@
                         this.state.account.wfReady = true;
                         this.state.account.opStatus = "success";
                         this.state.account.wfStatus = "success";
-                        this.state.account.opMessage = "Ocean Pay verificado.";
+                        this.state.account.opMessage = "Surface verificado.";
                         this.state.account.wfMessage =
                             "WildFireworks vinculado.";
                         this.state.account.lastSyncAt = Date.now();

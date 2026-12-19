@@ -128,6 +128,9 @@ namespace WilderGambit.UI
             // con los 8 clips de VFX y la carta de premio. Si los PNG no están, no hace nada.
             _chestStage = new ChestStage(_root, _root.Q<VisualElement>("prog-chest-stage"));
 
+            // El Cofre Navideño vive en el modal del Solsticio (evento), no acá: esta
+            // sección es de misiones y del cofre semanal. Ver SolsticeEventModal.
+
             BuildLoadingOverlay();
 
             // USS no soporta ':first-child'/':last-child': los filetes de los hijos se
@@ -308,7 +311,7 @@ namespace WilderGambit.UI
         /// <summary>¿Hace falta preguntar el saldo al servidor antes de dar la vista por buena?</summary>
         private bool NeedsBalanceSync()
         {
-            var svc = WilderGambit.Services.OceanPayService.Instance;
+            var svc = WilderGambit.Services.SurfaceService.Instance;
             if (svc == null || !svc.IsLoggedIn) return false;   // sin cuenta no hay nada que esperar
             return !svc.HasRecentBalance(BalanceFreshSeconds);
         }
@@ -316,7 +319,7 @@ namespace WilderGambit.UI
         /// <summary>Pide el saldo a Surface y retira la capa de carga pase lo que pase.</summary>
         private IEnumerator SyncBalanceThenReveal()
         {
-            var svc = WilderGambit.Services.OceanPayService.Instance;
+            var svc = WilderGambit.Services.SurfaceService.Instance;
             if (svc == null)
             {
                 _syncRoutine = null;
@@ -330,14 +333,14 @@ namespace WilderGambit.UI
             StartCoroutine(RefreshBalanceRequest(svc, () =>
             {
                 done = true;
-                PieceSkinManager.SyncFromOceanPay();
+                PieceSkinManager.SyncFromSurface();
                 if (_opened) Refresh();   // saldo ya real (aunque llegue tarde)
             }));
 
             float t0 = Time.unscaledTime;
             while (!done && Time.unscaledTime - t0 < MaxLoadSeconds) yield return null;
 
-            if (!done) PieceSkinManager.SyncFromOceanPay();
+            if (!done) PieceSkinManager.SyncFromSurface();
             _syncRoutine = null;
 
             if (!_opened) yield break;   // se cerró el panel mientras cargaba
@@ -350,7 +353,7 @@ namespace WilderGambit.UI
         }
 
         /// <summary>Pide el saldo al servidor (auto-login si aún no hay usuario cargado).</summary>
-        private IEnumerator RefreshBalanceRequest(WilderGambit.Services.OceanPayService svc, Action onDone)
+        private IEnumerator RefreshBalanceRequest(WilderGambit.Services.SurfaceService svc, Action onDone)
         {
             if (svc.CurrentUser == null)
                 yield return svc.TryAutoLoginAsync(_ => onDone(), () => onDone());
@@ -556,6 +559,7 @@ namespace WilderGambit.UI
                 Refresh();
             });
         }
+
 
         /// <summary>
         /// Solo para las herramientas del editor: salta la capa de carga y lanza la apertura,

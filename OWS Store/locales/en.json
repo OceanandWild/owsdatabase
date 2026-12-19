@@ -39,7 +39,7 @@
     "password": "Password",
     "email": "Email",
     "twoFactor": "2FA Code",
-    "twoFactorText": "To continue, open Ocean Pay, go to Settings > Security, copy the code requested by OWS Store and paste it here.",
+    "twoFactorText": "To continue, open Surface, go to Settings > Security, copy the code requested by OWS Store and paste it here.",
     "loginButton": "Enter",
     "registerButton": "Create account",
     "forgotPassword": "Forgot your password?",

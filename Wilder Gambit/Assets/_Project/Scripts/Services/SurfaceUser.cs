@@ -1,19 +1,19 @@
-﻿using System;
+using System;
 
 namespace WilderGambit.Services
 {
     [Serializable]
-    public class OceanPayUser
+    public class SurfaceUser
     {
         public int    id;
         public string username;
         public float  tides;
         public float  gambits;
 
-        public static OceanPayUser FromLoginJson(LoginResponse resp)
+        public static SurfaceUser FromLoginJson(LoginResponse resp)
         {
             if (resp?.user == null) return null;
-            return new OceanPayUser
+            return new SurfaceUser
             {
                 id       = resp.user.id,
                 username = resp.user.username ?? "",
@@ -24,12 +24,12 @@ namespace WilderGambit.Services
 
         [Serializable] public class LoginResponse   { public bool success; public string token; public string error; public UserPayload user; }
         [Serializable] public class RegisterResponse { public bool success; public string token; public string error; public UserPayload user; }
-        [Serializable] public class UserPayload     { public int id; public string username; public float aquabux; public float wildcredits; }
+        [Serializable] public class UserPayload     { public int id; public string username; public float gambits; public float tides; }
         [Serializable] public class MeResponse      { public bool success; public string error; public int id; public string username; public float tides; public float gambits; }
         [Serializable] public class BalanceResponse { public float tides; public float gambits; public string error; }
         [Serializable] public class EarnResponse    { public bool success; public float gambits; public float earned; public string reason; public string error; }
 
-        /// <summary>GET /ocean-pay/wilder-gambit/season-pass — estado del pase en el servidor.</summary>
+        /// <summary>GET /surface/wilder-gambit/season-pass — estado del pase en el servidor.</summary>
         [Serializable]
         public class SeasonPassStatusResponse
         {
@@ -42,7 +42,7 @@ namespace WilderGambit.Services
             public string error;
         }
 
-        /// <summary>POST /ocean-pay/wilder-gambit/season-pass/purchase — cobro real de Tides.</summary>
+        /// <summary>POST /surface/wilder-gambit/season-pass/purchase — cobro real de Tides.</summary>
         [Serializable]
         public class SeasonPassPurchaseResponse
         {

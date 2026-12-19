@@ -39,7 +39,7 @@
     "password": "Contraseña",
     "email": "Correo electrónico",
     "twoFactor": "Código 2FA",
-    "twoFactorText": "Para continuar, abre Ocean Pay, ve a Configuración > Seguridad, copia el código solicitado por OWS Store y pégalo aquí.",
+    "twoFactorText": "Para continuar, abre Surface, ve a Configuración > Seguridad, copia el código solicitado por OWS Store y pégalo aquí.",
     "loginButton": "Entrar",
     "registerButton": "Crear cuenta",
     "forgotPassword": "¿Olvidaste tu contraseña?",

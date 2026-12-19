@@ -35,7 +35,7 @@ El juego es un **duelo de armas 1v1 en vista cenital**: te movés libremente por
 
 **Loop de sesión:**
 ```
-Login (Ocean Pay) → Misiones → Duelo 1v1 (best-of-3) → Recompensas (MC + maestría)
+Login (Surface) → Misiones → Duelo 1v1 (best-of-3) → Recompensas (MC + maestría)
      ↑                                                        │
      └──────────────  desbloquear arma / cosmético  ←─────────┘
 ```
@@ -66,7 +66,10 @@ A los 75 s, la ronda entra en **Overdrive** de forma permanente:
 | Parámetro | Valor | Nota |
 |---|---|---|
 | Tick de simulación | 60 Hz fijo | fixed-step, amigable con predicción |
-| Velocidad | 320 px/s | aéreo no aplica (sin plataformas) |
+| Velocidad | 320 px/s | el alto no se gana caminando (ver salto) |
+| Gravedad | 26 u/s² | el cuerpo no puede avanzar hacia arriba: la altura se gana saltando |
+| Salto | Impulso 9.2 u/s · coyote 0.09 s · **doble salto** (1 salto extra en el aire, 8.2 u/s) | Barra espaciadora (teclado) / botón sur (mando) |
+| Cámara | Sigue al jugador local con suavizado y zoom (60% de la altura de la arena) | Encuadre cerrado tipo arena: nunca se ve el vacío fuera del fondo |
 | Colisión de personaje | círculo r=18 px | empuje suave entre jugadores |
 | Dash (Shift/mantener) | 520 px/s por 0.18 s | i-frames 0.15 s · 1 carga · cd 5 s |
 | Hitstop | 60 ms por impacto | el "punch" viene de acá |
@@ -163,12 +166,13 @@ Después de v1, el portador suma una capa más: **Poderes** (1 slot) y **Element
 ### 5.4 Controles
 | Acción | P1 (teclado) | P2 (gamepad) | Táctil (1B) |
 |---|---|---|---|
-| Mover | WASD | stick izq | joystick |
+| Mover | WASD (sin avanzar hacia arriba: la gravedad manda) | stick izq | joystick |
 | Apuntar | mouse | stick der | drag-to-aim |
 | Ataque básico | Click izq (o mantener) | RT | botón A |
 | Q / E | Q / E | LB / RB | botones B / C |
 | Cambiar arma | X (o rueda) | Click LS / LT | botón dedicado |
-| Dash | Shift o Espacio | B | botón D |
+| Dash | Shift | B | botón D |
+| Saltar | Espacio (doble salto: apretar otra vez en el aire) | botón sur (A) | botón X |
 | Definitiva (R) | R | Y | botón E (aparece con adrenalina llena) |
 
 ---
@@ -203,7 +207,7 @@ Después de v1, el portador suma una capa más: **Poderes** (1 slot) y **Element
 | Moneda | Origen | Usos |
 |---|---|---|
 | **MayhemCoins (MC)** — blanda | Victorias (60) · derrotas (25) · rachas · misiones · maestría | Armas T2/T3 (1.500 / 2.500 MC) · skins comunes (800) · emotes (300–600) |
-| **Tides** — premium (vía Ocean Pay) | Compra directa | Mayhem Game Pass · skins épicas/míticas · packs de fundador |
+| **Tides** — premium (vía Surface) | Compra directa | Mayhem Game Pass · skins épicas/míticas · packs de fundador |
 
 ### 7.2 Maestría de arma (1–20)
 XP por ronda jugada con el arma (bonus por victoria). Recompensas **solo cosméticas**:
@@ -230,8 +234,8 @@ XP por ronda jugada con el arma (bonus por victoria). Recompensas **solo cosmét
 ### 7.5 Legacy Founders (migración de la era Electron) — decisión abierta #6
 Propuesta: los dueños históricos de los packs **Zeus Axe Founder** y **Tiger Gloves Premium** reciben: skin "Legacy" exclusiva de su arma + 2.000 MC + emote de fundador. No se pierde ningún privilegio percibido; se convierte en cosmético (el arma en sí será desbloqueable por todos, por la regla "sin exclusividad de poder").
 
-### 7.6 Backend / Ocean Pay (Fase 3)
-- Login unificado vía **Ocean Pay** (identidad central del ecosistema).
+### 7.6 Backend / Surface (Fase 3)
+- Login unificado vía **Surface** (identidad central del ecosistema).
 - Schema nuevo del juego (nombres tentativos): `ww_profiles`, `ww_inventory`, `ww_mastery`, `ww_matches`, `ww_season`. Los define servidor en Fase 3.
 - **Los endpoints viejos de servidor** (`mayhemcoins` sync/change y la tienda de packs WildWeapon con Tides) quedan **deprecados** al salir v1: no se borran hasta que no queden instalaciones Electron activas (periodo de gracia) — ver sección 10.
 
@@ -308,7 +312,7 @@ WildWeapon Mayhem/
 | **F0 — Prototipo local** (1–2 sem) | Arena gris, movimiento + dash, portador sprite simple, **swap de 2 armas** (Katana + arma gris), HP/rondas/Overdrive, local 2P | *"El duelo ya es divertido en gris"* |
 | **F1 — Vertical slice** (4–6 sem) | 3 armas reales (Katana, Zeus Axe, Chain Scythe) con VFX/SFX existentes, 1 arena themed, bots, HUD + resultados | *"Se ve y suena a WildWeapon"* |
 | **F2 — Online + contenido** (6–8 sem) | Relay `wildweapon:*`, salas con código, 6 armas, 3 arenas, balance pass v1 | *"10 duelos online sin bugs críticos"* |
-| **F3 — Meta y economía** (4–6 sem) | Ocean Pay, MC/Tides, maestrías, misiones, temporada, tienda, Legacy Founders | *"Loop de sesión diaria completo"* |
+| **F3 — Meta y economía** (4–6 sem) | Surface, MC/Tides, maestrías, misiones, temporada, tienda, Legacy Founders | *"Loop de sesión diaria completo"* |
 | **F4 — Release** (2 sem) | Build Windows (+ Android eval), trailer, OWS Store bump + changelog, backup release | *"Publicado y detectado por la Store"* |
 
 *(Estimaciones orientativas, no compromiso. Los gates son los criterios, no las fechas.)*

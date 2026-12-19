@@ -9,22 +9,22 @@ namespace WilderGambit.Services
     /// Las peticiones pasan por <see cref="OwsApiFailover"/>: si el servidor
     /// principal (owsdatabase) no responde, se reintentan solas contra el
     /// espejo (owsdatabase2).
-    /// Persiste el JWT en PlayerPrefs["OceanPayToken"].
+    /// Persiste el JWT en PlayerPrefs["SurfaceToken"].
     /// </summary>
-    public class OceanPayService : MonoBehaviour
+    public class SurfaceService : MonoBehaviour
     {
-        public static OceanPayService Instance { get; private set; }
+        public static SurfaceService Instance { get; private set; }
 
-        private const string TokenKey  = "OceanPayToken";
-        private const string UserIdKey = "OceanPayUserId";
-        private const string UserNameKey = "OceanPayUsername";
+        private const string TokenKey  = "SurfaceToken";
+        private const string UserIdKey = "SurfaceUserId";
+        private const string UserNameKey = "SurfaceUsername";
 
         public bool  IsLoggedIn  => !string.IsNullOrEmpty(SavedToken);
         public string SavedToken => PlayerPrefs.GetString(TokenKey, "");
         public string SavedUsername => PlayerPrefs.GetString(UserNameKey, "");
 
         // Ultimo usuario cargado en memoria
-        public OceanPayUser CurrentUser { get; private set; }
+        public SurfaceUser CurrentUser { get; private set; }
 
         /// <summary>Momento (Time.realtimeSinceStartup) del último saldo leído del servidor.</summary>
         public float LastBalanceSyncAt { get; private set; } = -9999f;
@@ -77,10 +77,10 @@ namespace WilderGambit.Services
         // ── Login ─────────────────────────────────────────────────────────────
 
         public IEnumerator LoginAsync(string username, string password,
-            Action<OceanPayUser> onSuccess, Action<string> onError)
+            Action<SurfaceUser> onSuccess, Action<string> onError)
         {
             string json = $"{{\"username\":\"{EscapeJson(username)}\",\"password\":\"{EscapeJson(password)}\"}}";
-            var call = OwsApiFailover.Post("/ocean-pay/login", json);
+            var call = OwsApiFailover.Post("/surface/login", json);
             yield return call;
 
             if (!call.Success)
@@ -89,7 +89,7 @@ namespace WilderGambit.Services
                 yield break;
             }
 
-            var resp = JsonUtility.FromJson<OceanPayUser.LoginResponse>(call.text);
+            var resp = JsonUtility.FromJson<SurfaceUser.LoginResponse>(call.text);
             if (resp == null || !resp.success)
             {
                 onError?.Invoke(resp?.error ?? "Error desconocido");
@@ -97,7 +97,7 @@ namespace WilderGambit.Services
             }
 
             SaveSession(resp.token, resp.user?.id ?? 0, resp.user?.username ?? username);
-            var user = OceanPayUser.FromLoginJson(resp);
+            var user = SurfaceUser.FromLoginJson(resp);
             CurrentUser = user;
 
             // Extraer saldos iniciales del login si están presentes
@@ -118,10 +118,10 @@ namespace WilderGambit.Services
         // ── Register ─────────────────────────────────────────────────────────
 
         public IEnumerator RegisterAsync(string username, string password,
-            Action<OceanPayUser> onSuccess, Action<string> onError)
+            Action<SurfaceUser> onSuccess, Action<string> onError)
         {
             string json = $"{{\"username\":\"{EscapeJson(username)}\",\"password\":\"{EscapeJson(password)}\"}}";
-            var call = OwsApiFailover.Post("/ocean-pay/register", json);
+            var call = OwsApiFailover.Post("/surface/register", json);
             yield return call;
 
             if (!call.Success)
@@ -130,7 +130,7 @@ namespace WilderGambit.Services
                 yield break;
             }
 
-            var resp = JsonUtility.FromJson<OceanPayUser.RegisterResponse>(call.text);
+            var resp = JsonUtility.FromJson<SurfaceUser.RegisterResponse>(call.text);
             if (resp == null || !resp.success)
             {
                 onError?.Invoke(resp?.error ?? "Error al registrar");
@@ -138,7 +138,7 @@ namespace WilderGambit.Services
             }
 
             SaveSession(resp.token, resp.user?.id ?? 0, resp.user?.username ?? username);
-            var user = new OceanPayUser
+            var user = new SurfaceUser
             {
                 id = resp.user?.id ?? 0,
                 username = resp.user?.username ?? username,
@@ -151,8 +151,8 @@ namespace WilderGambit.Services
 
         // ── Refresh balances (Tides + Gambits) ────────────────────────────────
 
-        public IEnumerator RefreshBalancesAsync(string token, OceanPayUser user,
-            Action<OceanPayUser> onSuccess, Action<string> onError)
+        public IEnumerator RefreshBalancesAsync(string token, SurfaceUser user,
+            Action<SurfaceUser> onSuccess, Action<string> onError)
         {
             if (string.IsNullOrEmpty(token)) { onError?.Invoke("Sin sesión"); yield break; }
 
@@ -161,13 +161,13 @@ namespace WilderGambit.Services
             bool  tidesOk = false, gambitsOk = false;
             string tidesErr = null, gambitsErr = null;
 
-            var meCall = OwsApiFailover.Get("/ocean-pay/me", token);
+            var meCall = OwsApiFailover.Get("/surface/me", token);
             yield return meCall;
 
             if (meCall.Success)
             {
                 string text = meCall.text;
-                var me = JsonUtility.FromJson<OceanPayUser.MeResponse>(text);
+                var me = JsonUtility.FromJson<SurfaceUser.MeResponse>(text);
                 tides   = me != null && me.tides > 0 ? me.tides : ExtractBalanceFromJson(text, "tides");
                 gambits = me != null && me.gambits > 0 ? me.gambits : ExtractBalanceFromJson(text, "gambits");
                 tidesOk = gambitsOk = true;
@@ -175,19 +175,19 @@ namespace WilderGambit.Services
             else
             {
                 // Fallback: endpoint individual de gambits
-                var gCall = OwsApiFailover.Get("/ocean-pay/gambits/balance", token);
+                var gCall = OwsApiFailover.Get("/surface/gambits/balance", token);
                 yield return gCall;
                 if (gCall.Success)
                 {
                     try
                     {
-                        var br = JsonUtility.FromJson<OceanPayUser.BalanceResponse>(gCall.text);
+                        var br = JsonUtility.FromJson<SurfaceUser.BalanceResponse>(gCall.text);
                         gambits   = br?.gambits ?? 0f;
                         gambitsOk = true;
                     }
                     catch (Exception e)
                     {
-                        Debug.LogWarning("[OceanPayService] Error parseando balance: " + e.Message);
+                        Debug.LogWarning("[SurfaceService] Error parseando balance: " + e.Message);
                     }
                 }
                 else
@@ -228,7 +228,7 @@ namespace WilderGambit.Services
             if (string.IsNullOrEmpty(token)) { onError?.Invoke("Sin sesión"); yield break; }
 
             string json = $"{{\"amount\":{amount},\"reason\":\"{EscapeJson(reason)}\"}}";
-            var call = OwsApiFailover.Post("/ocean-pay/gambits/earn", json, token);
+            var call = OwsApiFailover.Post("/surface/gambits/earn", json, token);
             yield return call;
 
             if (!call.Success)
@@ -237,7 +237,7 @@ namespace WilderGambit.Services
                 yield break;
             }
 
-            var resp = JsonUtility.FromJson<OceanPayUser.EarnResponse>(call.text);
+            var resp = JsonUtility.FromJson<SurfaceUser.EarnResponse>(call.text);
             if (resp == null || !resp.success)
             {
                 onError?.Invoke(resp?.error ?? "Error al otorgar Gambits");
@@ -255,15 +255,15 @@ namespace WilderGambit.Services
         /// saldo real de la cuenta. El precio lo manda el servidor.
         /// </summary>
         public IEnumerator GetSeasonPassStatusAsync(
-            Action<OceanPayUser.SeasonPassStatusResponse> onSuccess, Action<string> onError)
+            Action<SurfaceUser.SeasonPassStatusResponse> onSuccess, Action<string> onError)
         {
             var token = SavedToken;
             if (string.IsNullOrEmpty(token)) { onError?.Invoke("Sin sesión"); yield break; }
 
-            var call = OwsApiFailover.Get("/ocean-pay/wilder-gambit/season-pass", token);
+            var call = OwsApiFailover.Get("/surface/wilder-gambit/season-pass", token);
             yield return call;
 
-            var resp = ParseJsonOrNull<OceanPayUser.SeasonPassStatusResponse>(call.text);
+            var resp = ParseJsonOrNull<SurfaceUser.SeasonPassStatusResponse>(call.text);
             if (call.Success)
             {
                 if (resp == null || !resp.success) { onError?.Invoke(resp?.error ?? "Error desconocido"); yield break; }
@@ -280,15 +280,15 @@ namespace WilderGambit.Services
         /// Surface y devuelve el nuevo saldo. Sin sesión no hay compra.
         /// </summary>
         public IEnumerator BuySeasonPassAsync(
-            Action<OceanPayUser.SeasonPassPurchaseResponse> onSuccess, Action<string> onError)
+            Action<SurfaceUser.SeasonPassPurchaseResponse> onSuccess, Action<string> onError)
         {
             var token = SavedToken;
             if (string.IsNullOrEmpty(token)) { onError?.Invoke("Inicia sesión con Surface para comprar."); yield break; }
 
-            var call = OwsApiFailover.Post("/ocean-pay/wilder-gambit/season-pass/purchase", "{}", token);
+            var call = OwsApiFailover.Post("/surface/wilder-gambit/season-pass/purchase", "{}", token);
             yield return call;
 
-            var resp = ParseJsonOrNull<OceanPayUser.SeasonPassPurchaseResponse>(call.text);
+            var resp = ParseJsonOrNull<SurfaceUser.SeasonPassPurchaseResponse>(call.text);
             if (call.Success)
             {
                 if (resp == null || !resp.success) { onError?.Invoke(resp?.error ?? "Error desconocido"); yield break; }
@@ -315,19 +315,19 @@ namespace WilderGambit.Services
             try { return JsonUtility.FromJson<T>(json); }
             catch (Exception e)
             {
-                Debug.LogWarning("[OceanPayService] Respuesta ilegible: " + e.Message);
+                Debug.LogWarning("[SurfaceService] Respuesta ilegible: " + e.Message);
                 return null;
             }
         }
 
         // ── Auto-login with saved token ───────────────────────────────────────
 
-        public IEnumerator TryAutoLoginAsync(Action<OceanPayUser> onSuccess, Action onFail)
+        public IEnumerator TryAutoLoginAsync(Action<SurfaceUser> onSuccess, Action onFail)
         {
             var token = SavedToken;
             if (string.IsNullOrEmpty(token)) { onFail?.Invoke(); yield break; }
 
-            var call = OwsApiFailover.Get("/ocean-pay/me", token);
+            var call = OwsApiFailover.Get("/surface/me", token);
             yield return call;
 
             if (!call.Success)
@@ -345,7 +345,7 @@ namespace WilderGambit.Services
             try
             {
                 string text = call.text;
-                var me = JsonUtility.FromJson<OceanPayUser.MeResponse>(text);
+                var me = JsonUtility.FromJson<SurfaceUser.MeResponse>(text);
                 if (me == null || me.id == 0)
                 {
                     ClearSession();
@@ -356,7 +356,7 @@ namespace WilderGambit.Services
                 float tidesVal = me.tides > 0 ? me.tides : ExtractBalanceFromJson(text, "tides");
                 float gambitsVal = me.gambits > 0 ? me.gambits : ExtractBalanceFromJson(text, "gambits");
 
-                CurrentUser = new OceanPayUser
+                CurrentUser = new SurfaceUser
                 {
                     id       = me.id,
                     username = me.username ?? SavedUsername,

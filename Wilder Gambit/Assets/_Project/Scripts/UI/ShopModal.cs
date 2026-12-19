@@ -10,7 +10,7 @@ namespace WilderGambit.UI
     /// <summary>
     /// Controlador del modal de la Tienda.
     /// Gestiona las sub-vistas: Login, Conectado y Loading.
-    /// Depende de OceanPayService (singleton en escena).
+    /// Depende de SurfaceService (singleton en escena).
     /// </summary>
     public class ShopModal : MonoBehaviour
     {
@@ -415,7 +415,7 @@ namespace WilderGambit.UI
         /// </summary>
         private void RefreshVaultChips()
         {
-            var svc = OceanPayService.Instance;
+            var svc = SurfaceService.Instance;
             if (svc != null && svc.CurrentUser != null)
             {
                 SetBalance(_tidesLabel,   _tidesSlot,   svc.CurrentUser.tides,   ref _cachedTides);
@@ -567,7 +567,7 @@ namespace WilderGambit.UI
             RefreshCategoryChrome();
             _cartUI?.Refresh();
 
-            if (OceanPayService.Instance != null && OceanPayService.Instance.IsLoggedIn)
+            if (SurfaceService.Instance != null && SurfaceService.Instance.IsLoggedIn)
                 _currentRequestCoroutine = StartCoroutine(TryAutoLogin());
             else
                 ShowLoginView();
@@ -599,7 +599,7 @@ namespace WilderGambit.UI
             ShowLoadingView("Verificando sesión guardada...");
             bool done = false;
 
-            yield return OceanPayService.Instance.TryAutoLoginAsync(
+            yield return SurfaceService.Instance.TryAutoLoginAsync(
                 onSuccess: user =>
                 {
                     done = true;
@@ -647,7 +647,7 @@ namespace WilderGambit.UI
             bool done = false;
             string errorMsg = null;
 
-            yield return OceanPayService.Instance.LoginAsync(
+            yield return SurfaceService.Instance.LoginAsync(
                 username, password,
                 onSuccess: user =>
                 {
@@ -718,7 +718,7 @@ namespace WilderGambit.UI
             bool done = false;
             string errorMsg = null;
 
-            yield return OceanPayService.Instance.RegisterAsync(
+            yield return SurfaceService.Instance.RegisterAsync(
                 username, password,
                 onSuccess: user =>
                 {
@@ -768,8 +768,8 @@ namespace WilderGambit.UI
         private void OnLogoutClicked()
         {
             _retryCount = 0;
-            if (OceanPayService.Instance != null)
-                OceanPayService.Instance.ClearSession();
+            if (SurfaceService.Instance != null)
+                SurfaceService.Instance.ClearSession();
             ShowLoginView();
         }
 
@@ -858,7 +858,7 @@ namespace WilderGambit.UI
             _inputUsername?.Focus();
         }
 
-        private void ShowConnectedView(OceanPayUser user)
+        private void ShowConnectedView(SurfaceUser user)
         {
             StopLoadingAnimation();
             _loginView?.AddToClassList("hidden");
@@ -1126,8 +1126,8 @@ namespace WilderGambit.UI
 
         private void EnsureService()
         {
-            if (OceanPayService.Instance == null)
-                new GameObject("OceanPayService").AddComponent<OceanPayService>();
+            if (SurfaceService.Instance == null)
+                new GameObject("SurfaceService").AddComponent<SurfaceService>();
         }
     }
 }

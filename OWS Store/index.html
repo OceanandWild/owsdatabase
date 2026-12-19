@@ -198,7 +198,7 @@
 
     .topbar-btn:active { transform: translateY(0) scale(0.97); }
 
-    /* Ocean Pay compact button in topbar */
+    /* Surface compact button in topbar */
     .op-topbar-btn {
       display: flex;
       align-items: center;
@@ -226,7 +226,7 @@
     .op-topbar-btn:active { transform: translateY(0) scale(0.97); }
 
     /* ---------------------------------------------------------------------- */
-    /* OCEAN PAY MODAL                                                        */
+    /* SURFACE MODAL                                                        */
     /* ---------------------------------------------------------------------- */
     .op-modal-backdrop {
       position: fixed;
@@ -716,7 +716,7 @@
     }
 
     /* -------------------------------------------------
-       OCEAN PAY shared inputs (reused in dropdown)
+       SURFACE shared inputs (reused in dropdown)
     ------------------------------------------------- */
     .op-input {
       width: 100%;
@@ -5407,14 +5407,14 @@
       <button class="topbar-btn" onclick="syncNow()"><i class="fas fa-rotate"></i> Sync</button>
       <button class="topbar-btn" onclick="toggleTheme()" id="theme-btn">˜½</button>
 
-      <!-- Ocean Pay -->
+      <!-- Surface -->
       <button class="op-topbar-btn" id="op-topbar-btn" onclick="toggleOPWidget()">
         <i class="fas fa-shield-halved"></i>
-        <span id="op-status">Ocean Pay</span>
+        <span id="op-status">Surface</span>
         <i class="fas fa-chevron-down" style="font-size:9px;opacity:0.7;"></i>
       </button>
 
-      <!-- Ocean Pay modal (global, outside topbar) -->
+      <!-- Surface modal (global, outside topbar) -->
       <div class="op-topbar-btn" style="display:none;"></div>
     </div>
   </header>
@@ -5550,7 +5550,7 @@
             <h2>Encuestas del Estudio</h2>
           </div>
           <div id="polls-op-hint" style="display:none;">
-            <span style="font-size:11px;color:var(--ink-2);"><i class="fas fa-shield-halved" style="color:var(--cyan);margin-right:4px;"></i>Conecta Ocean Pay para votar</span>
+            <span style="font-size:11px;color:var(--ink-2);"><i class="fas fa-shield-halved" style="color:var(--cyan);margin-right:4px;"></i>Conecta Surface para votar</span>
           </div>
         </div>
         <div class="polls-strip" id="hub-polls">
@@ -6188,7 +6188,7 @@ const STATIC_PROJECTS = [
   { slug:'dinobox',          name:'DinoBox',                 desc:'Colecciona dinosaurios, completa expediciones y progresa en el pase de temporada.',    icon: RAW+'dinobox.ico',         banner:'./assets/dinobox.banner.png',             platform:'windows', status:'launched' },
   { slug:'incremental-cosmic-odyssey', name:'Incremental Cosmic Odyssey', desc:'Expande tu imperio cósmico por el universo.',                            icon: RAW+'velocitysurge.ico',   banner:'./assets/incremental-cosmic-odyssey.banner.png', platform:'windows', status:'launched' },
   { slug:'wildweapon',       name:'WildWeapon Mayhem',       desc:'Combate táctico de alto impacto en Windows.',                                         icon: RAW+'wildweaponmayhem.ico', banner:'',                                       platform:'windows', status:'launched' },
-  { slug:'wildwave',         name:'WildWave',                desc:'Red social OWS con verificación, suscripciones y sincronización con Ocean Pay.',       icon: RAW+'wildwave.ico',        banner:'',                                        platform:'windows', status:'launched' },
+  { slug:'wildwave',         name:'WildWave',                desc:'Red social OWS con verificación, suscripciones y sincronización con Surface.',       icon: RAW+'wildwave.ico',        banner:'',                                        platform:'windows', status:'launched' },
   { slug:'floret-shop',      name:'Floret Shop',             desc:'Marketplace de Floret. Disponible para Android y Windows.',                           icon: REPO_RAW+'/Floret%20Shop/assets/floretshopicon.png', banner:'',            platform:'android,windows', status:'launched' },
   { slug:'wildtransfer',     name:'WildTransfer',            desc:'Transferencia rápida de archivos con código único.',                                   icon: RAW+'wildtransfer.ico',    banner:'',                                        platform:'android,windows', status:'launched' },
   { slug:'a-wild-question-game', name:'A Wild Question Game', desc:'Juego de deducción por personajes con modo online.',                                 icon: RAW+'awqg.ico',            banner:'',                                        platform:'android,windows', status:'launched' },
@@ -6196,7 +6196,7 @@ const STATIC_PROJECTS = [
   { slug:'wildshorts',       name:'WildShorts',              desc:'Plataforma de video corto del ecosistema.',                                            icon: RAW+'wildshorts.jpg',      banner:'',                                        platform:'windows', status:'launched' },
   { slug:'wild-destiny',     name:'Wild Destiny',            desc:'Action RPG de raids con clases, maestrías y progresión avanzada.',                     icon: RAW+'wilddestiny.ico',     banner:'',                                        platform:'windows', status:'launched' },
   { slug:'naturepedia',      name:'Naturepedia',             desc:'Enciclopedia interactiva del ecosistema natural. Próximamente.',                       icon: '',                        banner:'',                                        platform:'windows', status:'coming_soon' },
-  { slug:'ocean-pay',        name:'Ocean Pay',               desc:'Pasarela universal del ecosistema OWS.',                                              icon: RAW+'oceanpay.ico',        banner:'',                                        platform:'android,windows', status:'launched' },
+  { slug:'surface',        name:'Surface',               desc:'Pasarela universal del ecosistema OWS.',                                              icon: RAW+'surface.ico',        banner:'',                                        platform:'android,windows', status:'launched' },
 ];
 
 /* Featured carousel slides */
@@ -7185,7 +7185,7 @@ async function loadProjectReviews(slug) {
         <div class="proj-rating-big-num">${avgRating > 0 ? avgRating.toFixed(1) : '—'}</div>
         <div class="proj-rating-right">
           <div class="proj-stars-row">${avgStarsHtml}</div>
-          <div class="proj-rating-count-text">${totalReviews} ${totalReviews === 1 ? 'valoración' : 'valoraciones'} · Ocean Pay Verified</div>
+          <div class="proj-rating-count-text">${totalReviews} ${totalReviews === 1 ? 'valoración' : 'valoraciones'} · Surface Verified</div>
         </div>
       </div>
     `;
@@ -7200,7 +7200,7 @@ async function loadProjectReviews(slug) {
             <div class="proj-comment-form-avatar">${_escapeHtml(avatarInitial)}</div>
             <div>
               <div class="proj-comment-form-name">${_escapeHtml(currentOpUser)}</div>
-              <span class="proj-comment-form-badge"><i class="fas fa-shield-halved" style="font-size:9px;margin-right:3px;"></i>Ocean Pay</span>
+              <span class="proj-comment-form-badge"><i class="fas fa-shield-halved" style="font-size:9px;margin-right:3px;"></i>Surface</span>
             </div>
           </div>
           <div class="proj-star-select" id="proj-star-select">
@@ -7222,8 +7222,8 @@ async function loadProjectReviews(slug) {
       formHtml = `
         <div class="proj-comment-login-msg">
           <div class="proj-comment-login-icon"><i class="fas fa-shield-halved"></i></div>
-          <p>Inicia sesión con <strong style="color:var(--ink-1);">Ocean Pay</strong> para calificar y comentar este proyecto.</p>
-          <button onclick="toggleOPWidget()"><i class="fas fa-shield-halved" style="margin-right:6px;"></i>Conectar con Ocean Pay</button>
+          <p>Inicia sesión con <strong style="color:var(--ink-1);">Surface</strong> para calificar y comentar este proyecto.</p>
+          <button onclick="toggleOPWidget()"><i class="fas fa-shield-halved" style="margin-right:6px;"></i>Conectar con Surface</button>
         </div>
       `;
     }
@@ -7319,7 +7319,7 @@ async function submitProjectReview(slug) {
   };
 
   if (!username) {
-    alert('Debes iniciar sesión con Ocean Pay.');
+    alert('Debes iniciar sesión con Surface.');
     return;
   }
 
@@ -8091,7 +8091,7 @@ document.addEventListener('keydown', (e) => {
 function _frontendCanonicalSlug(slug, name) {
   const s = String(slug || '').toLowerCase().trim();
   const n = String(name || '').toLowerCase().trim();
-  if (s === 'ocean-pay' || s === 'oceanpay' || n === 'ocean pay') return 'oceanpay';
+  if (s === 'surface' || s === 'surface' || n === 'surface') return 'surface';
   if (s === 'floret-shop' || s === 'floretshop' || n === 'floret shop') return 'floretshop';
   if (s === 'savage-space-animals' || s === 'savagespaceanimals' || s === 'ssa' || n === 'savage space animals') return 'savagespaceanimals';
   if (s === 'wild-transfer' || s === 'wildtransfer' || n === 'wildtransfer' || n === 'wild transfer') return 'wildtransfer';
@@ -8322,7 +8322,7 @@ let particlesAnimationInterval = null;
 let lastSelectedQuery = '';
 
 const BIOMES = [
-  { name: 'ocean',  color: '#29d4e0', bg: 'rgba(10, 30, 50, 0.8)',  label: 'Océano',   icons: ['fa-solid fa-fish', 'fa-solid fa-water', 'fa-solid fa-ship', 'fa-solid fa-anchor', 'fa-solid fa-shrimp'], queries: ['Ocean Pay', 'Ocean Cinemas', 'Ecoxion'] },
+  { name: 'ocean',  color: '#29d4e0', bg: 'rgba(10, 30, 50, 0.8)',  label: 'Océano',   icons: ['fa-solid fa-fish', 'fa-solid fa-water', 'fa-solid fa-ship', 'fa-solid fa-anchor', 'fa-solid fa-shrimp'], queries: ['Surface', 'Ocean Cinemas', 'Ecoxion'] },
   { name: 'jungle', color: '#3fb950', bg: 'rgba(10, 40, 20, 0.8)',  label: 'Jungla',   icons: ['fa-solid fa-leaf', 'fa-solid fa-tree', 'fa-solid fa-seedling', 'fa-solid fa-frog', 'fa-solid fa-bugs'], queries: ['Naturepedia', 'Ecoxion', 'DinoBox'] },
   { name: 'desert', color: '#f0883e', bg: 'rgba(50, 35, 10, 0.8)',  label: 'Desierto', icons: ['fa-solid fa-sun', 'fa-solid fa-cactus', 'fa-solid fa-wind', 'fa-solid fa-fire'], queries: ['WildWeapon Mayhem', 'WildWave', 'DinoBox'] },
   { name: 'snow',   color: '#ffffff', bg: 'rgba(45, 55, 70, 0.8)',  label: 'Nieve',    icons: ['fa-solid fa-snowflake', 'fa-solid fa-icicles', 'fa-solid fa-snowman', 'fa-solid fa-wind'], queries: ['Incremental Cosmic Odyssey', 'Velocity Surge', 'WildTransfer'] }
@@ -8556,7 +8556,7 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 /* ──────────────────────────────────────────────────────────────────
-   OCEAN PAY MODAL
+   SURFACE MODAL
 ───────────────────────────────────────────────────────────────── */
 function toggleOPWidget() {
   const backdrop = document.getElementById('op-modal-backdrop');
@@ -8684,7 +8684,7 @@ function disconnectOP() {
   localStorage.removeItem('op_username');
   const statusBtn  = document.getElementById('op-status');
   const statusDetail = document.getElementById('op-status-detail');
-  if (statusBtn)    statusBtn.textContent    = 'Ocean Pay';
+  if (statusBtn)    statusBtn.textContent    = 'Surface';
   if (statusDetail) statusDetail.textContent = 'Sin conexión';
   document.getElementById('op-user').value = '';
   document.getElementById('op-pass').value = '';
@@ -8948,8 +8948,8 @@ const PROJECT_HINTS = {
   'wildshorts': { installDirNames: ['WildShorts'], executableNames: ['WildShorts.exe'], uninstallerNames: ['Uninstall WildShorts.exe'] },
   'wild-destiny': { installDirNames: ['Wild Destiny'], executableNames: ['Wild Destiny.exe'], uninstallerNames: ['Uninstall Wild Destiny.exe'] },
   'naturepedia': { installDirNames: ['Naturepedia'], executableNames: ['Naturepedia.exe'], uninstallerNames: ['Uninstall Naturepedia.exe'] },
-  'ocean-pay': { installDirNames: ['Ocean Pay'], executableNames: ['Ocean Pay.exe'], uninstallerNames: ['Uninstall Ocean Pay.exe'] },
-  'oceanpay': { installDirNames: ['Ocean Pay'], executableNames: ['Ocean Pay.exe'], uninstallerNames: ['Uninstall Ocean Pay.exe'] },
+  'surface': { installDirNames: ['Surface'], executableNames: ['Surface.exe'], uninstallerNames: ['Uninstall Surface.exe'] },
+  'surface': { installDirNames: ['Surface'], executableNames: ['Surface.exe'], uninstallerNames: ['Uninstall Surface.exe'] },
   'savagespaceanimals': { installDirNames: ['Savage Space Animals'], executableNames: ['Savage Space Animals.exe'], uninstallerNames: ['Uninstall Savage Space Animals.exe'] },
   'savage-space-animals': { installDirNames: ['Savage Space Animals'], executableNames: ['Savage Space Animals.exe'], uninstallerNames: ['Uninstall Savage Space Animals.exe'] },
   'natbee': { installDirNames: ['NatBee'], executableNames: ['NatBee.exe'], uninstallerNames: ['Uninstall NatBee.exe'] }
@@ -8971,8 +8971,8 @@ const PROJECT_REPOS = {
   'wildshorts': 'wildshorts',
   'wild-destiny': 'wilddestiny',
   'naturepedia': 'naturepedia',
-  'ocean-pay': 'oceanpay',
-  'oceanpay': 'oceanpay',
+  'surface': 'surface',
+  'surface': 'surface',
   'savagespaceanimals': 'savagespaceanimals',
   'savage-space-animals': 'savagespaceanimals',
   'natbee': 'natbee',
@@ -9747,7 +9747,7 @@ document.addEventListener('DOMContentLoaded', function() {
   const savedTheme = localStorage.getItem('ows_theme') || '';
   if (savedTheme) document.body.dataset.theme = savedTheme;
 
-  // Restore Ocean Pay Session
+  // Restore Surface Session
   const savedUser = localStorage.getItem('op_username');
   if (savedUser) {
     const statusBtn  = document.getElementById('op-status');
@@ -9779,7 +9779,7 @@ document.addEventListener('DOMContentLoaded', function() {
   // Check OWS Store self-update in background (non-blocking)
   setTimeout(() => checkOwsStoreSelfUpdate(), 2500);
 
-  // Escape key closes Ocean Pay modal
+  // Escape key closes Surface modal
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') {
       const backdrop = document.getElementById('op-modal-backdrop');
@@ -10118,9 +10118,9 @@ async function fetchLatestAndroidRelease(repo, limit = 15) {
   </div>
 </div>
 
-<!-- ═══════════════════ OCEAN PAY MODAL ══════════════════════ -->
+<!-- ═══════════════════ SURFACE MODAL ══════════════════════ -->
 <div class="op-modal-backdrop" id="op-modal-backdrop" onclick="handleModalBackdropClick(event)">
-  <div class="op-modal" id="op-modal" role="dialog" aria-modal="true" aria-label="Ocean Pay">
+  <div class="op-modal" id="op-modal" role="dialog" aria-modal="true" aria-label="Surface">
     <button class="op-modal-close" onclick="toggleOPWidget()" aria-label="Cerrar">
       <i class="fas fa-times"></i>
     </button>
@@ -10128,13 +10128,13 @@ async function fetchLatestAndroidRelease(repo, limit = 15) {
     <div class="op-modal-header">
       <div class="op-modal-icon"><i class="fas fa-shield-halved"></i></div>
       <div>
-        <div class="op-modal-title">Ocean Pay</div>
+        <div class="op-modal-title">Surface</div>
         <div class="op-modal-subtitle" id="op-status-detail">Sin conexión</div>
       </div>
     </div>
 
     <div id="op-credentials-form" style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px;">
-      <input class="op-input" type="text"     placeholder="Usuario Ocean Pay" id="op-user" autocomplete="username">
+      <input class="op-input" type="text"     placeholder="Usuario Surface" id="op-user" autocomplete="username">
       <input class="op-input" type="password" placeholder="Contraseña"        id="op-pass" autocomplete="current-password">
       <button class="op-btn primary" onclick="connectOP()" id="op-connect-btn" style="margin-top: 4px; width: 100%;">Conectar</button>
     </div>

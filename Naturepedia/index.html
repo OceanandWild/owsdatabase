@@ -1268,7 +1268,7 @@
     <div class="modal-card">
       <div style="font-size: 5rem; color: var(--primary); margin-bottom: 2rem;"><i class="fa-solid fa-leaf"></i></div>
       <h2 style="font-family: 'Playfair Display'; font-size: 2rem; margin-bottom: 1rem;">Naturepedia</h2>
-      <p style="color: var(--text-muted); margin-bottom: 2rem;">Accede con tu cuenta de Ocean Pay para sincronizar tus
+      <p style="color: var(--text-muted); margin-bottom: 2rem;">Accede con tu cuenta de Surface para sincronizar tus
         recursos.</p>
 
       <div id="loginForm" style="text-align: left; margin-bottom: 1.5rem;">
@@ -1283,7 +1283,7 @@
             style="width:100%; padding:1rem; border-radius:12px; background:rgba(255,255,255,0.03); border:1px solid var(--border); color:white; outline:none; margin-top:5px;">
         </div>
         <button class="btn-primary" id="connectBtn" onclick="performConnect()"><i class="fa-solid fa-plug"></i> Conectar
-          con Ocean Pay</button>
+          con Surface</button>
       </div>
 
       <p style="font-size:0.75rem; color:#444;">Tu progreso se guardará en la nube de Ocean & Wild Studios</p>
@@ -2271,7 +2271,7 @@
       btn.disabled = isBusy;
       btn.innerHTML = isBusy
         ? `<i class="fa-solid fa-circle-notch fa-spin"></i> ${text}`
-        : '<i class="fa-solid fa-plug"></i> Conectar con Ocean Pay';
+        : '<i class="fa-solid fa-plug"></i> Conectar con Surface';
     }
 
     function persistLibraryPrefs() {
@@ -2382,7 +2382,7 @@
       setBusyState(true, 'Conectando...');
 
       try {
-        const res = await fetch(`${API}/ocean-pay/login`, {
+        const res = await fetch(`${API}/surface/login`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username, password })
@@ -2392,7 +2392,7 @@
         if (data.token) {
           localStorage.setItem(STORAGE_KEYS.token, data.token);
           STATE.token = data.token;
-          showToast('Conexion establecida con Ocean Pay.', 'ok');
+          showToast('Conexion establecida con Surface.', 'ok');
           await startConnection();
         } else {
           showToast(data.error || 'No se pudo conectar.', 'err');
@@ -2409,7 +2409,7 @@
       if (isConnecting || !STATE.token) return;
 
       isConnecting = true;
-      const user = await api('/ocean-pay/user-info');
+      const user = await api('/surface/user-info');
 
       if (!user || user.error) {
         localStorage.removeItem(STORAGE_KEYS.token);
@@ -2425,7 +2425,7 @@
       STATE.nextPayment = null;
 
       // Check real subs
-      const subs = await api('/ocean-pay/subscriptions/me');
+      const subs = await api('/surface/subscriptions/me');
       if (subs && subs.length > 0) {
         const pass = subs.find((s) => isNaturePassActive(s));
         if (pass) {
@@ -2444,7 +2444,7 @@
     }
 
     async function showCardPicker() {
-      const res = await api('/ocean-pay/ecobooks/balance');
+      const res = await api('/surface/ecobooks/balance');
       if (res && res.cards) {
         const list = document.getElementById('cardList');
         list.innerHTML = res.cards.map(c => `
@@ -2542,7 +2542,7 @@
       }
 
       // We use ecobooks (EBS) for the sub
-      const res = await api('/ocean-pay/subscriptions/purchase', 'POST', {
+      const res = await api('/surface/subscriptions/purchase', 'POST', {
         projectId: 'Naturepedia',
         subName: 'Nature-Pass',
         price: 30,
@@ -2565,7 +2565,7 @@
 
     async function syncWallet() {
       if (!STATE.activeCard) return;
-      const res = await api(`/ocean-pay/ecobooks/balance?cardId=${STATE.activeCard.id}`);
+      const res = await api(`/surface/ecobooks/balance?cardId=${STATE.activeCard.id}`);
       if (res) {
         STATE.balance = res.balance;
         document.getElementById('balanceUi').textContent = Math.floor(res.balance);
@@ -2940,7 +2940,7 @@
         return;
       }
 
-      const res = await api('/ocean-pay/ecobooks/change', 'POST', {
+      const res = await api('/surface/ecobooks/change', 'POST', {
         amount: -finalPrice,
         cardId: STATE.activeCard.id,
         concept: `Compra: ${b.title}`
@@ -3085,7 +3085,7 @@
     async function rewardEffect() {
       const amt = 2;
       SOUNDS.playReward();
-      await api('/ocean-pay/ecobooks/change', 'POST', {
+      await api('/surface/ecobooks/change', 'POST', {
         amount: amt, cardId: STATE.activeCard.id, concept: `Lectura: ${STATE.activeBook.title}`
       });
       syncWallet();

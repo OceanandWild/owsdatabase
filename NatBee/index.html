@@ -455,8 +455,8 @@
   <canvas id="game"></canvas>
   <div id="bee-layer"></div>
 
-  <!-- Logout overlay button (shown after Ocean Pay auth) -->
-  <button id="btn-logout-overlay" title="Cerrar sesión de Ocean Pay">
+  <!-- Logout overlay button (shown after Surface auth) -->
+  <button id="btn-logout-overlay" title="Cerrar sesión de Surface">
     <span class="logout-icon">↩</span>
     <span>Cerrar sesión</span>
   </button>
@@ -464,7 +464,7 @@
   <!-- Toast notification container -->
   <div id="toast-container"></div>
 
-  <!-- Splash Screen with Ocean Pay credentials -->
+  <!-- Splash Screen with Surface credentials -->
   <div id="splash-screen">
     <div class="splash-container">
       <!-- Ripple rings -->
@@ -479,14 +479,14 @@
         <img src="build/natbee-icon.png" class="splash-icon" alt="NatBee Icon">
       </div>
 
-      <!-- Credentials Card / Ocean Pay Interface -->
+      <!-- Credentials Card / Surface Interface -->
       <div class="credentials-card" id="credentials-card">
         <!-- View 1: Input form -->
         <div id="view-inputs">
           <div class="credentials-header">
-            <span class="credentials-title">Credenciales de Ocean Pay</span>
+            <span class="credentials-title">Credenciales de Surface</span>
             <hr class="credentials-hr">
-            <span class="credentials-brand">Ocean Pay</span>
+            <span class="credentials-brand">Surface</span>
           </div>
           <div class="form-group">
             <label class="form-label">Usuario</label>
@@ -619,7 +619,7 @@
       lastPurchaseDay: '',
       boughtEggBoosters: [],
       username: '',
-      isOceanPayAuthed: false,
+      isSurfaceAuthed: false,
       weather: 'clear', // clear, rain, sunset
       weatherTimer: 0
     };
@@ -2125,7 +2125,7 @@
             lastPurchaseDay: state.lastPurchaseDay || "",
             boughtEggBoosters: state.boughtEggBoosters || [],
             username: state.username || "",
-            isOceanPayAuthed: state.isOceanPayAuthed || false,
+            isSurfaceAuthed: state.isSurfaceAuthed || false,
             weather: state.weather || 'clear',
             weatherTimer: state.weatherTimer || 0
           },
@@ -2165,7 +2165,7 @@
           state.lastPurchaseDay = saveData.state.lastPurchaseDay ?? "";
           state.boughtEggBoosters = saveData.state.boughtEggBoosters ?? [];
           state.username = saveData.state.username ?? "";
-          state.isOceanPayAuthed = saveData.state.isOceanPayAuthed ?? false;
+          state.isSurfaceAuthed = saveData.state.isSurfaceAuthed ?? false;
           state.weather = saveData.state.weather ?? 'clear';
           state.weatherTimer = saveData.state.weatherTimer ?? 0;
         }
@@ -6112,7 +6112,7 @@
 
       // Logout: clear auth flag then reload so all animations/state start completely fresh
       function doLogout() {
-        state.isOceanPayAuthed = false;
+        state.isSurfaceAuthed = false;
         state.username = '';
         saveGame();
         location.reload();
@@ -6121,7 +6121,7 @@
       const logoutBtn = document.getElementById('btn-logout-overlay');
       logoutBtn.addEventListener('click', doLogout);
 
-      if (state.isOceanPayAuthed) {
+      if (state.isSurfaceAuthed) {
         // Skip splash screen — already authenticated, just show logout button
         splash.classList.add('fade-out');
         logoutBtn.style.display = 'flex';
@@ -6166,7 +6166,7 @@
         btnSubmit.disabled = true;
 
         try {
-          const res = await fetch(OWS_API_BASE + '/ocean-pay/login', {
+          const res = await fetch(OWS_API_BASE + '/surface/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ username, password })
@@ -6193,7 +6193,7 @@
           choiceView.style.display = 'flex';
 
           const oceanUser = loginData.user?.username || username;
-          document.getElementById('username-question').innerText = `¿Quieres usar tu usuario de Ocean Pay "${oceanUser}" como tu usuario de NatBee, o prefieres colocar uno diferente?`;
+          document.getElementById('username-question').innerText = `¿Quieres usar tu usuario de Surface "${oceanUser}" como tu usuario de NatBee, o prefieres colocar uno diferente?`;
 
         } catch (err) {
           console.error(err);
@@ -6209,7 +6209,7 @@
         AudioFx.init();
         const oceanUser = loginData?.user?.username || 'Usuario';
         state.username = oceanUser;
-        state.isOceanPayAuthed = true;
+        state.isSurfaceAuthed = true;
         saveGame();
         showSuccessView();
       });
@@ -6229,7 +6229,7 @@
           return;
         }
         state.username = customUsername;
-        state.isOceanPayAuthed = true;
+        state.isSurfaceAuthed = true;
         saveGame();
         showSuccessView();
       });

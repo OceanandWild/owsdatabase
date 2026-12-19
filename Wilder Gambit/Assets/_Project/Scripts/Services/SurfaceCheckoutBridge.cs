@@ -14,14 +14,11 @@ namespace WilderGambit.Services
     /// muestra el ticket, valida saldo y topes, y el servidor debita. Después
     /// del cobro el artículo se entrega localmente (propiedad en PlayerPrefs)
     /// y el saldo en memoria se actualiza con el que devolvió Surface.
-    ///
-    /// El Pase de Halloween no usa este puente: se paga con Dulces y tiene su
-    /// propio flujo. El Pase de Temporada sí entra, con su endpoint de siempre.
     /// </summary>
     public static class SurfaceCheckoutBridge
     {
         public const string Origin = "Wilder Gambit";
-        public const string TokenPrefKey = "OceanPayToken";
+        public const string TokenPrefKey = "SurfaceToken";
         public const string TidesPrefKey = "PlayerTides";
 
         private const string PanelSettingsResource = "SurfaceUI/SurfaceCheckoutPanelSettings";
@@ -31,7 +28,7 @@ namespace WilderGambit.Services
         {
             get
             {
-                var svc = OceanPayService.Instance;
+                var svc = SurfaceService.Instance;
                 if (svc != null && !string.IsNullOrEmpty(svc.SavedToken)) return svc.SavedToken;
                 return PlayerPrefs.GetString(TokenPrefKey, "");
             }
@@ -132,14 +129,14 @@ namespace WilderGambit.Services
         private static IEnumerator SeasonPassRoutine(SurfacePurchaseRequest request,
             Action<SurfacePurchaseResult> done)
         {
-            var svc = OceanPayService.Instance;
+            var svc = SurfaceService.Instance;
             if (svc == null || !svc.IsLoggedIn)
             {
                 done(Failure("Iniciá sesión en Surface para pagar con Tides.", "NO_SESSION"));
                 yield break;
             }
 
-            OceanPayUser.SeasonPassPurchaseResponse resp = null;
+            SurfaceUser.SeasonPassPurchaseResponse resp = null;
             string error = null;
             yield return svc.BuySeasonPassAsync(r => resp = r, e => error = e);
 
@@ -180,7 +177,7 @@ namespace WilderGambit.Services
             if (string.Equals(result.currency, "TIDES", StringComparison.OrdinalIgnoreCase))
             {
                 int tides = (int)Mathf.Max(0, result.newBalance);
-                var svc = OceanPayService.Instance;
+                var svc = SurfaceService.Instance;
                 if (svc != null && svc.CurrentUser != null) svc.CurrentUser.tides = tides;
                 PlayerPrefs.SetInt(TidesPrefKey, tides);
                 PlayerPrefs.Save();

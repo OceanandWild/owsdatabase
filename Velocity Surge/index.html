@@ -4176,7 +4176,7 @@
                 return;
             }
 
-            startOceanPayTransaction(totalPrice, `${quantity}x Cofre ${type.toUpperCase()}`, () => {
+            startSurfaceTransaction(totalPrice, `${quantity}x Cofre ${type.toUpperCase()}`, () => {
                 GameData.voltBits -= totalPrice;
                 updateVoltBitsDisplay();
                 addChestToInventory(type, quantity);
@@ -4331,8 +4331,8 @@
             }
 
             if (offer?.remoteOffer) {
-                if (!oceanPayState?.token || oceanPayState?.linked !== true) {
-                    alert('Conecta Ocean Pay para comprar ofertas sincronizadas.');
+                if (!surfaceState?.token || surfaceState?.linked !== true) {
+                    alert('Conecta Surface para comprar ofertas sincronizadas.');
                     return;
                 }
                 if (!confirm(`¿Confirmar compra de ${offer.name} por ${offer.price} VoltBits?`)) return;
@@ -4343,7 +4343,7 @@
                             method: 'POST',
                             headers: {
                                 'Content-Type': 'application/json',
-                                'Authorization': `Bearer ${oceanPayState.token}`
+                                'Authorization': `Bearer ${surfaceState.token}`
                             },
                             body: JSON.stringify({ surface: 'project' })
                         },
@@ -4352,8 +4352,8 @@
                     );
                     const data = await res.json().catch(() => ({}));
                     if (res.status === 401 || res.status === 403) {
-                        clearOceanPaySession(true);
-                        updateOceanPayUI();
+                        clearSurfaceSession(true);
+                        updateSurfaceUI();
                         return;
                     }
                     if (!res.ok || !data?.success) {
@@ -4392,7 +4392,7 @@
             }
 
             if (GameData.voltBits < offer.price) { alert('No tienes suficientes VoltBits!'); return; }
-            startOceanPayTransaction(offer.price, `Oferta: ${offer.name}`, () => {
+            startSurfaceTransaction(offer.price, `Oferta: ${offer.name}`, () => {
                 GameData.voltBits -= offer.price;
                 applyOfferRewardsToGame(offer);
             });
@@ -4510,7 +4510,7 @@
 
         function resetEventMissionsManual() {
             if (GameData.voltBits >= GameData.missionResetCost) {
-                startOceanPayTransaction(GameData.missionResetCost, "Reset de Misiones", () => {
+                startSurfaceTransaction(GameData.missionResetCost, "Reset de Misiones", () => {
                     GameData.voltBits -= GameData.missionResetCost;
                     GameData.missionResetCost = Math.floor(GameData.missionResetCost * 1.5); // Accrue cost
                     updateVoltBitsDisplay();
@@ -5479,7 +5479,7 @@
             if (bitsGranted > 0) {
                 rewardText += `<div>+${bitsGranted} <canvas id="rewardCoin" width="20" height="20"></canvas></div>`;
             } else if (bits > 0) {
-                rewardText += `<div style="font-size:0.8rem;opacity:0.85;">Vincula Ocean Pay para reclamar +${bits} VoltBits</div>`;
+                rewardText += `<div style="font-size:0.8rem;opacity:0.85;">Vincula Surface para reclamar +${bits} VoltBits</div>`;
             }
 
             rewardEl.innerHTML = rewardText;
@@ -5978,21 +5978,21 @@
 
         let _voltBitsLoginNoticeTs = 0;
 
-        function isOceanPayLinkedForVoltBits() {
-            return typeof oceanPayState !== 'undefined'
-                && !!oceanPayState
-                && !!oceanPayState.token
-                && oceanPayState.linked === true;
+        function isSurfaceLinkedForVoltBits() {
+            return typeof surfaceState !== 'undefined'
+                && !!surfaceState
+                && !!surfaceState.token
+                && surfaceState.linked === true;
         }
 
         function canUseVoltBits(showNotice = false) {
-            const linked = isOceanPayLinkedForVoltBits();
+            const linked = isSurfaceLinkedForVoltBits();
             if (!linked && showNotice) {
                 const now = Date.now();
                 if (now - _voltBitsLoginNoticeTs > 2500) {
                     _voltBitsLoginNoticeTs = now;
                     if (typeof showNotification === 'function') {
-                        showNotification('Inicia sesion con Ocean Pay para ver y obtener VoltBits.');
+                        showNotification('Inicia sesion con Surface para ver y obtener VoltBits.');
                     }
                 }
             }
@@ -6010,7 +6010,7 @@
         function updateVoltBitsDisplay() {
             const amountEl = document.getElementById('voltBitsAmount');
             const iconEl = document.getElementById('voltBitIcon');
-            const linked = isOceanPayLinkedForVoltBits();
+            const linked = isSurfaceLinkedForVoltBits();
 
             if (amountEl) {
                 if (linked) {
@@ -6023,14 +6023,14 @@
                     amountEl.style.textDecoration = 'none';
                     amountEl.onclick = null;
                 } else {
-                    amountEl.textContent = 'Inicia sesion en Ocean Pay';
+                    amountEl.textContent = 'Inicia sesion en Surface';
                     amountEl.style.fontSize = '0.68rem';
                     amountEl.style.letterSpacing = '0.4px';
                     amountEl.style.opacity = '0.9';
-                    amountEl.title = 'Para ver y obtener VoltBits debes iniciar sesion con tu cuenta de Ocean Pay.';
+                    amountEl.title = 'Para ver y obtener VoltBits debes iniciar sesion con tu cuenta de Surface.';
                     amountEl.style.cursor = 'pointer';
                     amountEl.style.textDecoration = 'underline';
-                    amountEl.onclick = () => openOceanPayLinkFromBalance();
+                    amountEl.onclick = () => openSurfaceLinkFromBalance();
                 }
             }
 
@@ -6047,13 +6047,13 @@
             }
         }
 
-        function openOceanPayLinkFromBalance() {
-            if (typeof oceanPayState === 'undefined' || !oceanPayState) return;
-            oceanPayState.amount = 0;
-            oceanPayState.concept = 'Vincular cuenta Ocean Pay';
-            oceanPayState.onSuccess = null;
-            if (typeof updateOceanPayUI === 'function') updateOceanPayUI();
-            const modal = document.getElementById('oceanPayIntegratedModal');
+        function openSurfaceLinkFromBalance() {
+            if (typeof surfaceState === 'undefined' || !surfaceState) return;
+            surfaceState.amount = 0;
+            surfaceState.concept = 'Vincular cuenta Surface';
+            surfaceState.onSuccess = null;
+            if (typeof updateSurfaceUI === 'function') updateSurfaceUI();
+            const modal = document.getElementById('surfaceIntegratedModal');
             if (modal) modal.style.display = 'flex';
         }
 
@@ -6369,7 +6369,7 @@
             const ownedCards = GameData.characterCards[charId] || 0;
 
             if (GameData.voltBits >= cost && ownedCards >= cardCost && level < 10) {
-                startOceanPayTransaction(cost, `Mejora de ${char.name} (NVL ${level + 1})`, () => {
+                startSurfaceTransaction(cost, `Mejora de ${char.name} (NVL ${level + 1})`, () => {
                     GameData.voltBits -= cost;
                     GameData.characterCards[charId] -= cardCost;
                     GameData.characterLevels[charId] = level + 1;
@@ -7818,7 +7818,7 @@
         function tryUnlockCharacter(id) {
             const char = CHARACTERS[id];
             if (GameData.voltBits >= char.price) {
-                startOceanPayTransaction(char.price, `Desbloqueo de ${char.name}`, () => {
+                startSurfaceTransaction(char.price, `Desbloqueo de ${char.name}`, () => {
                     GameData.voltBits -= char.price;
                     GameData.unlockedCharacters.push(id);
                     saveGame();
@@ -11764,7 +11764,7 @@
                 if (grantVoltBits(1000, true, 'Subida de nivel')) {
                     showNotification(`¡NIVEL ALCANZADO: ${GameData.level}! +1000 VoltBits`);
                 } else {
-                    showNotification(`¡NIVEL ALCANZADO: ${GameData.level}! Vincula Ocean Pay para reclamar VoltBits.`);
+                    showNotification(`¡NIVEL ALCANZADO: ${GameData.level}! Vincula Surface para reclamar VoltBits.`);
                 }
             }
             saveGame();
@@ -11818,9 +11818,9 @@
         // Iniciar
         updatePlayerLevelDisplay();
 
-        // --- OCEAN PAY INTEGRATION ---
-        // --- OCEAN PAY INTEGRATED INTEGRATION ---
-        let oceanPayState = {
+        // --- SURFACE INTEGRATION ---
+        // --- SURFACE INTEGRATED INTEGRATION ---
+        let surfaceState = {
             token: localStorage.getItem('opToken'),
             user: JSON.parse(localStorage.getItem('opUser') || 'null'),
             linked: (localStorage.getItem('opLinked') === '1') && !!localStorage.getItem('opToken'),
@@ -11830,11 +11830,11 @@
             onSuccess: null
         };
 
-        function clearOceanPaySession(notify = false) {
-            oceanPayState.token = null;
-            oceanPayState.user = null;
-            oceanPayState.linked = false;
-            oceanPayState.lastSyncAt = 0;
+        function clearSurfaceSession(notify = false) {
+            surfaceState.token = null;
+            surfaceState.user = null;
+            surfaceState.linked = false;
+            surfaceState.lastSyncAt = 0;
             try {
                 localStorage.removeItem('opToken');
                 localStorage.removeItem('opUser');
@@ -11842,17 +11842,17 @@
             } catch (_) { }
             updateVoltBitsDisplay();
             if (notify && typeof showNotification === 'function') {
-                showNotification('Sesion de Ocean Pay expirada. Inicia sesion nuevamente.');
+                showNotification('Sesion de Surface expirada. Inicia sesion nuevamente.');
             }
         }
 
-        async function syncOceanPayLinkState() {
-            if (!oceanPayState.token) {
-                oceanPayState.linked = false;
+        async function syncSurfaceLinkState() {
+            if (!surfaceState.token) {
+                surfaceState.linked = false;
                 updateVoltBitsDisplay();
                 return false;
             }
-            const wasLinked = oceanPayState.linked;
+            const wasLinked = surfaceState.linked;
 
             const cardList = document.getElementById('opCardList');
             if (cardList) {
@@ -11860,65 +11860,65 @@
             }
 
             try {
-                const res = await fetch('https://owsdatabase.onrender.com/ocean-pay/me', {
-                    headers: { 'Authorization': `Bearer ${oceanPayState.token}` }
+                const res = await fetch('https://owsdatabase.onrender.com/surface/me', {
+                    headers: { 'Authorization': `Bearer ${surfaceState.token}` }
                 });
                 const data = await res.json();
 
                 if (res.status === 401 || res.status === 403) {
-                    clearOceanPaySession(true);
+                    clearSurfaceSession(true);
                     return false;
                 }
                 if (!res.ok || !Array.isArray(data.cards)) {
-                    oceanPayState.linked = wasLinked;
+                    surfaceState.linked = wasLinked;
                     updateVoltBitsDisplay();
                     return wasLinked;
                 }
 
                 if (data.user && typeof data.user === 'object') {
-                    oceanPayState.user = data.user;
+                    surfaceState.user = data.user;
                     localStorage.setItem('opUser', JSON.stringify(data.user));
                 }
 
                 const primary = data.cards.find(c => c.is_primary) || data.cards[0];
                 const primaryBalance = Math.floor(primary?.balances?.voltbit || 0);
                 GameData.voltBits = primaryBalance;
-                oceanPayState.linked = true;
-                oceanPayState.lastSyncAt = Date.now();
+                surfaceState.linked = true;
+                surfaceState.lastSyncAt = Date.now();
                 localStorage.setItem('opLinked', '1');
                 updateVoltBitsDisplay();
                 saveGame();
                 return true;
             } catch (_) {
-                oceanPayState.linked = wasLinked;
+                surfaceState.linked = wasLinked;
                 updateVoltBitsDisplay();
                 return wasLinked;
             }
         }
 
-        window.disconnectOceanPay = function disconnectOceanPay() {
-            clearOceanPaySession(false);
-            updateOceanPayUI();
+        window.disconnectSurface = function disconnectSurface() {
+            clearSurfaceSession(false);
+            updateSurfaceUI();
         };
 
-        async function startOceanPayTransaction(amount, concept, onSuccess) {
-            oceanPayState.amount = amount;
-            oceanPayState.concept = concept;
-            oceanPayState.onSuccess = onSuccess;
+        async function startSurfaceTransaction(amount, concept, onSuccess) {
+            surfaceState.amount = amount;
+            surfaceState.concept = concept;
+            surfaceState.onSuccess = onSuccess;
 
-            updateOceanPayUI();
-            document.getElementById('oceanPayIntegratedModal').style.display = 'flex';
+            updateSurfaceUI();
+            document.getElementById('surfaceIntegratedModal').style.display = 'flex';
         }
 
-        function updateOceanPayUI() {
+        function updateSurfaceUI() {
             const loginSection = document.getElementById('opLoginSection');
             const checkoutSection = document.getElementById('opCheckoutSection');
 
-            document.getElementById('opCheckoutAmount').textContent = oceanPayState.amount;
-            document.getElementById('opCheckoutConcept').textContent = oceanPayState.concept;
+            document.getElementById('opCheckoutAmount').textContent = surfaceState.amount;
+            document.getElementById('opCheckoutConcept').textContent = surfaceState.concept;
 
-            if (!oceanPayState.token) {
-                oceanPayState.linked = false;
+            if (!surfaceState.token) {
+                surfaceState.linked = false;
                 loginSection.style.display = 'flex';
                 checkoutSection.style.display = 'none';
                 showOpSubTab('credentials');
@@ -11926,8 +11926,8 @@
             } else {
                 loginSection.style.display = 'none';
                 checkoutSection.style.display = 'flex';
-                document.getElementById('opWelcomeUser').textContent = `Hola, ${(oceanPayState.user && oceanPayState.user.username) ? oceanPayState.user.username : 'Jugador'}`;
-                loadOceanPayCards();
+                document.getElementById('opWelcomeUser').textContent = `Hola, ${(surfaceState.user && surfaceState.user.username) ? surfaceState.user.username : 'Jugador'}`;
+                loadSurfaceCards();
             }
         }
 
@@ -11951,21 +11951,21 @@
             msg.textContent = '';
 
             try {
-                const res = await fetch('https://owsdatabase.onrender.com/ocean-pay/login', {
+                const res = await fetch('https://owsdatabase.onrender.com/surface/login', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username: user, password: pass })
                 });
                 const data = await res.json();
                 if (data.success) {
-                    oceanPayState.token = data.token;
-                    oceanPayState.user = data.user;
-                    oceanPayState.linked = true;
+                    surfaceState.token = data.token;
+                    surfaceState.user = data.user;
+                    surfaceState.linked = true;
                     localStorage.setItem('opToken', data.token);
                     localStorage.setItem('opUser', JSON.stringify(data.user));
                     localStorage.setItem('opLinked', '1');
-                    updateOceanPayUI();
-                    syncOceanPayLinkState();
+                    updateSurfaceUI();
+                    syncSurfaceLinkState();
                 } else {
                     msg.textContent = data.error || 'Fallo en la conexión';
                 }
@@ -11990,24 +11990,24 @@
             btn.textContent = 'PROCESANDO...';
 
             try {
-                const res = await fetch('https://owsdatabase.onrender.com/ocean-pay/direct-card-pay', {
+                const res = await fetch('https://owsdatabase.onrender.com/surface/direct-card-pay', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         cardNumber: num,
                         cvv: cvv,
                         expiryDate: exp,
-                        amount: oceanPayState.amount,
+                        amount: surfaceState.amount,
                         currency: 'voltbit',
-                        concepto: oceanPayState.concept,
+                        concepto: surfaceState.concept,
                         origen: 'Velocity Surge'
                     })
                 });
                 const data = await res.json();
                 if (data.success) {
-                    if (oceanPayState.onSuccess) oceanPayState.onSuccess();
+                    if (surfaceState.onSuccess) surfaceState.onSuccess();
                     showNotification('¡PAGO EXITOSO!');
-                    closeOceanPay();
+                    closeSurface();
                 } else {
                     msg.textContent = data.error;
                 }
@@ -12019,10 +12019,10 @@
             }
         }
 
-        async function loadOceanPayCards() {
+        async function loadSurfaceCards() {
             const cardList = document.getElementById('opCardList');
-            if (!oceanPayState.token) {
-                oceanPayState.linked = false;
+            if (!surfaceState.token) {
+                surfaceState.linked = false;
                 updateVoltBitsDisplay();
                 cardList.innerHTML = '<p style="color:#888;">Inicia sesion para ver tu saldo.</p>';
                 return;
@@ -12030,22 +12030,22 @@
             cardList.innerHTML = '<p style="color:var(--accent-cyan); font-family:Orbitron; font-size:0.8rem;">CARGANDO TARJETAS...</p>';
 
             try {
-                const res = await fetch('https://owsdatabase.onrender.com/ocean-pay/me', {
-                    headers: { 'Authorization': `Bearer ${oceanPayState.token}` }
+                const res = await fetch('https://owsdatabase.onrender.com/surface/me', {
+                    headers: { 'Authorization': `Bearer ${surfaceState.token}` }
                 });
                 const data = await res.json();
                 if (res.status === 401 || res.status === 403) {
-                    clearOceanPaySession(true);
-                    updateOceanPayUI();
+                    clearSurfaceSession(true);
+                    updateSurfaceUI();
                     return;
                 }
                 if (Array.isArray(data.cards)) {
                     if (data.user && typeof data.user === 'object') {
-                        oceanPayState.user = data.user;
+                        surfaceState.user = data.user;
                         localStorage.setItem('opUser', JSON.stringify(data.user));
                     }
-                    oceanPayState.linked = true;
-                    oceanPayState.lastSyncAt = Date.now();
+                    surfaceState.linked = true;
+                    surfaceState.lastSyncAt = Date.now();
                     localStorage.setItem('opLinked', '1');
                     cardList.innerHTML = '';
                     let hasPrimary = false;
@@ -12083,39 +12083,39 @@
         }
 
         async function confirmOpPayment(cardId, currentBalance) {
-            if (currentBalance < oceanPayState.amount) {
+            if (currentBalance < surfaceState.amount) {
                 alert('Saldo insuficiente en esta tarjeta.');
                 return;
             }
 
-            if (!confirm(`¿Confirmar pago de ${oceanPayState.amount} VoltBits?`)) return;
+            if (!confirm(`¿Confirmar pago de ${surfaceState.amount} VoltBits?`)) return;
 
-            document.getElementById('oceanPayIntegratedModal').style.display = 'none';
-            document.getElementById('oceanPayLoader').style.display = 'flex';
+            document.getElementById('surfaceIntegratedModal').style.display = 'none';
+            document.getElementById('surfaceLoader').style.display = 'flex';
 
             try {
-                const res = await fetch('https://owsdatabase.onrender.com/ocean-pay/currency/change', {
+                const res = await fetch('https://owsdatabase.onrender.com/surface/currency/change', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${oceanPayState.token}`
+                        'Authorization': `Bearer ${surfaceState.token}`
                     },
                     body: JSON.stringify({
                         cardId: cardId,
-                        amount: -oceanPayState.amount,
+                        amount: -surfaceState.amount,
                         currency: 'voltbit',
-                        concepto: oceanPayState.concept,
+                        concepto: surfaceState.concept,
                         origen: 'Velocity Surge'
                     })
                 });
                 const data = await res.json();
                 if (res.status === 401 || res.status === 403) {
-                    clearOceanPaySession(true);
-                    updateOceanPayUI();
+                    clearSurfaceSession(true);
+                    updateSurfaceUI();
                     return;
                 }
                 if (data.success) {
-                    if (oceanPayState.onSuccess) oceanPayState.onSuccess();
+                    if (surfaceState.onSuccess) surfaceState.onSuccess();
                     showNotification('¡PAGO EXITOSO!');
                 } else {
                     alert('Error: ' + data.error);
@@ -12123,13 +12123,13 @@
             } catch (e) {
                 alert('Error de conexión');
             } finally {
-                document.getElementById('oceanPayLoader').style.display = 'none';
-                closeOceanPay();
+                document.getElementById('surfaceLoader').style.display = 'none';
+                closeSurface();
             }
         }
 
-        window.closeOceanPay = function () {
-            const modal = document.getElementById('oceanPayIntegratedModal');
+        window.closeSurface = function () {
+            const modal = document.getElementById('surfaceIntegratedModal');
             if (modal) modal.style.display = 'none';
         };
     
@@ -12678,7 +12678,7 @@
                 <div style="margin-bottom:6px;">+${cards} tarjetas</div>
                 ${bitsGranted > 0
                         ? `<div style="display:flex;align-items:center;justify-content:center;gap:8px;">+${bitsGranted} <canvas id="rewardCoin" width="20" height="20"></canvas></div>`
-                        : `<div style="font-size:0.8rem;opacity:0.85;">Vincula Ocean Pay para reclamar +${bits} VoltBits</div>`
+                        : `<div style="font-size:0.8rem;opacity:0.85;">Vincula Surface para reclamar +${bits} VoltBits</div>`
                     }
             `;
                 if (bitsGranted > 0) {
@@ -12850,7 +12850,7 @@
 
         async function markProjectCommercePurchaseClaimed(purchaseId) {
             const id = Number(purchaseId || 0);
-            if (!id || !oceanPayState?.token || oceanPayState?.linked !== true) return false;
+            if (!id || !surfaceState?.token || surfaceState?.linked !== true) return false;
             try {
                 const res = await fetchWithTimeoutAndRetry(
                     `https://owsdatabase.onrender.com/project-commerce/${encodeURIComponent(VS_PROJECT_SLUG)}/purchases/claim`,
@@ -12858,7 +12858,7 @@
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
-                            'Authorization': `Bearer ${oceanPayState.token}`
+                            'Authorization': `Bearer ${surfaceState.token}`
                         },
                         body: JSON.stringify({ purchase_ids: [id] })
                     },
@@ -12866,8 +12866,8 @@
                     12000
                 );
                 if (res.status === 401 || res.status === 403) {
-                    clearOceanPaySession(true);
-                    updateOceanPayUI();
+                    clearSurfaceSession(true);
+                    updateSurfaceUI();
                     return false;
                 }
                 const data = await res.json().catch(() => ({}));
@@ -12924,7 +12924,7 @@
             try {
                 const res = await fetchWithTimeoutAndRetry(`https://owsdatabase.onrender.com/project-commerce/${encodeURIComponent(VS_PROJECT_SLUG)}/offers?surface=project`, {
                     method: 'GET',
-                    headers: oceanPayState?.token ? { Authorization: `Bearer ${oceanPayState.token}` } : {}
+                    headers: surfaceState?.token ? { Authorization: `Bearer ${surfaceState.token}` } : {}
                 }, 1, 12000);
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok || !data?.success || !Array.isArray(data?.offers)) return;
@@ -12939,7 +12939,7 @@
         }
 
         async function syncProjectCommerceClaims() {
-            if (!oceanPayState?.token || oceanPayState?.linked !== true) return;
+            if (!surfaceState?.token || surfaceState?.linked !== true) return;
             try {
                 const res = await fetchWithTimeoutAndRetry(
                     `https://owsdatabase.onrender.com/project-commerce/${encodeURIComponent(VS_PROJECT_SLUG)}/purchases/claim`,
@@ -12947,7 +12947,7 @@
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
-                            'Authorization': `Bearer ${oceanPayState.token}`
+                            'Authorization': `Bearer ${surfaceState.token}`
                         },
                         body: JSON.stringify({})
                     },
@@ -12956,8 +12956,8 @@
                 );
                 const data = await res.json().catch(() => ({}));
                 if (res.status === 401 || res.status === 403) {
-                    clearOceanPaySession(true);
-                    updateOceanPayUI();
+                    clearSurfaceSession(true);
+                    updateSurfaceUI();
                     return;
                 }
                 const claimed = Array.isArray(data?.claimed) ? data.claimed : [];
@@ -13091,7 +13091,7 @@
 
         async function flushPendingVoltBitCredits({ silent = true } = {}) {
             if (voltbitSyncState.flushing) return false;
-            if (!oceanPayState || !oceanPayState.token || oceanPayState.linked !== true) return false;
+            if (!surfaceState || !surfaceState.token || surfaceState.linked !== true) return false;
             if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
 
             let queue = readPendingVoltBitCredits();
@@ -13101,11 +13101,11 @@
             try {
                 while (queue.length > 0) {
                     const next = queue[0];
-                    const res = await fetchWithTimeoutAndRetry('https://owsdatabase.onrender.com/ocean-pay/currency/change', {
+                    const res = await fetchWithTimeoutAndRetry('https://owsdatabase.onrender.com/surface/currency/change', {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
-                            'Authorization': `Bearer ${oceanPayState.token}`
+                            'Authorization': `Bearer ${surfaceState.token}`
                         },
                         body: JSON.stringify({
                             amount: next.amount,
@@ -13119,19 +13119,19 @@
                     try { data = await res.json(); } catch (_) { }
 
                     if (res.status === 401 || res.status === 403) {
-                        clearOceanPaySession(true);
+                        clearSurfaceSession(true);
                         break;
                     }
                     if (!res.ok || !data.success) {
                         if (!silent && typeof showNotification === 'function') {
-                            showNotification('No se pudo sincronizar saldo con Ocean Pay. Se reintentara automaticamente.');
+                            showNotification('No se pudo sincronizar saldo con Surface. Se reintentara automaticamente.');
                         }
                         break;
                     }
 
                     queue.shift();
                     writePendingVoltBitCredits(queue);
-                    oceanPayState.lastSyncAt = Date.now();
+                    surfaceState.lastSyncAt = Date.now();
                 }
 
                 if (queue.length === 0) {
@@ -13165,39 +13165,39 @@
             return true;
         };
 
-        syncOceanPayLinkState = async function syncOceanPayLinkStatePatched() {
-            if (!oceanPayState.token) {
-                oceanPayState.linked = false;
+        syncSurfaceLinkState = async function syncSurfaceLinkStatePatched() {
+            if (!surfaceState.token) {
+                surfaceState.linked = false;
                 updateVoltBitsDisplay();
                 return false;
             }
-            const wasLinked = oceanPayState.linked;
+            const wasLinked = surfaceState.linked;
             const cardList = document.getElementById('opCardList');
             if (cardList) {
                 cardList.innerHTML = '<p style="color:var(--accent-cyan); font-family:Orbitron; font-size:0.8rem;">VALIDANDO SESION...</p>';
             }
             try {
-                const res = await fetchWithTimeoutAndRetry('https://owsdatabase.onrender.com/ocean-pay/me', {
-                    headers: { 'Authorization': `Bearer ${oceanPayState.token}` }
+                const res = await fetchWithTimeoutAndRetry('https://owsdatabase.onrender.com/surface/me', {
+                    headers: { 'Authorization': `Bearer ${surfaceState.token}` }
                 }, 1, 12000);
                 const data = await res.json();
                 if (res.status === 401 || res.status === 403) {
-                    clearOceanPaySession(true);
+                    clearSurfaceSession(true);
                     return false;
                 }
                 if (!res.ok || !Array.isArray(data.cards)) {
-                    oceanPayState.linked = wasLinked;
+                    surfaceState.linked = wasLinked;
                     updateVoltBitsDisplay();
                     return wasLinked;
                 }
 
                 if (data.user && typeof data.user === 'object') {
-                    oceanPayState.user = data.user;
+                    surfaceState.user = data.user;
                     localStorage.setItem('opUser', JSON.stringify(data.user));
                 }
 
-                oceanPayState.linked = true;
-                oceanPayState.lastSyncAt = Date.now();
+                surfaceState.linked = true;
+                surfaceState.lastSyncAt = Date.now();
                 localStorage.setItem('opLinked', '1');
 
                 await flushPendingVoltBitCredits({ silent: true });
@@ -13213,7 +13213,7 @@
                 updateVoltBitsDisplay();
                 return true;
             } catch (_) {
-                oceanPayState.linked = wasLinked;
+                surfaceState.linked = wasLinked;
                 updateVoltBitsDisplay();
                 return wasLinked;
             }
@@ -13237,7 +13237,7 @@
             btn.textContent = 'CONECTANDO...';
             msg.textContent = '';
             try {
-                const res = await fetchWithTimeoutAndRetry('https://owsdatabase.onrender.com/ocean-pay/login', {
+                const res = await fetchWithTimeoutAndRetry('https://owsdatabase.onrender.com/surface/login', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username: user, password: pass })
@@ -13247,61 +13247,61 @@
                     msg.textContent = data.error || `Error de acceso (${res.status})`;
                     return;
                 }
-                oceanPayState.token = data.token;
-                oceanPayState.user = data.user;
-                oceanPayState.linked = true;
+                surfaceState.token = data.token;
+                surfaceState.user = data.user;
+                surfaceState.linked = true;
                 localStorage.setItem('opToken', data.token);
                 localStorage.setItem('opUser', JSON.stringify(data.user));
                 localStorage.setItem('opLinked', '1');
-                updateOceanPayUI();
-                syncOceanPayLinkState();
+                updateSurfaceUI();
+                syncSurfaceLinkState();
             } catch (e) {
-                msg.textContent = navigator.onLine ? 'No se pudo conectar con Ocean Pay.' : 'Sin conexion a internet.';
+                msg.textContent = navigator.onLine ? 'No se pudo conectar con Surface.' : 'Sin conexion a internet.';
             } finally {
                 btn.disabled = false;
                 btn.textContent = 'ENTRAR';
             }
         };
 
-        loadOceanPayCards = async function loadOceanPayCardsPatched() {
+        loadSurfaceCards = async function loadSurfaceCardsPatched() {
             const cardList = document.getElementById('opCardList');
-            const wasLinked = oceanPayState.linked;
-            if (!oceanPayState.token) {
-                oceanPayState.linked = false;
+            const wasLinked = surfaceState.linked;
+            if (!surfaceState.token) {
+                surfaceState.linked = false;
                 updateVoltBitsDisplay();
                 cardList.innerHTML = '<p style="color:#888;">Inicia sesion para ver tu saldo.</p>';
                 return;
             }
             cardList.innerHTML = '<p style="color:var(--accent-cyan); font-family:Orbitron; font-size:0.8rem;">CARGANDO TARJETAS...</p>';
             try {
-                const res = await fetchWithTimeoutAndRetry('https://owsdatabase.onrender.com/ocean-pay/me', {
-                    headers: { 'Authorization': `Bearer ${oceanPayState.token}` }
+                const res = await fetchWithTimeoutAndRetry('https://owsdatabase.onrender.com/surface/me', {
+                    headers: { 'Authorization': `Bearer ${surfaceState.token}` }
                 }, 1, 12000);
                 const data = await res.json();
                 if (res.status === 401 || res.status === 403) {
-                    clearOceanPaySession(true);
-                    updateOceanPayUI();
+                    clearSurfaceSession(true);
+                    updateSurfaceUI();
                     return;
                 }
                 if (!res.ok) {
                     cardList.innerHTML = `<p style="color:#ff8080;">Error al cargar tarjetas (${res.status})</p>`;
-                    oceanPayState.linked = wasLinked;
+                    surfaceState.linked = wasLinked;
                     updateVoltBitsDisplay();
                     return;
                 }
                 if (!Array.isArray(data.cards) || data.cards.length === 0) {
-                    oceanPayState.linked = true;
-                    oceanPayState.lastSyncAt = Date.now();
+                    surfaceState.linked = true;
+                    surfaceState.lastSyncAt = Date.now();
                     updateVoltBitsDisplay();
                     cardList.innerHTML = '<p style="color:#888;">No tienes tarjetas vinculadas.</p>';
                     return;
                 }
                 if (data.user && typeof data.user === 'object') {
-                    oceanPayState.user = data.user;
+                    surfaceState.user = data.user;
                     localStorage.setItem('opUser', JSON.stringify(data.user));
                 }
-                oceanPayState.linked = true;
-                oceanPayState.lastSyncAt = Date.now();
+                surfaceState.linked = true;
+                surfaceState.lastSyncAt = Date.now();
                 localStorage.setItem('opLinked', '1');
                 await flushPendingVoltBitCredits({ silent: true });
                 await syncProjectCommerceClaims();
@@ -13337,54 +13337,54 @@
                     saveGame();
                 }
             } catch (e) {
-                oceanPayState.linked = wasLinked;
+                surfaceState.linked = wasLinked;
                 updateVoltBitsDisplay();
                 cardList.innerHTML = navigator.onLine
-                    ? '<p style="color:#ff8080;">No se pudo conectar con Ocean Pay.</p>'
+                    ? '<p style="color:#ff8080;">No se pudo conectar con Surface.</p>'
                     : '<p style="color:#ff8080;">Sin conexion.</p>';
             }
         };
 
         confirmOpPayment = async function confirmOpPaymentPatched(cardId, currentBalance) {
-            if (currentBalance < oceanPayState.amount) {
+            if (currentBalance < surfaceState.amount) {
                 alert('Saldo insuficiente en esta tarjeta.');
                 return;
             }
-            if (!confirm(`¿Confirmar pago de ${oceanPayState.amount} VoltBits?`)) return;
-            document.getElementById('oceanPayIntegratedModal').style.display = 'none';
-            document.getElementById('oceanPayLoader').style.display = 'flex';
+            if (!confirm(`¿Confirmar pago de ${surfaceState.amount} VoltBits?`)) return;
+            document.getElementById('surfaceIntegratedModal').style.display = 'none';
+            document.getElementById('surfaceLoader').style.display = 'flex';
             try {
-                const res = await fetchWithTimeoutAndRetry('https://owsdatabase.onrender.com/ocean-pay/currency/change', {
+                const res = await fetchWithTimeoutAndRetry('https://owsdatabase.onrender.com/surface/currency/change', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${oceanPayState.token}`
+                        'Authorization': `Bearer ${surfaceState.token}`
                     },
                     body: JSON.stringify({
                         cardId: cardId,
-                        amount: -oceanPayState.amount,
+                        amount: -surfaceState.amount,
                         currency: 'voltbit',
-                        concepto: oceanPayState.concept,
+                        concepto: surfaceState.concept,
                         origen: 'Velocity Surge'
                     })
                 }, 2, 15000);
                 const data = await res.json();
                 if (res.status === 401 || res.status === 403) {
-                    clearOceanPaySession(true);
-                    updateOceanPayUI();
+                    clearSurfaceSession(true);
+                    updateSurfaceUI();
                     return;
                 }
                 if (!res.ok || !data.success) {
                     alert('Error de pago: ' + (data.error || `HTTP ${res.status}`));
                     return;
                 }
-                if (oceanPayState.onSuccess) oceanPayState.onSuccess();
+                if (surfaceState.onSuccess) surfaceState.onSuccess();
                 showNotification('¡PAGO EXITOSO!');
             } catch (e) {
-                alert(navigator.onLine ? 'Error de conexion con Ocean Pay.' : 'Sin conexion a internet.');
+                alert(navigator.onLine ? 'Error de conexion con Surface.' : 'Sin conexion a internet.');
             } finally {
-                document.getElementById('oceanPayLoader').style.display = 'none';
-                closeOceanPay();
+                document.getElementById('surfaceLoader').style.display = 'none';
+                closeSurface();
             }
         };
     })();
@@ -13903,7 +13903,7 @@
                 'missionsScreen',
                 'resultsScreen',
                 'economyScreen',
-                'oceanPaySection',
+                'surfaceSection',
                 'sandboxScreen'
             ];
             allScreens.forEach(id => {
@@ -16267,8 +16267,8 @@
         if (mapBackBtn) mapBackBtn.onclick = showModeSelect;
         renderCharacters();
         updateVoltBitsDisplay();
-        if (oceanPayState.token) {
-            syncOceanPayLinkState();
+        if (surfaceState.token) {
+            syncSurfaceLinkState();
         }
         if (VS_DEV_EVENT_TEST_ENABLED) {
             setTimeout(() => {
@@ -16287,8 +16287,8 @@
     })();
 </script>
 </body>
-<!-- Ocean Pay UI Elements -->
-<div id="oceanPayLoader"
+<!-- Surface UI Elements -->
+<div id="surfaceLoader"
     style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.95); z-index:9999; flex-direction:column; align-items:center; justify-content:center;">
     <div
         style="font-family:'Orbitron'; color:var(--accent-cyan); font-size:1.5rem; margin-bottom:20px; letter-spacing: 2px;">
@@ -16296,13 +16296,13 @@
     <div
         style="border: 4px solid rgba(0, 229, 255, 0.1); border-top: 4px solid var(--accent-cyan); border-radius: 50%; width: 60px; height: 60px; animation: spin 1s linear infinite;">
     </div>
-    <p style="color:#888; margin-top:20px; font-family:'Orbitron'; font-size: 0.8rem;">Conectando con Ocean Pay Secure
+    <p style="color:#888; margin-top:20px; font-family:'Orbitron'; font-size: 0.8rem;">Conectando con Surface Secure
         Gateway</p>
     
 </div>
 
-<!-- Integrated Ocean Pay Modal -->
-<div id="oceanPayIntegratedModal"
+<!-- Integrated Surface Modal -->
+<div id="surfaceIntegratedModal"
     style="display:none; position:fixed; inset:0; z-index:10000; background:rgba(0,0,0,0.9); align-items:center; justify-content:center; flex-direction: column; font-family:'Rajdhani', sans-serif;">
     <div
         style="width:100%; max-width:450px; background: #0a0a1a; border-radius: 20px; border: 2px solid var(--accent-cyan); padding: 2.5rem; position: relative; box-shadow: 0 0 80px rgba(0, 247, 255, 0.3); overflow:hidden;">
@@ -16311,7 +16311,7 @@
             style="position:absolute; top:-50px; left:-50px; width:150px; height:150px; background:var(--accent-cyan); filter:blur(100px); opacity:0.2; pointer-events:none;">
         </div>
 
-        <button onclick="closeOceanPay()"
+        <button onclick="closeSurface()"
             style="position:absolute; top:20px; right:20px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); color:white; width: 35px; height: 35px; border-radius: 50%; display:flex; align-items:center; justify-content:center; cursor:pointer; font-weight:bold; transition:all 0.2s; z-index:10;">✕</button>
 
         <div style="text-align:center; margin-bottom:2.5rem;">
@@ -16383,7 +16383,7 @@
                 style="background:rgba(0, 247, 255, 0.05); padding:1.2rem; border-radius:15px; border:1px solid rgba(0, 247, 255, 0.2);">
                 <div style="display:flex; justify-content:space-between; align-items:center;">
                     <p id="opWelcomeUser" style="color:var(--accent-cyan); font-weight:bold; font-size:0.9rem;"></p>
-                    <button onclick="disconnectOceanPay();"
+                    <button onclick="disconnectSurface();"
                         style="background:transparent; border:none; color:#666; font-size:0.7rem; cursor:pointer; text-decoration:underline;">Cambiar
                         Usuario</button>
                 </div>

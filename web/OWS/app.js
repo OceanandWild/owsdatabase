@@ -19,9 +19,9 @@ var API_BASE = resolveOwsApiBase();
 // Proyectos de lanzamientos (los lee también library.js como releasesCache)
 var releasesCache = [];
 
-// Claves compatibles con Surface / Ocean Pay y el resto del ecosistema
-const TOKEN_KEY = 'ocean_pay_token';
-const USER_KEY = 'ocean_pay_user';
+// Claves compartidas con el resto del ecosistema OWS
+const TOKEN_KEY = 'surface_token';
+const USER_KEY = 'surface_user';
 const OWS_SETUP_DONE_KEY = 'ows_setup_done_v1';
 const OWS_SETTINGS_KEY = 'ows_settings_v1';
 const OWS_ADMIN_USERNAME = 'oceanandwild';
@@ -886,7 +886,7 @@ async function handleLogin(e) {
   const btn = document.getElementById('btn-login');
   setBtnBusy(btn, true, 'Conectando…');
   try {
-    const res = await fetchWithTimeout(API_BASE + '/ocean-pay/login', 20000, {
+    const res = await fetchWithTimeout(API_BASE + '/surface/login', 20000, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
@@ -929,7 +929,7 @@ async function handleRegister(e) {
   const btn = document.getElementById('btn-register');
   setBtnBusy(btn, true, 'Creando cuenta…');
   try {
-    const res = await fetchWithTimeout(API_BASE + '/ocean-pay/register', 20000, {
+    const res = await fetchWithTimeout(API_BASE + '/surface/register', 20000, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),

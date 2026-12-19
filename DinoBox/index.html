@@ -1078,17 +1078,17 @@
     <div id="auth-overlay" class="auth-overlay">
         <div class="auth-card">
             <h2 style="font-size: 2.5rem; margin-bottom: 1rem;">🦖 DinoBox</h2>
-            <p style="color: #94a3b8; margin-bottom: 2rem;">Vincula tu cuenta de <b>Ocean Pay</b> para sincronizar tus
+            <p style="color: #94a3b8; margin-bottom: 2rem;">Vincula tu cuenta de <b>Surface</b> para sincronizar tus
                 Amber y progreso.</p>
 
             <form id="loginForm">
-                <input type="text" id="username" placeholder="Usuario Ocean Pay" required>
+                <input type="text" id="username" placeholder="Usuario Surface" required>
                 <input type="password" id="password" placeholder="Contraseña" required>
                 <button type="submit" class="btn-primary">Vincular Cuenta</button>
                 <div id="auth-msg" style="margin-top:1rem; font-size: 0.9rem;"></div>
             </form>
             <p style="margin-top: 2rem; font-size: 0.8rem; color: #64748b;">¿No tienes cuenta? Regístrate en el portal
-                de Ocean Pay.</p>
+                de Surface.</p>
         </div>
     </div>
 
@@ -1096,7 +1096,7 @@
     <div class="top-bar">
         <div class="logo">🦖 <span>DINOBOX</span></div>
         <div class="currency-container">
-            <div class="currency-badge" id="amber-display" onclick="syncWithOceanPay()" style="padding-left: 8px;">
+            <div class="currency-badge" id="amber-display" onclick="syncWithSurface()" style="padding-left: 8px;">
                 <canvas class="currency-canvas" data-currency="amber" width="28" height="28"></canvas>
                 <span id="amber-count">0</span>
             </div>
@@ -1418,7 +1418,7 @@
                     <i class="fas fa-construction"
                         style="font-size:5rem; color:var(--primary); margin-bottom:2rem;"></i>
                     <h2>Campo de Batalla en Construcción</h2>
-                    <p>Entrena a tus dinosaurios para las futuras competencias mundiales de Ocean Pay.</p>
+                    <p>Entrena a tus dinosaurios para las futuras competencias mundiales de Surface.</p>
                 </div>
             </div>
         </section>
@@ -2253,7 +2253,7 @@
             msg.style.color = 'var(--primary)';
 
             try {
-                const res = await fetch(`${API}/ocean-pay/login`, {
+                const res = await fetch(`${API}/surface/login`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username, password })
@@ -2279,7 +2279,7 @@
         };
 
         async function initGame() {
-            await syncWithOceanPay();
+            await syncWithSurface();
             loadGameState();
             setupDailyState();
             renderCollection();
@@ -2807,7 +2807,7 @@
             updateDailyLoopPanel();
         }
 
-        async function syncWithOceanPay() {
+        async function syncWithSurface() {
             if (!state.token) return;
             const badge = document.getElementById('amber-display');
             badge.style.opacity = '0.5';
@@ -2824,8 +2824,8 @@
                     updateUI(false);
                 }
 
-                // NEW: Fetch user cards from Ocean Pay
-                const resCards = await fetch(`${API}/ocean-pay/me`, {
+                // NEW: Fetch user cards from Surface
+                const resCards = await fetch(`${API}/surface/me`, {
                     headers: { 'Authorization': `Bearer ${state.token}` }
                 });
                 if (resCards.ok) {
@@ -2834,7 +2834,7 @@
                     if (state.userCards.length > 0) state.activeCardId = state.userCards[0].id;
                 }
             } catch (e) {
-                console.error('Error syncing from Ocean Pay:', e);
+                console.error('Error syncing from Surface:', e);
                 state.amber = parseInt(localStorage.getItem('dinobox_amber') || '0');
                 updateUI(false);
             } finally {
@@ -2843,7 +2843,7 @@
             }
         }
 
-        async function pushAmberToOceanPay() {
+        async function pushAmberToSurface() {
             if (!state.token) return;
             try {
                 // Guardar localmente primero por seguridad
@@ -2862,7 +2862,7 @@
                     console.error('Failed to sync Amber to server');
                 }
             } catch (e) {
-                console.error('Error syncing to Ocean Pay:', e);
+                console.error('Error syncing to Surface:', e);
             }
         }
 
@@ -2875,7 +2875,7 @@
             if (pushToServer) {
                 if (syncTimeout) clearTimeout(syncTimeout);
                 syncTimeout = setTimeout(() => {
-                    pushAmberToOceanPay();
+                    pushAmberToSurface();
                 }, 1000);
             }
         }
@@ -3273,7 +3273,7 @@
         function renderCheckoutCards() {
             const container = document.getElementById('checkout-card-list');
             if (state.userCards.length === 0) {
-                container.innerHTML = `<div style="padding:1rem; opacity:0.5; font-size:0.8rem;">No se encontraron tarjetas Ocean Pay</div>`;
+                container.innerHTML = `<div style="padding:1rem; opacity:0.5; font-size:0.8rem;">No se encontraron tarjetas Surface</div>`;
                 return;
             }
 
@@ -3331,7 +3331,7 @@
                 const intervalDays = Math.max(1, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
 
                 // Process persistent purchase
-                const res = await fetch(`${API}/ocean-pay/subscriptions/purchase`, {
+                const res = await fetch(`${API}/surface/subscriptions/purchase`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -3348,7 +3348,7 @@
                 });
 
                 if (res.ok) {
-                    await syncWithOceanPay();
+                    await syncWithSurface();
                     state.passType = type;
                     if (type === 'elite') state.passLevel = Math.min(PASS_MAX_LEVEL, state.passLevel + 10);
 

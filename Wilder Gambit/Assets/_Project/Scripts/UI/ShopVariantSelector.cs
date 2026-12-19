@@ -43,8 +43,8 @@ namespace WilderGambit.UI
         }
 
         /// <summary>
-        /// Apaga el distintivo de oferta (Halloween) del panel de detalle: lo
-        /// heredan todas las pestañas que comparten ese panel.
+        /// Apaga el distintivo de oferta del panel de detalle: lo heredan todas
+        /// las pestañas que comparten ese panel.
         /// </summary>
         internal static void ClearOfferBadge(VisualElement detail)
         {
@@ -181,8 +181,6 @@ namespace WilderGambit.UI
             /// Hoy solo la Dama Jinete es premium; el resto va en Gambits.
             /// </summary>
             public int priceTides;
-            /// <summary>La variante tiene oferta de Halloween (precio rebajado en la velada).</summary>
-            public bool halloweenOffer;
             public Func<bool> isOwned;
             public Action own;
             /// <summary>Solo para informar del estado: la tienda ya no equipa.</summary>
@@ -206,7 +204,6 @@ namespace WilderGambit.UI
                     "Activa Alzamiento Menor: invoca un Peón Espectral en tu territorio. " +
                     "Al comprarla entra en tu INVENTARIO.",
                 priceGambits = PieceLoadoutManager.NECROMANCER_PRICE_GAMBITS,
-                halloweenOffer = true,   // -20% por Halloween (hasta el 31/10 23:59 UYT)
                 isOwned = PieceLoadoutManager.IsNecroOwned,
                 own = PieceLoadoutManager.OwnNecro,
                 isEquipped = () => PieceLoadoutManager.UsesNecromancerBishop(TeamColor.White),
@@ -297,36 +294,18 @@ namespace WilderGambit.UI
 
         // ── Grid ────────────────────────────────────────────────────────────
 
-        /// <summary>
-        /// Precio final de la variante: el de lista, o el de la oferta de
-        /// Halloween si la velada lo tiene activo.
-        /// </summary>
-        private static int PriceOf(VariantItem item, out bool discounted)
+        /// <summary>Precio de la variante: Tides si es premium, si no Gambits.</summary>
+        private static int PriceOf(VariantItem item)
         {
-            int listPrice = item.priceTides > 0 ? item.priceTides : item.priceGambits;
-            discounted = item.halloweenOffer && HalloweenDiscount.IsActive;
-            return discounted
-                ? HalloweenDiscount.ApplyPercent(listPrice, HalloweenDiscount.NecromancerPercentOff)
-                : listPrice;
+            return item.priceTides > 0 ? item.priceTides : item.priceGambits;
         }
 
-        /// <summary>
-        /// Pie de la card: el precio final en Gambits y, si hay oferta, el
-        /// distintivo de Halloween al lado.
-        /// </summary>
-        private static VisualElement PriceRow(int price, bool discounted)
+        /// <summary>Pie de la card: el precio en la divisa que corresponda.</summary>
+        private static VisualElement PriceRow(int price)
         {
             var row = new VisualElement();
             row.AddToClassList("shop2-price-row");
             row.Add(GambitIcon.Price(price, 16f, "bg-card-state"));
-
-            if (discounted)
-            {
-                var badge = new Label(HalloweenDiscount.Badge);
-                badge.AddToClassList("shop2-discount-badge");
-                row.Add(badge);
-            }
-
             return row;
         }
 
@@ -360,8 +339,7 @@ namespace WilderGambit.UI
             bool owned = item.isOwned();
             bool equipped = item.isEquipped();
             bool usesTides = item.priceTides > 0;
-            bool discounted;
-            int price = PriceOf(item, out discounted);
+            int price = PriceOf(item);
             int balance = usesTides ? GetPlayerTides() : PieceSkinManager.GetLocalGambits();
             bool canAfford = balance >= price;
 
@@ -445,7 +423,7 @@ namespace WilderGambit.UI
                     tidesLabel.AddToClassList("bg-card-state");
                     footer.Add(tidesLabel);
                 }
-                else footer.Add(PriceRow(price, discounted));
+                else footer.Add(PriceRow(price));
             }
             else
             {
@@ -456,13 +434,6 @@ namespace WilderGambit.UI
                 priceLabel.AddToClassList("bg-card-state");
                 priceLabel.AddToClassList("bg-card-state-locked");
                 row.Add(priceLabel);
-
-                if (discounted)
-                {
-                    var badge = new Label(HalloweenDiscount.Badge);
-                    badge.AddToClassList("shop2-discount-badge");
-                    row.Add(badge);
-                }
 
                 footer.Add(row);
             }
@@ -527,8 +498,7 @@ namespace WilderGambit.UI
             bool owned = item.isOwned();
             bool equipped = item.isEquipped();
             bool usesTides = item.priceTides > 0;
-            bool discounted;
-            int price = PriceOf(item, out discounted);
+            int price = PriceOf(item);
             string coin = usesTides ? "TIDES" : "GAMBITS";
             int balance = usesTides ? GetPlayerTides() : PieceSkinManager.GetLocalGambits();
             bool canAfford = balance >= price;
@@ -546,18 +516,6 @@ namespace WilderGambit.UI
                                   : "BLOQUEADO";
             }
 
-            // Distintivo de la oferta de Halloween (solo el Nigromante la tiene).
-            var offerLabel = _shopRoot.Q<Label>("shop-detail-offer");
-            if (offerLabel != null)
-            {
-                if (discounted)
-                {
-                    offerLabel.text = HalloweenDiscount.Badge;
-                    offerLabel.RemoveFromClassList("hidden");
-                }
-                else offerLabel.AddToClassList("hidden");
-            }
-
             // Ficha de pasiva: título + mecánica (antes era un solo párrafo largo)
             var abilityTitle = _shopRoot.Q<Label>("shop-detail-ability");
             if (abilityTitle != null) abilityTitle.text = $"PASIVA  •  {item.abilityName.ToUpperInvariant()}";
@@ -565,8 +523,7 @@ namespace WilderGambit.UI
             {
                 _detailLore.text = item.abilityDesc +
                     (owned ? "  Aquí solo se vende: se equipa desde el INVENTARIO."
-                           : "  Al comprarla entra en tu INVENTARIO.") +
-                    (discounted ? "  " + HalloweenDiscount.Note : "");
+                           : "  Al comprarla entra en tu INVENTARIO.");
             }
 
             // Hero (dentro del panel en la copia _Project; siempre visible en la Resources)
@@ -645,23 +602,21 @@ namespace WilderGambit.UI
             VariantItem item = Items[index];
             if (item.isOwned()) return false;
 
-            bool discounted;
-            int price = PriceOf(item, out discounted);
+            int price = PriceOf(item);
             if (price <= 0) return false;
 
             var cartItem = new ShopCartItem
             {
                 productId = ProductId(item),
                 displayName = item.displayName,
-                description = "Variante de " + item.pieceLabel + " · " + item.abilityName +
-                              (discounted ? " · oferta de Halloween" : ""),
+                description = "Variante de " + item.pieceLabel + " · " + item.abilityName,
                 kindLabel = "VARIANTE",
                 price = price,
                 currency = item.priceTides > 0 ? ShopCurrency.Tides : ShopCurrency.Gambits,
                 sprite = item.art != null ? item.art() : null,
                 fallbackIcon = item.icon,
                 isOwned = item.isOwned,
-                grant = () => GrantVariantFromCart(item, price, discounted),
+                grant = () => GrantVariantFromCart(item, price),
             };
             return _cart.Add(cartItem);
         }
@@ -679,8 +634,7 @@ namespace WilderGambit.UI
             bool purchasable = false;
             if (showing && index >= 0 && index < Items.Length && !Items[index].isOwned())
             {
-                bool discounted;
-                purchasable = PriceOf(Items[index], out discounted) > 0;
+                purchasable = PriceOf(Items[index]) > 0;
             }
 
             ShopCart.RefreshDetailButton(
@@ -694,13 +648,12 @@ namespace WilderGambit.UI
             return "wilder-gambit-variant-" + item.id;
         }
 
-        private void GrantVariantFromCart(VariantItem item, int price, bool discounted)
+        private void GrantVariantFromCart(VariantItem item, int price)
         {
             item.own();
             BalanceChanged?.Invoke();
             Debug.Log($"[Shop] {item.displayName} entregado desde el carrito por {price} " +
-                      $"{(item.priceTides > 0 ? "Tides" : "Gambits")}." +
-                      (discounted ? $" (oferta de Halloween -{HalloweenDiscount.NecromancerPercentOff}%)" : ""));
+                      $"{(item.priceTides > 0 ? "Tides" : "Gambits")}.");
 
             WilderGambit.Core.GambitProgress.SyncVariantsOwned();
             WilderGambit.Core.GambitProgress.NotifyChanged();
@@ -751,8 +704,7 @@ namespace WilderGambit.UI
 
             bool usesTides = item.priceTides > 0;
             string coin = usesTides ? "Tides" : "Gambits";
-            bool discounted;
-            int price = PriceOf(item, out discounted);
+            int price = PriceOf(item);
             int balance = usesTides ? GetPlayerTides() : PieceSkinManager.GetLocalGambits();
             if (balance < price)
             {
@@ -764,13 +716,11 @@ namespace WilderGambit.UI
             }
 
             // Entrega local recién después de que Surface confirma el cobro.
-            // El precio con descuento de Halloween es el que se cobra.
             Action grant = () =>
             {
                 item.own();
                 BalanceChanged?.Invoke();
-                Debug.Log($"[Shop] ¡{item.displayName} desbloqueado por {price} {coin}!" +
-                          (discounted ? $" (oferta de Halloween -{HalloweenDiscount.NecromancerPercentOff}%)" : ""));
+                Debug.Log($"[Shop] ¡{item.displayName} desbloqueado por {price} {coin}!");
 
                 // Logros de coleccionista y repintado del progreso (nueva variante en propiedad)
                 WilderGambit.Core.GambitProgress.SyncVariantsOwned();
@@ -781,8 +731,7 @@ namespace WilderGambit.UI
                 Refresh();
             };
 
-            string description = "Variante de " + item.pieceLabel + " · " + item.abilityName +
-                                 (discounted ? " · oferta de Halloween" : "");
+            string description = "Variante de " + item.pieceLabel + " · " + item.abilityName;
             Action<OWS.Surface.SurfacePurchaseResult> afterPurchase = result =>
             {
                 if (!result.success)
@@ -846,7 +795,7 @@ namespace WilderGambit.UI
 
         private static int GetPlayerTides()
         {
-            var svc = WilderGambit.Services.OceanPayService.Instance;
+            var svc = WilderGambit.Services.SurfaceService.Instance;
             if (svc != null && svc.IsLoggedIn && svc.CurrentUser != null)
                 return Mathf.RoundToInt(svc.CurrentUser.tides);
             return PlayerPrefs.GetInt("PlayerTides", 0);

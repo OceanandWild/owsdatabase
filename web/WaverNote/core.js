@@ -129,8 +129,8 @@ const resolveApiBase = () => {
 
 const API_BASE = resolveApiBase();
 
-const TOKEN_KEY = "ocean_pay_token";
-const USER_KEY = "ocean_pay_user";
+const TOKEN_KEY = "surface_token";
+const USER_KEY = "surface_user";
 
 // Las escrituras se agrupan y se hacen cuando el hilo principal está libre.
 // Guardar varias veces por interacción (por ejemplo, mientras se sube una

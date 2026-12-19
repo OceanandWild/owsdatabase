@@ -41,7 +41,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ inputs.version }}
-          name: oceanpay ${{ inputs.version }}
+          name: surface ${{ inputs.version }}
           body: ${{ inputs.release_notes }}
           prerelease: false
           make_latest: true

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UIElements;
 using WilderGambit.AI;
-using WilderGambit.Candy;
 using WilderGambit.Core;
 using WilderGambit.Services;
 
@@ -32,6 +31,7 @@ namespace WilderGambit.UI
         private VisualElement _shopModalView;
         private VisualElement _yourPiecesModalView;
         private VisualElement _progressModalView;
+        private VisualElement _progressClosedView;
         private VisualElement _inventoryModalView;
 
         private Button _btnPlay;
@@ -43,16 +43,19 @@ namespace WilderGambit.UI
         private Button _btnShop;
         private Button _btnProgress;
         private Button _btnQuit;
-        private Button _btnCandyMode;
         private Button _btnBackToMain;
         private Button _btnToggleCinematics;
         private Button _btnToggleMusic;
         private Button _btnToggleFullscreen;
+        private Label  _lblToggleCinematics;
+        private Label  _lblToggleMusic;
+        private Label  _lblToggleFullscreen;
         private Button _btnCloseSettings;
         private Button _btnCloseShop;
 
         // ── Progreso y economía de Gambits ──
         private ProgressModal _progressModal;
+        private ProgressClosedView _progressClosed;
         private GambitToast   _gambitToast;
         private Label         _menuGambitsValue;
         private Label         _btnProgressBadge;
@@ -82,25 +85,26 @@ namespace WilderGambit.UI
         private InventoryModal _inventoryModal;
         private SeasonPassModal _seasonPassModal;
         private VisualElement _seasonPassModalView;
+        private DulcesConversionModal _dulcesConversionModal;
+        private GameUpdateModal _updateModal;
 
-        /// <summary>
-        /// Pase de Halloween: mini-pase de la velada (20/10 → 4/11) con XP,
-        /// misiones, Dulces y dos vías de cobro, cada uno con claves propias.
-        /// El modal tiene su propio script; aquí se guardan ambos para
-        /// abrir/cerrar y refrescar el cintillo de la tarjeta del menú.
-        /// </summary>
-        private VisualElement _halloweenPassModalView;
-        private HalloweenPassModal _halloweenPassModal;
-
-        /// <summary>
-        /// Tablero de misiones de la velada: modal que se abre por encima del
-        /// pase (botón MISIONES y fichas de resumen). Vive como hermano del
-        /// pase para poder mostrarse sin cerrarlo.
-        /// </summary>
-        private VisualElement _halloweenMissionsModalView;
-        private HalloweenMissionsModal _halloweenMissionsModal;
-        private VisualElement _halloweenShopModalView;
-        private HalloweenShopModal _halloweenShopModal;
+        // El Solsticio de Escarcha: tarjeta del rail + calendario de 24 puertas
+        private SolsticeEventModal _solsticeModal;
+        private VisualElement _solsticeModalView;
+        private HolidayModal _holidayModal;
+        private VisualElement _holidayModalView;
+        private HolidayGiftsModal _holidayGiftsModal;
+        private VisualElement _holidayGiftsModalView;
+        // Track de Regalos: 6 contenedores y las misiones del evento
+        private HolidayGiftTrackModal _holidayGiftTrackModal;
+        private VisualElement _holidayGiftTrackModalView;
+        private AnnouncementsModal _announcementsModal;
+        private VisualElement _announcementsModalView;
+        private Button _announcementsEntry;
+        private VisualElement _solsticeEntry;
+        private Label _solsticeEntryState;
+        private Label _solsticeEntryBadge;
+        private bool _solsticeEventsHooked;
 
         // Phase 8.2 — Dynamic Difficulty Suggestion
         private VisualElement _suggestionBanner;
@@ -114,7 +118,8 @@ namespace WilderGambit.UI
 
         // Premium vault — single CTA selection
         private DifficultyLevel? _selectedDifficulty;
-        private Button _btnStartGame;
+        private DifficultyCarousel _modeCarousel;
+        private Core.TimeControl _selectedTimeControl = Core.TimeControl.None;
 
         // Animaciones del menú: entrada escalonada, transiciones de vista y ambiente
         private readonly List<VisualElement> _mainStaggerItems = new List<VisualElement>();
@@ -123,7 +128,6 @@ namespace WilderGambit.UI
         private Coroutine _viewTransition;
         private Coroutine _headerIdle;
         private Coroutine _shineLoop;
-        private Coroutine _ctaShake;
         private float _headerIdleTime;
         private VisualElement _titleCrown;
         private VisualElement _separatorDiamond;
@@ -204,8 +208,15 @@ namespace WilderGambit.UI
             DisplaySettings.Changed -= UpdateFullscreenUI;
             BackdropManager.Changed -= ApplyMainMenuBackground;
 
+            if (_solsticeEventsHooked)
+            {
+                SolsticeEvent.Changed -= RefreshSolsticeEntry;
+                _solsticeEventsHooked = false;
+            }
+
             if (!_progressEventsHooked) return;
             GambitProgress.OnChanged -= RefreshProgressionUI;
+            GambitEconomy.OnProgressChanged -= RefreshProgressionUI;
             _progressEventsHooked = false;
 
             if (GameManager.Instance != null)
@@ -612,6 +623,7 @@ namespace WilderGambit.UI
             _shopModalView     = _root.Q<VisualElement>("shop-modal-view");
             _yourPiecesModalView = _root.Q<VisualElement>("your-pieces-modal-view");
             _progressModalView   = _root.Q<VisualElement>("progress-modal-view");
+            _progressClosedView  = _root.Q<VisualElement>("progress-closed-view");
             _inventoryModalView  = _root.Q<VisualElement>("inventory-modal-view");
 
             // Botones del Menú Principal
@@ -624,7 +636,6 @@ namespace WilderGambit.UI
             _btnShop       = _root.Q<Button>("btn-shop");
             _btnProgress   = _root.Q<Button>("btn-progress");
             _btnQuit       = _root.Q<Button>("btn-quit");
-            _btnCandyMode  = _root.Q<Button>("btn-candy-mode");
 
             // Chip de saldo + aviso de misiones pendientes en el menú
             _menuGambitsValue  = _root.Q<Label>("menu-gambits-value");
@@ -637,6 +648,9 @@ namespace WilderGambit.UI
             _btnToggleCinematics = _root.Q<Button>("btn-toggle-cinematics");
             _btnToggleMusic      = _root.Q<Button>("btn-toggle-music");
             _btnToggleFullscreen = _root.Q<Button>("btn-toggle-fullscreen");
+            _lblToggleCinematics = _root.Q<Label>("lbl-toggle-cinematics");
+            _lblToggleMusic      = _root.Q<Label>("lbl-toggle-music");
+            _lblToggleFullscreen = _root.Q<Label>("lbl-toggle-fullscreen");
             _btnCloseSettings    = _root.Q<Button>("btn-close-settings");
 
             // Selectores de Música
@@ -666,17 +680,20 @@ namespace WilderGambit.UI
             _btnSettings?.RegisterCallback<ClickEvent>(_ => OpenSettingsModal());
             _btnShop?.RegisterCallback<ClickEvent>(_ => OpenShopModal());
             _btnProgress?.RegisterCallback<ClickEvent>(_ => OpenProgressModal());
-            _btnCandyMode?.RegisterCallback<ClickEvent>(_ => OpenCandyMode());
             _btnQuit?.RegisterCallback<ClickEvent>(_ => OnQuitClicked());
             _root.Q<VisualElement>("seasonpass-entry")?.RegisterCallback<ClickEvent>(evt =>
             {
                 evt.StopPropagation();
                 OpenSeasonPassModal();
             });
-            _root.Q<VisualElement>("halloweenpass-entry")?.RegisterCallback<ClickEvent>(evt =>
+
+            _solsticeEntry = _root.Q<VisualElement>("solstice-entry");
+            _solsticeEntryState = _root.Q<Label>("solstice-entry-state");
+            _solsticeEntryBadge = _root.Q<Label>("solstice-entry-badge");
+            _solsticeEntry?.RegisterCallback<ClickEvent>(evt =>
             {
                 evt.StopPropagation();
-                OpenHalloweenPassModal();
+                OpenSolsticeModal();
             });
             _btnBackToMain?.RegisterCallback<ClickEvent>(_ => ShowMainMenu());
             _btnToggleCinematics?.RegisterCallback<ClickEvent>(_ => ToggleCinematics());
@@ -699,12 +716,7 @@ namespace WilderGambit.UI
             // Enlazar sonidos SFX a todos los botones del menú
             RegisterSoundEffects();
 
-            // Enlazar tarjetas de dificultad
-            BindDifficultyCard("card-novice",      "btn-diff-1", DifficultyLevel.Novice);
-            BindDifficultyCard("card-apprentice",  "btn-diff-2", DifficultyLevel.Apprentice);
-            BindDifficultyCard("card-knight",      "btn-diff-3", DifficultyLevel.Knight);
-            BindDifficultyCard("card-master",      "btn-diff-4", DifficultyLevel.Master);
-            BindDifficultyCard("card-grandmaster", "btn-diff-5", DifficultyLevel.GrandMaster);
+            // Las tarjetas de dificultad las construye DifficultyCarousel (abajo).
 
             // Phase 8.2 — Suggestion banner
             _suggestionBanner      = _root.Q<VisualElement>("difficulty-suggestion");
@@ -717,13 +729,17 @@ namespace WilderGambit.UI
             _btnSuggestionAccept?.RegisterCallback<ClickEvent>(_ => AcceptDifficultySuggestion());
             _btnSuggestionDismiss?.RegisterCallback<ClickEvent>(_ => DismissDifficultySuggestion());
 
-            // CTA único
-            _btnStartGame = _root.Q<Button>("btn-start-game");
-            _btnStartGame?.RegisterCallback<ClickEvent>(_ => OnStartGameClicked());
-            _ctaHint = _root.Q<Label>("cta-hint");
-
-            // Time control selector
-            BindTimeControlButtons();
+            // Selector de partida: carrusel (dificultad → ritmo) + resumen.
+            // El arranque sigue siendo OnDifficultySelected, con los campos
+            // _selectedDifficulty/_selectedTimeControl que alimenta el carrusel.
+            _modeCarousel = new DifficultyCarousel(_difficultyView,
+                level => _selectedDifficulty = level,
+                control => _selectedTimeControl = control,
+                () =>
+                {
+                    if (_selectedDifficulty.HasValue)
+                        OnDifficultySelected(_selectedDifficulty.Value);
+                });
 
             // Inicializar ShopModal
             _shopModal = gameObject.GetComponent<ShopModal>() ?? gameObject.AddComponent<ShopModal>();
@@ -755,6 +771,12 @@ namespace WilderGambit.UI
                 onDailyChallenge: () => StartDailyChallenge(),
                 onToast: (message) => _gambitToast?.Show(message));
 
+            // PROGRESO está en rework: la entrada abre el local cerrado, no el panel viejo.
+            _progressClosed = gameObject.GetComponent<ProgressClosedView>() ?? gameObject.AddComponent<ProgressClosedView>();
+            _progressClosed.Initialize(_progressClosedView, onClose: () => CloseProgressModal());
+            if (_progressClosedView == null)
+                Debug.LogError("[MainMenuController] No existe «progress-closed-view» en el UXML: la sección de Progreso no podrá abrirse.");
+
             // Toast de Gambits (escucha todas las recompensas de la economía)
             _gambitToast = gameObject.GetComponent<GambitToast>() ?? gameObject.AddComponent<GambitToast>();
             _gambitToast.Initialize(_root);
@@ -769,70 +791,81 @@ namespace WilderGambit.UI
             if (_seasonPassModalView == null)
                 Debug.LogError("[MainMenuController] No existe «seasonpass-modal-view» en el UXML: el pase no podrá abrirse.");
 
-            // Pase de Halloween: mini-pase de la velada (XP, misiones y Dulces propios).
-            _halloweenPassModalView = _root.Q<VisualElement>("halloweenpass-modal-view");
-            // Respaldo por código: si el USS por URL no resolvió, se aplica el sprite.
-            SeasonPassSprites.Apply(_halloweenPassModalView?.Q("halloween-banner-art"), SeasonPassSprites.HalloweenBanner);
-            SeasonPassSprites.Apply(_halloweenPassModalView?.Q("halloween-title-art"), SeasonPassSprites.HalloweenLabel);
-            // Los tres paneles del topbar llevan placa con 9-slice (arte 2× → escala 0.5).
-            HalloweenSprites.Apply(_halloweenPassModalView?.Q("hw-chip-nivel"), HalloweenSprites.ChipNivel);
-            HalloweenSprites.Apply(_halloweenPassModalView?.Q("hw-chip-xp"), HalloweenSprites.ChipXp);
-            HalloweenSprites.Apply(_halloweenPassModalView?.Q("hw-chip-dulces"), HalloweenSprites.ChipDulces);
-            if (_halloweenPassModalView != null)
-            {
-                _halloweenPassModal = gameObject.GetComponent<HalloweenPassModal>()
-                    ?? gameObject.AddComponent<HalloweenPassModal>();
-                // Cerrar vive dentro del modal (se registra en Initialize).
-                _halloweenPassModal.Initialize(
-                    _halloweenPassModalView,
-                    onClose: () => CloseHalloweenPassModal(),
-                    onToast: (message, subtitle) => _gambitToast?.Show(message, subtitle),
-                    onMissions: sangre => OpenHalloweenMissionsModal(sangre),
-                    onShop: () => OpenHalloweenShopModal());
-            }
-            else
-            {
-                Debug.LogError("[MainMenuController] No existe «halloweenpass-modal-view» en el UXML: el pase de Halloween no podrá abrirse.");
-            }
+            // Canje de cierre del evento de Dulces: si quedó saldo, se
+            // ofrece una sola vez convertirlo a Gambits (1 Dulce = 5 Gambits).
+            _dulcesConversionModal = gameObject.GetComponent<DulcesConversionModal>()
+                ?? gameObject.AddComponent<DulcesConversionModal>();
+            _dulcesConversionModal.Initialize(_root.Q<VisualElement>("dulces-convert-modal-view"));
 
-            // Tablero de misiones de la velada: modal por encima del pase (VIEW 10).
-            _halloweenMissionsModalView = _root.Q<VisualElement>("halloween-missions-modal-view");
-            if (_halloweenMissionsModalView != null)
-            {
-                _halloweenMissionsModal = gameObject.GetComponent<HalloweenMissionsModal>()
-                    ?? gameObject.AddComponent<HalloweenMissionsModal>();
-                _halloweenMissionsModal.Initialize(
-                    _halloweenMissionsModalView,
-                    onClose: () => CloseHalloweenMissionsModal(),
-                    onToast: (message, subtitle) => _gambitToast?.Show(message, subtitle));
-            }
-            else
-            {
-                Debug.LogError("[MainMenuController] No existe «halloween-missions-modal-view» en el UXML: las misiones de la velada no podrán abrirse.");
-            }
+            // Aviso de nueva versión publicada en itch.io (una vez por sesión).
+            _updateModal = gameObject.GetComponent<GameUpdateModal>()
+                ?? gameObject.AddComponent<GameUpdateModal>();
+            _updateModal.Initialize(_root.Q<VisualElement>("update-modal-view"));
+            if (_root.Q<VisualElement>("update-modal-view") == null)
+                Debug.LogError("[MainMenuController] No existe «update-modal-view» en el UXML: el aviso de actualización no podrá mostrarse.");
 
-            // Tienda de la velada: modal por encima del pase (VIEW 11). Vende
-            // niveles del mini-pase, skins esculpidas y variantes; todo con
-            // Dulces. El inventario sigue siendo el único que equipa.
-            _halloweenShopModalView = _root.Q<VisualElement>("halloween-shop-modal-view");
-            if (_halloweenShopModalView != null)
+            // Calendario de invierno: 24 puertas, una por día.
+            _solsticeModalView = _root.Q<VisualElement>("solstice-modal-view");
+            _solsticeModal = gameObject.GetComponent<SolsticeEventModal>() ?? gameObject.AddComponent<SolsticeEventModal>();
+            _solsticeModal.Initialize(
+                _solsticeModalView,
+                onClose: () => CloseSolsticeModal(),
+                onToast: (message, subtitle) => _gambitToast?.Show(message, subtitle),
+                onOpenHoliday: () => OpenHolidayModal(),
+                onOpenGifts: () => OpenHolidayGiftsModal(),
+                onOpenGiftTrack: () => OpenHolidayGiftTrackModal());
+
+            // Cofre Navideño: modal propio, abierto desde el Solsticio.
+            _holidayModalView = _root.Q<VisualElement>("holiday-modal-view");
+            _holidayModal = gameObject.GetComponent<HolidayModal>() ?? gameObject.AddComponent<HolidayModal>();
+            _holidayModal.Initialize(
+                _holidayModalView,
+                onClose: () => CloseHolidayModal(),
+                onToast: (message, subtitle) => _gambitToast?.Show(message, subtitle));
+            if (_holidayModalView == null)
+                Debug.LogError("[MainMenuController] No existe «holiday-modal-view» en el UXML: el Cofre Navideño no podrá abrirse.");
+            if (_solsticeModalView == null)
+                Debug.LogError("[MainMenuController] No existe «solstice-modal-view» en el UXML: el Solsticio no podrá abrirse.");
+
+            // Regalos de Navidad: modal propio, abierto desde el Solsticio.
+            _holidayGiftsModalView = _root.Q<VisualElement>("holiday-gifts-modal-view");
+            _holidayGiftsModal = gameObject.GetComponent<HolidayGiftsModal>() ?? gameObject.AddComponent<HolidayGiftsModal>();
+            _holidayGiftsModal.Initialize(
+                _holidayGiftsModalView,
+                onClose: () => CloseHolidayGiftsModal(),
+                onToast: (message, subtitle) => _gambitToast?.Show(message, subtitle));
+            if (_holidayGiftsModalView == null)
+                Debug.LogError("[MainMenuController] No existe «holiday-gifts-modal-view» en el UXML: los Regalos no podrán abrirse.");
+
+            // Track de Regalos: modal propio, abierto desde el Solsticio.
+            _holidayGiftTrackModalView = _root.Q<VisualElement>("gift-track-modal-view");
+            _holidayGiftTrackModal = gameObject.GetComponent<HolidayGiftTrackModal>() ?? gameObject.AddComponent<HolidayGiftTrackModal>();
+            _holidayGiftTrackModal.Initialize(
+                _holidayGiftTrackModalView,
+                onClose: () => CloseHolidayGiftTrackModal(),
+                onToast: (message, subtitle) => _gambitToast?.Show(message, subtitle));
+            if (_holidayGiftTrackModalView == null)
+                Debug.LogError("[MainMenuController] No existe «gift-track-modal-view» en el UXML: el track de Regalos no podrá abrirse.");
+
+            // Anuncios: pestaña flotante arriba a la derecha + modal con
+            // Novedades y Noticias. El contenido llega del backend.
+            _announcementsModalView = _root.Q<VisualElement>("announcements-modal-view");
+            _announcementsModal = gameObject.GetComponent<AnnouncementsModal>() ?? gameObject.AddComponent<AnnouncementsModal>();
+            _announcementsModal.Initialize(_announcementsModalView, onClose: () => CloseAnnouncementsModal());
+            _announcementsEntry = _root.Q<Button>("btn-open-announcements");
+            var announcementsIcon = _root.Q<Image>("ann-entry-icon");
+            if (announcementsIcon != null)
             {
-                _halloweenShopModal = gameObject.GetComponent<HalloweenShopModal>()
-                    ?? gameObject.AddComponent<HalloweenShopModal>();
-                _halloweenShopModal.Initialize(
-                    _halloweenShopModalView,
-                    onClose: () => CloseHalloweenShopModal(),
-                    onToast: (message, subtitle) => _gambitToast?.Show(message, subtitle),
-                    onOpenInventory: tab =>
-                    {
-                        CloseHalloweenShopModal();
-                        OpenInventoryModal(tab);
-                    });
+                announcementsIcon.sprite = AnnouncementSprites.Get("ann_reader");
+                announcementsIcon.scaleMode = ScaleMode.ScaleToFit;
             }
-            else
+            _announcementsEntry?.RegisterCallback<ClickEvent>(evt =>
             {
-                Debug.LogError("[MainMenuController] No existe «halloween-shop-modal-view» en el UXML: la tienda de la velada no podrá abrirse.");
-            }
+                WilderGambit.Audio.MusicManager.Instance?.PlayClickSound();
+                OpenAnnouncementsModal();
+            });
+            if (_announcementsModalView == null)
+                Debug.LogError("[MainMenuController] No existe «announcements-modal-view» en el UXML: los Anuncios no podrán abrirse.");
 
             // El botón PROGRESO del menú es ahora una ficha más de la botonera
             // (antes llevaba el marco ornamental de 9-slice, que solo encajaba
@@ -843,12 +876,20 @@ namespace WilderGambit.UI
             if (!_progressEventsHooked)
             {
                 GambitProgress.OnChanged += RefreshProgressionUI;
+                GambitEconomy.OnProgressChanged += RefreshProgressionUI;
                 _progressEventsHooked = true;
             }
 
-            // Asegurar OceanPayService en escena
-            if (OceanPayService.Instance == null)
-                new GameObject("OceanPayService").AddComponent<OceanPayService>();
+            if (!_solsticeEventsHooked)
+            {
+                SolsticeEvent.Changed += RefreshSolsticeEntry;
+                _solsticeEventsHooked = true;
+            }
+            RefreshSolsticeEntry();
+
+            // Asegurar SurfaceService en escena
+            if (SurfaceService.Instance == null)
+                new GameObject("SurfaceService").AddComponent<SurfaceService>();
 
             // Animaciones: vignette, stagger, ambiente del header y parallax con ratón
             ApplyMenuVignette();
@@ -867,6 +908,8 @@ namespace WilderGambit.UI
             UpdateMusicPreferencesUI();
             UpdateFullscreenUI();
             ShowMainMenu();
+            _dulcesConversionModal?.TryShow();
+            StartCoroutine(CheckForUpdatesRoutine());
 
             _uiInitialized = true;
             Debug.Log("[MainMenuController] UI inicializada correctamente.");
@@ -874,130 +917,19 @@ namespace WilderGambit.UI
 
         // ── Difficulty Card Binding ────────────────────────────────────────────
 
-        private void BindDifficultyCard(string cardName, string btnName, DifficultyLevel level)
-        {
-            var card = _root.Q<VisualElement>(cardName);
-            if (card == null) return;
-            // Legacy button ya no existe (COMBATIR removido) pero mantener compat
-            var btn = _root.Q<Button>(btnName);
-            if (btn != null) btn.style.display = DisplayStyle.None;
-            // Toda la tarjeta es clicable y navegable con gamepad/teclado
-            card.focusable = true;
-            card.RegisterCallback<ClickEvent>(_ => SelectDifficulty(level));
-            card.RegisterCallback<NavigationSubmitEvent>(_ => SelectDifficulty(level));
-
-            // Recompensa del modo: se anuncia en cada card (más difícil el rival, más paga)
-            var reward = GambitIcon.Row(MatchRewards.CardLabel(level), 14f, "diff-reward");
-            reward.name = $"lbl-reward-{(int)level}";
-            reward.pickingMode = PickingMode.Ignore;
-            card.Add(reward);
-        }
-
-        private void SelectDifficulty(DifficultyLevel level, bool playSound = true)
-        {
-            _selectedDifficulty = level;
-            // Marcar visualmente la seleccionada
-            string[] allCards = { "card-novice", "card-apprentice", "card-knight", "card-master", "card-grandmaster" };
-            string selectedName = GetCardNameForLevel(level);
-            VisualElement selectedCard = null;
-            foreach (var cname in allCards)
-            {
-                var c = _root.Q<VisualElement>(cname);
-                if (c == null) continue;
-                if (cname == selectedName)
-                {
-                    c.AddToClassList("diff-card-selected");
-                    selectedCard = c;
-                }
-                else
-                {
-                    c.RemoveFromClassList("diff-card-selected");
-                }
-            }
-
-            // Pop de feedback solo en interacción del usuario (no en preselección)
-            if (playSound)
-            {
-                if (selectedCard != null)
-                {
-                    var popCard = selectedCard;
-                    popCard.AddToClassList("diff-pop");
-                    popCard.schedule.Execute(() => popCard.RemoveFromClassList("diff-pop")).StartingIn(270);
-                }
-                WilderGambit.Audio.MusicManager.Instance?.PlayClickSound();
-            }
-
-            UpdateCTA();
-        }
-
-        private string GetCardNameForLevel(DifficultyLevel level)
-        {
-            return level switch
-            {
-                DifficultyLevel.Novice => "card-novice",
-                DifficultyLevel.Apprentice => "card-apprentice",
-                DifficultyLevel.Knight => "card-knight",
-                DifficultyLevel.Master => "card-master",
-                DifficultyLevel.GrandMaster => "card-grandmaster",
-                _ => "card-knight"
-            };
-        }
-
-        private void UpdateCTA()
-        {
-            if (_btnStartGame == null) return;
-            if (_selectedDifficulty.HasValue)
-            {
-                var cfg = AIDifficultyPresets.GetConfig(_selectedDifficulty.Value);
-                _btnStartGame.RemoveFromClassList("cta-disabled");
-                _btnStartGame.SetEnabled(true);
-                _btnStartGame.text = $"⚔️  INICIAR PARTIDA — {cfg.name.ToUpper()}";
-            }
-            else
-            {
-                _btnStartGame.AddToClassList("cta-disabled");
-                _btnStartGame.SetEnabled(false);
-                _btnStartGame.text = "SELECCIONA UN RIVAL";
-            }
-
-            // El hint del CTA anuncia lo que se gana en el modo elegido
-            UpdateCTAHint();
-        }
-
-        private void OnStartGameClicked()
-        {
-            if (!_selectedDifficulty.HasValue)
-            {
-                // Feedback sutil si no hay selección
-                PlayCtaShake();
-                return;
-            }
-            WilderGambit.Audio.MusicManager.Instance?.PlayClickSound();
-            OnDifficultySelected(_selectedDifficulty.Value);
-        }
+        // El carrusel centra un rival sin confirmarlo; queda como wrapper
+        // para la sugerencia dinámica (antes elegía la tarjeta de una).
+        private void SelectDifficulty(DifficultyLevel level, bool playSound = true) =>
+            _modeCarousel?.CenterDifficulty(level);
 
         // ── Vista transitions ─────────────────────────────────────────────────
 
         public VisualElement UiRoot => _root;
         public VisualElement MenuContainer => _root?.Q<VisualElement>("root-container");
 
-        /// <summary>
-        /// Abre la Cacería de Dulces (modo temporal de la Velada) sobre el menú.
-        /// La pantalla se monta en el mismo UIDocument y deja intacto el tablero 3D.
-        /// </summary>
-        private void OpenCandyMode()
-        {
-            if (HalloweenEvent.CurrentPhase != HalloweenEvent.Phase.Active) return;
-
-            var candy = GetComponent<CandyModeController>();
-            if (candy == null) candy = gameObject.AddComponent<CandyModeController>();
-            candy.Open();
-        }
-
         public void ShowMainMenu()
         {
             if (_root == null) return;
-            CandyModeController.Instance?.ForceClose();
             _root.style.display = DisplayStyle.Flex;
 
             bool mainVisible = _mainMenuView != null && !_mainMenuView.ClassListContains("hidden");
@@ -1013,30 +945,26 @@ namespace WilderGambit.UI
                 CloseModalImmediate(_progressModalView);
                 _progressModal?.OnClosed();
             }
+            if (_progressClosedView != null && !_progressClosedView.ClassListContains("hidden"))
+            {
+                CloseModalImmediate(_progressClosedView);
+                _progressClosed?.OnClosed();
+            }
             if (_seasonPassModalView != null && !_seasonPassModalView.ClassListContains("hidden"))
             {
                 CloseModalImmediate(_seasonPassModalView);
                 _seasonPassModal?.OnClosed();
             }
-            if (_halloweenPassModalView != null && !_halloweenPassModalView.ClassListContains("hidden"))
-            {
-                CloseModalImmediate(_halloweenPassModalView);
-                _halloweenPassModal?.OnClosed();
-            }
-            if (_halloweenMissionsModalView != null && !_halloweenMissionsModalView.ClassListContains("hidden"))
-            {
-                CloseModalImmediate(_halloweenMissionsModalView);
-                _halloweenMissionsModal?.OnClosed();
-            }
-            if (_halloweenShopModalView != null && !_halloweenShopModalView.ClassListContains("hidden"))
-            {
-                CloseModalImmediate(_halloweenShopModalView);
-                _halloweenShopModal?.OnClosed();
-            }
-
-            // Cintillo de la tarjeta de Halloween: PRÓXIMAMENTE / ACTIVO / TERMINADO.
-            UpdateHalloweenEntryUI();
-
+            CloseModalImmediate(_solsticeModalView);
+            CloseModalImmediate(_holidayModalView);
+            _holidayModal?.OnClosed();
+            CloseModalImmediate(_holidayGiftsModalView);
+            _holidayGiftsModal?.OnClosed();
+            CloseModalImmediate(_holidayGiftTrackModalView);
+            _holidayGiftTrackModal?.OnClosed();
+            CloseModalImmediate(_announcementsModalView);
+            _announcementsModal?.OnClosed();
+            _announcementsEntry?.RemoveFromClassList("hidden");
             if (WilderGambit.Audio.MusicManager.Instance != null)
             {
                 WilderGambit.Audio.MusicManager.Instance.PlayMenuMusic();
@@ -1064,7 +992,6 @@ namespace WilderGambit.UI
             bool mainVisible = _mainMenuView != null && !_mainMenuView.ClassListContains("hidden");
 
             UpdateDifficultySuggestionUI();
-            UpdateCTA();
 
             if (diffVisible) return;
 
@@ -1073,23 +1000,13 @@ namespace WilderGambit.UI
             CloseModalImmediate(_yourPiecesModalView);
             CloseModalImmediate(_inventoryModalView);
 
-            // Preselección del último rival + récords + badge de recomendación + hint
-            SelectDifficulty(DynamicDifficultyManager.LastDifficulty, playSound: false);
-            UpdateRecommendedBadge();
-            UpdateRecordChips();
-            UpdateCTAHint();
-
-            // Drawers del control de tiempo: re-aparcados en cada entrada a la vista
-            _hoveredTimeCard = null;
-            _focusedTimeCard = null;
-            ApplyTimeDrawerState();
+            // El carrusel reinicia en dificultad, centrado en el último rival
+            _modeCarousel?.OnViewOpened(DynamicDifficultyManager.LastDifficulty);
 
             // Transición con fundido: menú -> dificultad
             TransitionToViews(mainVisible ? _mainMenuView : null, _difficultyView,
                 () => _mainMenuView?.AddToClassList("hidden"), _diffStaggerItems);
 
-            // Re-aplicar el parked al terminar el fundido (el scale del view-panel desplaza el bound)
-            _root?.schedule.Execute(ApplyTimeDrawerState).StartingIn(450);
         }
 
         // -- Transiciones de vista con fundido cruzado ---------------------------
@@ -1202,17 +1119,26 @@ namespace WilderGambit.UI
             _diffStaggerItems.Clear();
             _diffStaggerItems.Add(_root.Q<VisualElement>(className: "difficulty-header"));
             _diffStaggerItems.Add(_root.Q<VisualElement>("difficulty-suggestion"));
-            foreach (string cardName in new[] { "card-novice", "card-apprentice", "card-knight", "card-master", "card-grandmaster" })
-                _diffStaggerItems.Add(_root.Q<VisualElement>(cardName));
-            _diffStaggerItems.Add(_root.Q<VisualElement>(className: "section-divider"));
-            _diffStaggerItems.Add(_root.Q<VisualElement>(className: "time-control-section"));
-            _diffStaggerItems.Add(_root.Q<VisualElement>("btn-start-game"));
-            _diffStaggerItems.Add(_root.Q<Label>("cta-hint"));
+            _diffStaggerItems.Add(_root.Q<VisualElement>("dsel-stage"));
+            _diffStaggerItems.Add(_root.Q<VisualElement>("dsel-summary"));
             _diffStaggerItems.Add(_root.Q<VisualElement>(className: "bottom-bar"));
             _diffStaggerItems.RemoveAll(v => v == null);
         }
 
         // -- Modales con fundido --------------------------------------------------
+
+        private IEnumerator CheckForUpdatesRoutine()
+        {
+            UpdateCheckResult result = default;
+            yield return UpdateService.Check(r => result = r);
+            if (!result.ok || !result.hasUpdate) yield break;
+
+            // No apilar el aviso sobre el canje de Dulces si está abierto.
+            while (_dulcesConversionModal != null && _dulcesConversionModal.IsOpen)
+                yield return null;
+
+            _updateModal?.TryShow(result);
+        }
 
         private void ShowModalWithFade(VisualElement modal)
         {
@@ -1320,10 +1246,6 @@ namespace WilderGambit.UI
                 if (_titleGlow != null)
                     _titleGlow.style.opacity = 0.35f + 0.4f * (Mathf.Sin(e * 0.9f) * 0.5f + 0.5f);
 
-                // Pista de control de tiempo: balanceo suave de las flechas hacia las esquinas
-                if (_timeHintRow != null)
-                    _timeHintRow.style.translate = new Translate(new Length(0f, LengthUnit.Pixel), new Length(Mathf.Sin(e * 2.6f) * 3.5f, LengthUnit.Pixel));
-
                 yield return null;
             }
             _headerIdle = null;
@@ -1376,34 +1298,6 @@ namespace WilderGambit.UI
         }
 
         // -- Feedback de shake en el CTA sin selección ----------------------------
-
-        private void PlayCtaShake()
-        {
-            if (_btnStartGame == null) return;
-            if (_ctaShake != null) StopCoroutine(_ctaShake);
-            _ctaShake = StartCoroutine(CtaShakeRoutine());
-        }
-
-        private IEnumerator CtaShakeRoutine()
-        {
-            var btn = _btnStartGame;
-            if (btn == null) { _ctaShake = null; yield break; }
-
-            float dur = 0.35f;
-            float u = 0f;
-            while (u < dur && btn.panel != null)
-            {
-                u += Time.unscaledDeltaTime;
-                float p = Mathf.Clamp01(u / dur);
-                float x = Mathf.Sin(p * Mathf.PI * 6f) * (1f - p) * 9f;
-                btn.style.translate = new Translate(new Length(x, LengthUnit.Pixel), new Length(0f, LengthUnit.Pixel));
-                yield return null;
-            }
-
-            if (btn.panel != null)
-                btn.style.translate = new Translate(new Length(0f, LengthUnit.Pixel), new Length(0f, LengthUnit.Pixel));
-            _ctaShake = null;
-        }
 
         private void UpdateDifficultySuggestionUI()
         {
@@ -1507,162 +1401,167 @@ namespace WilderGambit.UI
             _seasonPassModal?.OnClosed();
         }
 
-        // ── Pase de Halloween (la velada: 20/10 → 4/11) ─────────────────
+        // ── Solsticio de Escarcha (calendario de 24 puertas) ────────────────
 
-        /// <summary>
-        /// Abre el pase de la velada: XP del evento, misiones diarias, Dulces
-        /// y la pista de 30 niveles con dos vías (Luna y Sangre).
-        /// </summary>
-        public void OpenHalloweenPassModal()
+        public void OpenSolsticeModal()
         {
-            if (_halloweenPassModalView == null)
-                _halloweenPassModalView = _root?.Q<VisualElement>("halloweenpass-modal-view");
-            if (_halloweenPassModalView == null)
+            if (_solsticeModalView == null)
+                _solsticeModalView = _root?.Q<VisualElement>("solstice-modal-view");
+            if (_solsticeModalView == null)
             {
-                _gambitToast?.Show("🎃 PASE DE HALLOWEEN", "No se pudo abrir el pase · reintenta");
+                _gambitToast?.Show("❄ SOLSTICIO DE ESCARCHA", "No se pudo abrir el calendario · reintenta");
                 return;
             }
-            ShowModalWithFade(_halloweenPassModalView);
-            _halloweenPassModal?.OnOpened();
-            Debug.Log("[MainMenuController] Pase de Halloween abierto.");
+            ShowModalWithFade(_solsticeModalView);
+            _solsticeModal?.OnOpened();
         }
 
-        public void CloseHalloweenPassModal()
+        public void CloseSolsticeModal()
         {
-            HideModalWithFade(_halloweenPassModalView);
-            _halloweenPassModal?.OnClosed();
+            HideModalWithFade(_solsticeModalView);
         }
 
-        // ── Misiones de la velada (modal del tablero) ────────────────────
+        // ── Cofre Navideño (modal propio, desde el Solsticio) ──────────────
 
-        /// <summary>
-        /// Abre el tablero de misiones por encima de la velada: la pestaña Luna
-        /// con las 3 misiones del día o la de Sangre con las 10 exclusivas.
-        /// </summary>
-        /// <param name="sangre">true abre directamente la pestaña Vía Sangre.</param>
-        public void OpenHalloweenMissionsModal(bool sangre = false)
+        public void OpenHolidayModal()
         {
-            if (_halloweenMissionsModalView == null)
-                _halloweenMissionsModalView = _root?.Q<VisualElement>("halloween-missions-modal-view");
-            if (_halloweenMissionsModalView == null)
+            if (_holidayModalView == null)
+                _holidayModalView = _root?.Q<VisualElement>("holiday-modal-view");
+            if (_holidayModalView == null)
             {
-                _gambitToast?.Show("🕯️ MISIONES DE LA VELADA", "No se pudo abrir el tablero · reintenta");
+                _gambitToast?.Show("🎁 COFRE NAVIDEÑO", "No se pudo abrir el cofre · reintenta");
                 return;
             }
-            _halloweenMissionsModal?.PrepareTab(sangre);
-            ShowModalWithFade(_halloweenMissionsModalView);
-            _halloweenMissionsModal?.OnOpened();
-            Debug.Log($"[MainMenuController] Tablero de misiones de la velada abierto ({(sangre ? "Sangre" : "Luna")}).");
+            ShowModalWithFade(_holidayModalView);
+            _holidayModal?.OnOpened();
         }
 
-        public void CloseHalloweenMissionsModal()
+        public void CloseHolidayModal()
         {
-            HideModalWithFade(_halloweenMissionsModalView);
-            _halloweenMissionsModal?.OnClosed();
+            HideModalWithFade(_holidayModalView);
+            _holidayModal?.OnClosed();
         }
 
-        // ── Tienda de la velada (modal de Dulces) ────────────────────────
+        // ── Regalos de Navidad (modal propio, desde el Solsticio) ──────────
 
-        /// <summary>
-        /// Abre la tienda de la velada por encima del pase: niveles del mini-pase
-        /// (y completar todo el pase), skins esculpidas y variantes. Todo se paga
-        /// con Dulces y nada se equipa desde aquí.
-        /// </summary>
-        public void OpenHalloweenShopModal()
+        public void OpenHolidayGiftsModal()
         {
-            if (_halloweenShopModalView == null)
-                _halloweenShopModalView = _root?.Q<VisualElement>("halloween-shop-modal-view");
-            if (_halloweenShopModalView == null)
+            if (_holidayGiftsModalView == null)
+                _holidayGiftsModalView = _root?.Q<VisualElement>("holiday-gifts-modal-view");
+            if (_holidayGiftsModalView == null)
             {
-                _gambitToast?.Show("🍬 TIENDA DE LA VELADA", "No se pudo abrir la tienda · reintenta");
+                _gambitToast?.Show("🎁 REGALOS DE NAVIDAD", "No se pudieron abrir los regalos · reintenta");
                 return;
             }
-            ShowModalWithFade(_halloweenShopModalView);
-            _halloweenShopModal?.OnOpened();
-            Debug.Log("[MainMenuController] Tienda de la velada abierta.");
+            ShowModalWithFade(_holidayGiftsModalView);
+            _holidayGiftsModal?.OnOpened();
         }
 
-        public void CloseHalloweenShopModal()
+        public void CloseHolidayGiftsModal()
         {
-            HideModalWithFade(_halloweenShopModalView);
-            _halloweenShopModal?.OnClosed();
+            HideModalWithFade(_holidayGiftsModalView);
+            _holidayGiftsModal?.OnClosed();
+        }
+
+        // ── Track de Regalos (modal propio, desde el Solsticio) ─────────────
+
+        public void OpenHolidayGiftTrackModal()
+        {
+            if (_holidayGiftTrackModalView == null)
+                _holidayGiftTrackModalView = _root?.Q<VisualElement>("gift-track-modal-view");
+            if (_holidayGiftTrackModalView == null)
+            {
+                _gambitToast?.Show("🎁 TRACK DE REGALOS", "No se pudo abrir el track · reintenta");
+                return;
+            }
+            ShowModalWithFade(_holidayGiftTrackModalView);
+            _holidayGiftTrackModal?.OnOpened();
+        }
+
+        public void CloseHolidayGiftTrackModal()
+        {
+            HideModalWithFade(_holidayGiftTrackModalView);
+            _holidayGiftTrackModal?.OnClosed();
+        }
+
+        // ── Anuncios (pestaña flotante del menú) ─────────────────────────
+
+        public void OpenAnnouncementsModal()
+        {
+            if (_announcementsModalView == null)
+                _announcementsModalView = _root?.Q<VisualElement>("announcements-modal-view");
+            if (_announcementsModalView == null)
+            {
+                _gambitToast?.Show("ANUNCIOS", "No se pudieron abrir los anuncios — reintenta");
+                return;
+            }
+            _announcementsEntry?.AddToClassList("hidden");
+            ShowModalWithFade(_announcementsModalView);
+            _announcementsModal?.OnOpened();
+        }
+
+        public void CloseAnnouncementsModal()
+        {
+            HideModalWithFade(_announcementsModalView);
+            _announcementsModal?.OnClosed();
+            _announcementsEntry?.RemoveFromClassList("hidden");
         }
 
         /// <summary>
-        /// Cintillo de la tarjeta de Halloween en el menú: PRÓXIMAMENTE →
-        /// ¡ACTIVO! → TERMINADO, con su clase de color y el detalle en tooltip.
+        /// Tarjeta del rail: visible desde el anuncio hasta que cierra el evento.
+        /// Muestra la cuenta atrás y el número de puertas listas para cobrar.
         /// </summary>
-        private void UpdateHalloweenEntryUI()
+        public void RefreshSolsticeEntry()
         {
-            UpdateCandyModeEntryUI();
+            if (_solsticeEntry == null) return;
 
-            var ribbon = _root?.Q<Label>("halloweenpass-soon");
-            if (ribbon == null) return;
+            bool show = SolsticeEvent.IsActive || SolsticeEvent.IsUpcoming;
+            _solsticeEntry.EnableInClassList("hidden", !show);
+            if (!show) return;
 
-            ribbon.RemoveFromClassList("soon-active");
-            ribbon.RemoveFromClassList("soon-ended");
-
-            switch (HalloweenEvent.CurrentPhase)
+            int claimable = SolsticeEvent.ClaimableCount;
+            if (_solsticeEntryState != null)
             {
-                case HalloweenEvent.Phase.NotStarted:
-                    ribbon.text = "PRÓXIMAMENTE";
-                    ribbon.tooltip = HalloweenEvent.TimeTextNow;
-                    break;
-                case HalloweenEvent.Phase.Active:
-                    ribbon.text = "¡ACTIVO!";
-                    ribbon.AddToClassList("soon-active");
-                    ribbon.tooltip = HalloweenEvent.TimeTextNow;
-                    break;
-                default:
-                    ribbon.text = "TERMINADO";
-                    ribbon.AddToClassList("soon-ended");
-                    ribbon.tooltip = HalloweenEvent.TimeTextNow;
-                    break;
+                if (SolsticeEvent.IsUpcoming)
+                {
+                    int days = SolsticeEvent.DaysUntilStart;
+                    _solsticeEntryState.text = days <= 0
+                        ? "ABRE HOY"
+                        : days == 1 ? "ABRE MAÑANA" : $"ABRE EN {days} DÍAS";
+                }
+                else if (claimable > 0)
+                    _solsticeEntryState.text = claimable == 1
+                        ? "1 PUERTA LISTA"
+                        : $"{claimable} PUERTAS LISTAS";
+                else if (SolsticeEvent.ClaimedCount >= SolsticeEvent.DoorCount)
+                    _solsticeEntryState.text = "CALENDARIO COMPLETO";
+                else
+                    _solsticeEntryState.text = "JUGÁ PARA ABRIR";
+            }
+
+            if (_solsticeEntryBadge != null)
+            {
+                _solsticeEntryBadge.text = claimable.ToString();
+                _solsticeEntryBadge.EnableInClassList("hidden", claimable <= 0);
             }
         }
 
         // ── Progreso (Gambits, misiones y barra semanal) ──────────────────────
 
-        /// <summary>
-        /// La Cacería de Dulces es temporal: sólo se puede abrir mientras la
-        /// Velada está activa. Antes del 20/10 se muestra apagada; después del
-        /// 4/11 desaparece del menú.
-        /// </summary>
-        private void UpdateCandyModeEntryUI()
-        {
-            if (_btnCandyMode == null) return;
-
-            var sub = _btnCandyMode.Q<Label>("btn-candy-sub");
-            _btnCandyMode.tooltip = HalloweenEvent.TimeTextNow;
-
-            switch (HalloweenEvent.CurrentPhase)
-            {
-                case HalloweenEvent.Phase.Active:
-                    _btnCandyMode.style.display = DisplayStyle.Flex;
-                    _btnCandyMode.SetEnabled(true);
-                    if (sub != null) sub.text = "DE DULCES";
-                    break;
-                case HalloweenEvent.Phase.NotStarted:
-                    _btnCandyMode.style.display = DisplayStyle.Flex;
-                    _btnCandyMode.SetEnabled(false);
-                    if (sub != null) sub.text = "PRONTO";
-                    break;
-                default:
-                    _btnCandyMode.style.display = DisplayStyle.None;
-                    _btnCandyMode.SetEnabled(false);
-                    break;
-            }
-        }
-
         public void OpenProgressModal()
         {
-            if (_progressModalView == null) return;
-            ShowModalWithFade(_progressModalView);
-            _progressModal?.OnOpened();
+            // La sección está en rework: el botón levanta el local cerrado en lugar del
+            // panel viejo. Todo lo que pida abrir Progreso cae aquí, así que el contenido
+            // antiguo queda inalcanzable (ni por UI ni por código).
+            if (_progressClosedView == null) return;
+            ShowModalWithFade(_progressClosedView);
+            _progressClosed?.OnOpened();
         }
 
         public void CloseProgressModal()
         {
+            HideModalWithFade(_progressClosedView);
+            _progressClosed?.OnClosed();
             HideModalWithFade(_progressModalView);
             _progressModal?.OnClosed();
             RefreshProgressionUI();
@@ -1671,26 +1570,18 @@ namespace WilderGambit.UI
         /// <summary>Saldo en el botón PROGRESO + aviso de misiones pendientes de cobro.</summary>
         public void RefreshProgressionUI()
         {
+            // El saldo va partido: el número manda y "Gambits" es el rótulo
+            // secundario (lo pone la UXML, no el código).
             if (_menuGambitsValue != null)
-                _menuGambitsValue.text = $"{GambitEconomy.Balance:N0} Gambits";
+                _menuGambitsValue.text = $"{GambitEconomy.Balance:N0}";
 
             // La colección también cambia cuando se compra o se equipa algo
             UpdateInventoryBadge();
+            RefreshSolsticeEntry();
 
-            if (_btnProgressBadge != null)
-            {
-                int pending = GambitProgress.PendingClaimsCount;
-                if (pending > 0)
-                {
-                    _btnProgressBadge.text = pending.ToString();
-                    ProgressSprites.Apply(_btnProgressBadge, "badge_pending");
-                    _btnProgressBadge.RemoveFromClassList("hidden");
-                }
-                else
-                {
-                    _btnProgressBadge.AddToClassList("hidden");
-                }
-            }
+            // Progreso está cerrado por rework: no hay cobros pendientes que anunciar
+            // en el menú. Al volver la sección, restaurar el bloque de PendingClaimsCount.
+            _btnProgressBadge?.AddToClassList("hidden");
         }
 
         /// <summary>Abre el entrenamiento táctico sobre el tablero (5 puzzles).</summary>
@@ -1885,12 +1776,25 @@ namespace WilderGambit.UI
 
         private void UpdateFullscreenUI()
         {
-            if (_btnToggleFullscreen == null) return;
+            ApplySwitchState(_btnToggleFullscreen, _lblToggleFullscreen, DisplaySettings.IsFullscreen);
+        }
 
-            bool fullscreen = DisplaySettings.IsFullscreen;
-            _btnToggleFullscreen.text = fullscreen ? "ACTIVADO" : "DESACTIVADO";
-            _btnToggleFullscreen.EnableInClassList("active", fullscreen);
-            _btnToggleFullscreen.EnableInClassList("inactive", !fullscreen);
+        /// <summary>
+        /// Pinta el interruptor de arte (clase is-on/is-off) y su rótulo de estado.
+        /// </summary>
+        private static void ApplySwitchState(Button toggle, Label stateLabel, bool on)
+        {
+            if (toggle != null)
+            {
+                toggle.EnableInClassList("is-on", on);
+                toggle.EnableInClassList("is-off", !on);
+            }
+
+            if (stateLabel != null)
+            {
+                stateLabel.text = on ? "ACTIVADA" : "DESACTIVADA";
+                stateLabel.EnableInClassList("is-off", !on);
+            }
         }
 
         private void ToggleCinematics()
@@ -1914,40 +1818,15 @@ namespace WilderGambit.UI
 
         private void UpdateCinematicsUI()
         {
-            if (_btnToggleCinematics == null) return;
-
-            if (_isCinematicsEnabled)
-            {
-                _btnToggleCinematics.text = "✅  ACTIVADO";
-                _btnToggleCinematics.RemoveFromClassList("inactive");
-                _btnToggleCinematics.AddToClassList("active");
-            }
-            else
-            {
-                _btnToggleCinematics.text = "❌  DESACTIVADO";
-                _btnToggleCinematics.RemoveFromClassList("active");
-                _btnToggleCinematics.AddToClassList("inactive");
-            }
+            ApplySwitchState(_btnToggleCinematics, _lblToggleCinematics, _isCinematicsEnabled);
         }
 
         private void UpdateMusicToggleUI()
         {
-            if (_btnToggleMusic == null) return;
+            bool isEnabled = WilderGambit.Audio.MusicManager.Instance == null
+                             || WilderGambit.Audio.MusicManager.Instance.IsMusicEnabled;
 
-            bool isEnabled = WilderGambit.Audio.MusicManager.Instance == null || WilderGambit.Audio.MusicManager.Instance.IsMusicEnabled;
-
-            if (isEnabled)
-            {
-                _btnToggleMusic.text = "✅  ACTIVADO";
-                _btnToggleMusic.RemoveFromClassList("inactive");
-                _btnToggleMusic.AddToClassList("active");
-            }
-            else
-            {
-                _btnToggleMusic.text = "❌  DESACTIVADO";
-                _btnToggleMusic.RemoveFromClassList("active");
-                _btnToggleMusic.AddToClassList("inactive");
-            }
+            ApplySwitchState(_btnToggleMusic, _lblToggleMusic, isEnabled);
         }
 
         private void CycleMenuMusic(int delta)
@@ -1996,11 +1875,11 @@ namespace WilderGambit.UI
                 var menuNames = WilderGambit.Audio.MusicManager.Instance.GetMenuTrackNames();
                 int current = WilderGambit.Audio.MusicManager.Instance.SelectedMenuTrackIndex;
                 string name;
-                if (current == -1) name = "🔇 Desactivada";
+                if (current == -1) name = "Desactivada";
                 else if (current >= 0 && current < menuNames.Count) name = menuNames[current];
                 else name = "Sovereign Gambit";
 
-                _btnMenuMusicOpen.text = $"🔍 {name} ▾";
+                _btnMenuMusicOpen.text = name;
             }
 
             if (_btnBattleMusicOpen != null)
@@ -2008,12 +1887,12 @@ namespace WilderGambit.UI
                 var battleOptions = WilderGambit.Audio.MusicManager.Instance.GetBattleTrackOptions();
                 int current = WilderGambit.Audio.MusicManager.Instance.SelectedBattleTrackIndex;
                 string name;
-                if (current == -1) name = "🎲 Alternar pistas";
-                else if (current == -2) name = "🔇 Desactivada";
+                if (current == -1) name = "Alternar pistas";
+                else if (current == -2) name = "Desactivada";
                 else if (current >= 0 && current + 1 < battleOptions.Count) name = battleOptions[current + 1];
-                else name = "🎲 Alternar pistas";
+                else name = "Alternar pistas";
 
-                _btnBattleMusicOpen.text = $"🔍 {name} ▾";
+                _btnBattleMusicOpen.text = name;
             }
         }
 
@@ -2025,7 +1904,7 @@ namespace WilderGambit.UI
             if (_musicSearchPopup == null) return;
 
             if (_lblMusicSearchTitle != null)
-                _lblMusicSearchTitle.text = forMenuMusic ? "🎵  MÚSICA DEL MENÚ" : "⚔️  MÚSICA DE PARTIDA";
+                _lblMusicSearchTitle.text = forMenuMusic ? "MÚSICA DEL MENÚ" : "MÚSICA DE PARTIDA";
 
             if (_lblMusicSearchSubtitle != null)
                 _lblMusicSearchSubtitle.text = forMenuMusic
@@ -2134,221 +2013,9 @@ namespace WilderGambit.UI
             return card;
         }
 
-        // ── Difficulty Selection ──────────────────────────────────────────────
-
-        // ── Time Control ──────────────────────────────────────────────────────
-        private Core.TimeControl _selectedTimeControl = Core.TimeControl.None;
-        private Button _btnTimeNone, _btnTimeBullet, _btnTimeBlitz, _btnTimeRapid;
-        private List<Button> _timeButtons;
-
-        // Hint bajo el CTA
-        private Label _ctaHint;
-
-        // Drawers del control de tiempo (aparcan debajo del borde inferior; estado por tarjeta)
-        private VisualElement _timeCardsRow;
-        private Button _hoveredTimeCard;
-        private Button _focusedTimeCard;
-        private VisualElement _timeHintRow;
-
-        private void BindTimeControlButtons()
-        {
-            _btnTimeNone   = _root?.Q<Button>("btn-time-none");
-            _btnTimeBullet = _root?.Q<Button>("btn-time-bullet");
-            _btnTimeBlitz  = _root?.Q<Button>("btn-time-blitz");
-            _btnTimeRapid  = _root?.Q<Button>("btn-time-rapid");
-            _timeButtons = new List<Button> { _btnTimeNone, _btnTimeBullet, _btnTimeBlitz, _btnTimeRapid };
-
-            _btnTimeNone?.RegisterCallback<ClickEvent>(_ => SelectTimeControl(Core.TimeControl.None));
-            _btnTimeBullet?.RegisterCallback<ClickEvent>(_ => SelectTimeControl(Core.TimeControl.Bullet));
-            _btnTimeBlitz?.RegisterCallback<ClickEvent>(_ => SelectTimeControl(Core.TimeControl.Blitz));
-            _btnTimeRapid?.RegisterCallback<ClickEvent>(_ => SelectTimeControl(Core.TimeControl.Rapid));
-
-            // Drawers: hover/foco por tarjeta (la selección solo mantiene arriba a la elegida)
-            _timeCardsRow = _root?.Q<VisualElement>(className: "time-cards-row");
-            _timeHintRow = _root?.Q<VisualElement>(className: "time-hint-row");
-
-            // Re-aplicar al resolverse el layout (peek exacto) o al cambiar el tamaño del panel
-            _timeCardsRow?.RegisterCallback<GeometryChangedEvent>(_ => ApplyTimeDrawerState());
-            _difficultyView?.RegisterCallback<GeometryChangedEvent>(_ => ApplyTimeDrawerState());
-
-            foreach (var btn in _timeButtons)
-            {
-                if (btn == null) continue;
-                btn.RegisterCallback<PointerEnterEvent>(_ => { _hoveredTimeCard = btn; ApplyTimeDrawerState(); });
-                btn.RegisterCallback<PointerLeaveEvent>(_ =>
-                {
-                    // Pequeño margen al salir: al cruzar el hueco entre cards no se hunde la anterior
-                    btn.schedule.Execute(() =>
-                    {
-                        if (_hoveredTimeCard == btn) { _hoveredTimeCard = null; ApplyTimeDrawerState(); }
-                    }).StartingIn(120);
-                });
-                btn.RegisterCallback<FocusEvent>(_ => { _focusedTimeCard = btn; ApplyTimeDrawerState(); });
-                btn.RegisterCallback<FocusOutEvent>(_ =>
-                {
-                    if (_focusedTimeCard == btn) { _focusedTimeCard = null; ApplyTimeDrawerState(); }
-                });
-            }
-
-            ApplyTimeDrawerState();
-        }
-
-        private void SelectTimeControl(Core.TimeControl control)
-        {
-            _selectedTimeControl = control;
-            foreach (var btn in _timeButtons)
-            {
-                if (btn == null) continue;
-                btn.RemoveFromClassList("time-btn-active");
-                btn.AddToClassList("time-card-dimmed");
-            }
-
-            Button activeBtn = control switch
-            {
-                Core.TimeControl.None   => _btnTimeNone,
-                Core.TimeControl.Bullet => _btnTimeBullet,
-                Core.TimeControl.Blitz  => _btnTimeBlitz,
-                Core.TimeControl.Rapid  => _btnTimeRapid,
-                _ => _btnTimeNone
-            };
-
-            // Efecto de selección: la elegida se enciende, las demás quedan en gris
-            if (activeBtn != null)
-            {
-                activeBtn.RemoveFromClassList("time-card-dimmed");
-                activeBtn.AddToClassList("time-btn-active");
-                var popBtn = activeBtn;
-                popBtn.AddToClassList("time-card-pop");
-                popBtn.schedule.Execute(() => popBtn.RemoveFromClassList("time-card-pop")).StartingIn(270);
-            }
-
-            // La selección solo sube la tarjeta elegida (la del lado no se descubre)
-            ApplyTimeDrawerState();
-        }
-
-        // -- Badge RECOMENDADO en la tarjeta sugerida -----------------------------
-
-        private void UpdateRecommendedBadge()
-        {
-            string[] allCards = { "card-novice", "card-apprentice", "card-knight", "card-master", "card-grandmaster" };
-            foreach (var cname in allCards)
-                _root.Q<VisualElement>(cname)?.RemoveFromClassList("diff-recommended");
-
-            if (DynamicDifficultyManager.TryGetSuggestedLevel(out var suggested))
-                _root.Q<VisualElement>(GetCardNameForLevel(suggested))?.AddToClassList("diff-recommended");
-        }
-
-        // -- Récord V-E-D por tarjeta ---------------------------------------------
-
-        private void UpdateRecordChips()
-        {
-            for (int lvl = 1; lvl <= 5; lvl++)
-            {
-                var chip = _root.Q<Label>($"lbl-record-{lvl}");
-                if (chip == null) continue;
-                var record = DynamicDifficultyManager.GetRecord((DifficultyLevel)lvl);
-                int total = record.wins + record.losses + record.draws;
-                if (total == 0)
-                {
-                    chip.AddToClassList("hidden");
-                    continue;
-                }
-                chip.RemoveFromClassList("hidden");
-                chip.text = record.draws > 0
-                    ? $"{record.wins}V · {record.draws}E · {record.losses}D"
-                    : $"{record.wins}V · {record.losses}D";
-            }
-        }
-
-        // -- Hint bajo el CTA ------------------------------------------------------
-
-        private void UpdateCTAHint()
-        {
-            if (_ctaHint == null) return;
-
-            // Con rival elegido, lo importante es saber cuántos Gambits deja la partida
-            if (_selectedDifficulty.HasValue)
-            {
-                _ctaHint.text = MatchRewards.Hint(_selectedDifficulty.Value);
-                return;
-            }
-
-            int games = DynamicDifficultyManager.GamesPlayed;
-            _ctaHint.text = games == 0
-                ? "Primera partida — elige el ritmo y el tamaño del desafío"
-                : $"Último rival: {GetCardDisplayName(DynamicDifficultyManager.LastDifficulty).ToUpper()}  •  Partidas jugadas: {games}";
-        }
-
-        private static string GetCardDisplayName(DifficultyLevel level)
-        {
-            return level switch
-            {
-                DifficultyLevel.Novice => "Principiante",
-                DifficultyLevel.Apprentice => "Aprendiz",
-                DifficultyLevel.Knight => "Caballero",
-                DifficultyLevel.Master => "Maestro",
-                DifficultyLevel.GrandMaster => "Gran Maestro",
-                _ => "Caballero"
-            };
-        }
-
-        // -- Drawers del control de tiempo ----------------------------------------
-
-        private void ApplyTimeDrawerState()
-        {
-            // Estado POR TARJETA (suben desde debajo del borde inferior):
-            // seleccionada = arriba; hover/foco de esa tarjeta = parcial (~60%); resto = aparcada (tira de ~56px)
-            var panel = _root?.panel;
-            float panelWidth = panel != null ? panel.visualTree.resolvedStyle.width : 0f;
-            float panelHeight = panel != null ? panel.visualTree.resolvedStyle.height : 0f;
-
-            bool narrow = panelWidth > 0f && panelWidth <= UiResponsive.NarrowThreshold;
-            bool geometryOk = !narrow && panelHeight > 1f && _difficultyView != null
-                              && _difficultyView.worldBound.width > 1f;
-
-            if (_timeButtons == null) return;
-
-            foreach (var btn in _timeButtons)
-            {
-                if (btn == null) continue;
-
-                // Fallbacks pre-layout: top natural 261 (= bottom 16 + margin 5 + alto 240)
-                float parked = 261f - 56f;
-                float partial = 261f - 240f * 0.6f;
-
-                if (geometryOk)
-                {
-                    float cardH = btn.resolvedStyle.height;
-                    if (cardH > 1f)
-                    {
-                        // top natural = borde inferior de la vista - bottom:16 del grupo - margin:5 de la card
-                        float naturalTop = _difficultyView.worldBound.yMax - 21f - cardH;
-                        parked = panelHeight - 56f - naturalTop;
-                        partial = panelHeight - cardH * 0.6f - naturalTop;
-                    }
-                }
-
-                float target;
-                if (narrow)
-                    target = 0f; // panel estrecho: sin drawer (grupos estáticos por @media)
-                else if (IsSelectedTimeCard(btn))
-                    target = (btn == _hoveredTimeCard || btn == _focusedTimeCard) ? -3f : -2f; // selección arriba
-                else if (btn == _hoveredTimeCard || btn == _focusedTimeCard)
-                    target = partial - 3f; // hover/foco de ESTA tarjeta: sube ~60% con leve lift
-                else
-                    target = parked; // la hermana y el resto: aparcadas (no se descubren)
-
-                btn.style.translate = new Translate(new Length(0f, LengthUnit.Pixel), new Length(target, LengthUnit.Pixel));
-            }
-        }
-
-        private bool IsSelectedTimeCard(Button btn)
-        {
-            return (_selectedTimeControl == Core.TimeControl.None   && btn == _btnTimeNone)
-                || (_selectedTimeControl == Core.TimeControl.Bullet && btn == _btnTimeBullet)
-                || (_selectedTimeControl == Core.TimeControl.Blitz  && btn == _btnTimeBlitz)
-                || (_selectedTimeControl == Core.TimeControl.Rapid  && btn == _btnTimeRapid);
-        }
+        // ── Selector de partida ─────────────────────────────────────────────
+        // Lo conduce DifficultyCarousel (carrusel + resumen). El único
+        // punto de contacto con el arranque es OnDifficultySelected, abajo.
 
         private void OnDifficultySelected(DifficultyLevel selectedLevel)
         {

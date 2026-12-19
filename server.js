@@ -29170,6 +29170,107 @@ app.post('/wildfireworks/auth/login', async (req, res) => {
   }
 });
 
+// Sesion de Wild Fireworks con la cuenta de Surface: el usuario entra con su
+// usuario y contrasena de Surface y la cuenta de Wild Fireworks queda vinculada
+// automaticamente (sin pedir un segundo usuario). Devuelve Tides y Polvo
+// Artificial (moneda 'sparks' del monedero unificado).
+app.post('/wildfireworks/surface/session', async (req, res) => {
+  const username = String(req.body?.username || req.body?.surfaceUsername || '').trim();
+  const password = String(req.body?.password || '').trim();
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Ingresa tu usuario y contrasena de Surface' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await ensureWildFireworksTables(client);
+
+    const surfaceUser = await resolveSurfaceUserByCredentials(client, username, password);
+    if (!surfaceUser?.id) {
+      await client.query('ROLLBACK');
+      return res.status(401).json({ error: 'Usuario o contrasena de Surface incorrectos' });
+    }
+
+    const { rows: linkedRows } = await client.query(
+      `SELECT id, surface_user_id, username, created_at
+       FROM wild_fireworks_users
+       WHERE surface_user_id = $1
+       LIMIT 1`,
+      [Number(surfaceUser.id)]
+    );
+
+    let wfUser = linkedRows[0] || null;
+    let created = false;
+    if (!wfUser) {
+      let wfUsername = sanitizeWildFireworksUsername(surfaceUser.username).slice(0, 40);
+      if (wfUsername.length < 3) wfUsername = ('artificiero_' + surfaceUser.id).slice(0, 40);
+
+      const { rows: taken } = await client.query(
+        `SELECT id FROM wild_fireworks_users
+         WHERE LOWER(username) = LOWER($1) AND surface_user_id <> $2
+         LIMIT 1`,
+        [wfUsername, Number(surfaceUser.id)]
+      );
+      if (taken.length) wfUsername = (wfUsername.slice(0, 28) + '#' + surfaceUser.id).slice(0, 40);
+
+      const randomHash = await bcrypt.hash(crypto.randomUUID(), 10);
+      const { rows: inserted } = await client.query(
+        `INSERT INTO wild_fireworks_users (surface_user_id, username, password_hash)
+         VALUES ($1, $2, $3)
+         RETURNING id, surface_user_id, username, created_at`,
+        [Number(surfaceUser.id), wfUsername, randomHash]
+      );
+      wfUser = inserted[0];
+      created = true;
+    }
+
+    const { rows: profileRows } = await client.query(
+      `SELECT sparks FROM wild_fireworks_profiles WHERE user_id = $1 LIMIT 1`,
+      [Number(wfUser.id)]
+    );
+    const profilePolvo = sanitizeSparksBalance(profileRows[0]?.sparks, 0);
+    const walletPolvo = sanitizeSparksBalance(await getUnifiedBalance(client, Number(surfaceUser.id), 'sparks'), 0);
+    // Solo en el primer vinculo se acepta el saldo local del juego (el que
+    // tenia el jugador antes de iniciar sesion); despues manda Surface.
+    const seedPolvo = created ? Math.min(1000000, sanitizeSparksBalance(req.body?.polvo, 0)) : 0;
+    const polvo = Math.max(profilePolvo, walletPolvo, seedPolvo);
+    const walletTides = Math.max(0, Math.floor(Number(await getUnifiedBalance(client, Number(surfaceUser.id), 'tides')) || 0));
+
+    await client.query(
+      `INSERT INTO wild_fireworks_profiles (user_id, sparks, last_sync_at)
+       VALUES ($1, $2, NOW())
+       ON CONFLICT (user_id) DO UPDATE
+         SET sparks = EXCLUDED.sparks,
+             last_sync_at = NOW(),
+             updated_at = NOW()`,
+      [Number(wfUser.id), polvo]
+    );
+    if (polvo !== walletPolvo) {
+      await setUnifiedBalance(client, Number(surfaceUser.id), 'sparks', polvo);
+    }
+
+    await client.query('COMMIT');
+    return res.json({
+      success: true,
+      token: issueWildFireworksToken(wfUser),
+      linked: true,
+      polvo,
+      sparks: polvo,
+      tides: walletTides,
+      username: surfaceUser.username,
+      surface: { id: Number(surfaceUser.id), username: surfaceUser.username },
+      wildfireworks: { id: Number(wfUser.id), username: wfUser.username, created_at: wfUser.created_at }
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Error en POST /wildfireworks/surface/session:', err);
+    return res.status(500).json({ error: 'Error interno al iniciar sesion en WildFireworks' });
+  } finally {
+    client.release();
+  }
+});
+
 app.get('/wildfireworks/profile', async (req, res) => {
   const token = parseWildFireworksAuthToken(req);
   const decoded = decodeWildFireworksTokenOrNull(token);

@@ -422,10 +422,10 @@ function hideAlert(id) {
 }
 
 // Puerta del panel: se exige una sesión de administración válida guardada
-// del dashboard (ocean_pay_user) antes de mostrar el panel.
+// del dashboard (surface_user) antes de mostrar el panel.
 function isAdminPanelSession() {
   try {
-    const raw = localStorage.getItem('ocean_pay_user');
+    const raw = localStorage.getItem('surface_user');
     if (!raw) return false;
     const u = JSON.parse(raw);
     return String(u?.username || '').trim().toLowerCase() === 'oceanandwild';
@@ -1390,7 +1390,7 @@ function getCurrentAdminName() {
   // si no el nombre admin por defecto. El backend guarda este valor
   // en updated_by en cada cambio de porcentaje.
   try {
-    const raw = localStorage.getItem('ocean_pay_user');
+    const raw = localStorage.getItem('surface_user');
     if (raw) {
       const u = JSON.parse(raw);
       const n = String(u?.username || '').trim();

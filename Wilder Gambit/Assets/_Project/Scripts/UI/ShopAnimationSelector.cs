@@ -51,8 +51,6 @@ namespace WilderGambit.UI
             public int priceGambits;
             /// <summary>Precio en Tides (divisa premium). 0 = se paga en Gambits.</summary>
             public int priceTides;
-            /// <summary>Solo se consigue en un evento: no se compra ni entra al carrito.</summary>
-            public bool eventOnly;
             public Func<bool> isOwned;
             public Action own;
             public Func<bool> isEquipped;
@@ -132,25 +130,6 @@ namespace WilderGambit.UI
                 own = ForkCometFx.OwnAndEquip,
                 isEquipped = ForkCometFx.IsEquipped,
                 art = () => ForkCometFx.GetArtSprite(),
-            },
-            new AnimItem
-            {
-                id = SolsticeBellsFx.AnimId,
-                displayName = "Doce Campanadas",
-                icon = "🔔",
-                rarity = "LEGENDARIA",
-                triggerLabel = "VICTORIA",
-                durationLabel = "3,2 s",
-                abilityDesc =
-                    "Al ganar la partida, doce anillos de latón y escarcha laten sobre el tablero " +
-                    "mientras cae una nevada quieta. La noche más larga se cierra con campanas. " +
-                    "Pura cosmética: no toca reglas ni recompensas.",
-                priceGambits = 0,
-                eventOnly = true,
-                isOwned = SolsticeBellsFx.IsOwned,
-                own = SolsticeBellsFx.OwnAndEquip,
-                isEquipped = SolsticeBellsFx.IsEquipped,
-                art = () => SolsticeBellsFx.GetArtSprite(),
             },
         };
 
@@ -334,13 +313,6 @@ namespace WilderGambit.UI
                 inventory.AddToClassList("bg-card-state");
                 footer.Add(inventory);
             }
-            else if (item.eventOnly)
-            {
-                var eventLabel = new Label("❄  EVENTO · SOLSTICIO");
-                eventLabel.AddToClassList("bg-card-state");
-                eventLabel.AddToClassList("bg-card-state-locked");
-                footer.Add(eventLabel);
-            }
             else if (canAfford)
             {
                 if (usesTides)
@@ -432,18 +404,14 @@ namespace WilderGambit.UI
                 _detailKicker.text = $"ANIMACIÓN  •  {ShopRarity.CanonicalLabel(item.rarity)}";
                 ShopRarity.StyleDetailKicker(_detailKicker, item.rarity);
             }
-            if (_detailPrice != null)
-                _detailPrice.text = item.eventOnly
-                    ? "EVENTO"
-                    : usesTides ? $"💧 {price:N0} Tides" : $"{price:N0} Gambits";
+            if (_detailPrice != null)  _detailPrice.text = usesTides ? $"💧 {price:N0} Tides" : $"{price:N0} Gambits";
             if (_detailStock != null)
             {
                 _detailStock.text = equipped ? "● EN USO"
                                   : owned ? "EN POSESIÓN · SE EQUIPA EN EL INVENTARIO"
-                                  : item.eventOnly ? "EXCLUSIVA DEL SOLSTICIO"
                                   : "BLOQUEADO";
             }
-            // Esta pestaña no tiene ofertas: apaga el distintivo de oferta.
+            // Esta pestaña no tiene ofertas: apaga el distintivo de Halloween.
             ShopVariantSelector.ClearOfferBadge(_detail);
 
             // Ficha de gatillo: título + mecánica
@@ -529,7 +497,6 @@ namespace WilderGambit.UI
 
             AnimItem item = Items[index];
             if (item.isOwned()) return false;
-            if (item.eventOnly) return false;
 
             bool usesTides = item.priceTides > 0;
             int price = usesTides ? item.priceTides : item.priceGambits;
@@ -565,8 +532,7 @@ namespace WilderGambit.UI
             if (showing && index >= 0 && index < Items.Length && !Items[index].isOwned())
             {
                 AnimItem item = Items[index];
-                purchasable = !item.eventOnly
-                    && (item.priceTides > 0 ? item.priceTides : item.priceGambits) > 0;
+                purchasable = (item.priceTides > 0 ? item.priceTides : item.priceGambits) > 0;
             }
 
             ShopCart.RefreshDetailButton(
@@ -641,7 +607,6 @@ namespace WilderGambit.UI
             if (index < 0 || index >= Items.Length) return;
             AnimItem item = Items[index];
             if (item.isOwned()) return;
-            if (item.eventOnly) return;
 
             bool usesTides = item.priceTides > 0;
             string coin = usesTides ? "Tides" : "Gambits";

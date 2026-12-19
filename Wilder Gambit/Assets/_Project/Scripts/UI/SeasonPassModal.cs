@@ -31,11 +31,10 @@ namespace WilderGambit.UI
         /// <summary>
         /// Niveles de la temporada. La pista scrollea en horizontal.
         /// 30 niveles (recortada de 75 por la duración corta de la T1) + el pago
-        /// en Gambits que pediste para el pase.
+        /// en Dulces que pediste para el pase.
         /// </summary>
-        public const int TierCount = SeasonProgress.TierCount;
-        /// <summary>Misma cifra que usa la economía: el resultado y el pase nunca se separan.</summary>
-        public const int XpPerTier = SeasonProgress.XpPerTier;
+        public const int TierCount = 30;
+        public const int XpPerTier = 60;
 
         private const string KeyPremium = "WG_SeasonPass_Premium";
         private const string KeyClaimBasic = "WG_SeasonPass_ClaimB_";
@@ -71,26 +70,15 @@ namespace WilderGambit.UI
         private VisualElement _claimOverlay;
         private VisualElement _claimCard;
         private VisualElement _claimDetails;
-        private VisualElement _claimSparkles;   // fila de chispas (sprites generados)
-        private VisualElement _claimEmblem;     // emblema solar con latido suave
+        private Label _claimSparkles;
         private IVisualElementScheduledItem _claimTicker;
         private float _claimStart;
         private bool _claimAnimating;
         private string _claimToastTitle;
         private string _claimToastDetail;
 
-        /// <summary>Escala de encaje: la tarjeta se achica en ventanas bajas sin deformar el arte.</summary>
-        private float _claimFitScale = 1f;
-        /// <summary>Con el puntero sobre la tarjeta la cuenta de cierre se congela (deja leer).</summary>
-        private bool _claimHover;
-        private bool _claimDismissRequested;
-
-        // Proporción fija: es la de la placa ornamental (440×600).
-        private const float ClaimCardWidth = 440f;
-        private const float ClaimCardHeight = 600f;
-
         private const float ClaimInTime = 0.45f;
-        private const float ClaimHoldTime = 8.0f;
+        private const float ClaimHoldTime = 1.15f;
         private const float ClaimOutTime = 0.38f;
 
         // ── Modal de compra del Gambito Real ─────────────────────────────
@@ -106,7 +94,6 @@ namespace WilderGambit.UI
         private TextField _buyUser;
         private TextField _buyPass;
         private Label _buyPrice;
-        private Label _buyKicker;
         private Label _buyAccount;
         private Label _buyBalance;
         private Label _buyError;
@@ -120,37 +107,10 @@ namespace WilderGambit.UI
         private bool _buyBusy;
 
         /// <summary>Precio de respaldo (si el servidor no contesta). El real lo manda el servidor.</summary>
-        private const int FallbackPriceTides = 400;
+        private const int FallbackPriceTides = 450;
         private int _buyPriceTides = FallbackPriceTides;
 
         private const float BuyInTime = 0.26f;
-
-        // ── Cierre de temporada (overlay negro + cartel de la T2) ────────
-        //
-        // La T1 terminó el 30/11 y la T2 todavía no tiene fecha: en vez de
-        // abrir una pista vacía, el pase muestra este cartel. Es un overlay
-        // a sangre dentro de la misma vista, así que tapa también la compra
-        // y cualquier cobro. El único control es VOLVER AL MENÚ.
-
-        private VisualElement _closedView;
-        private VisualElement _closedBackdrop;
-        private VisualElement _closedEmbers;
-        private VisualElement _closedSlot;
-        private VisualElement _closedPoster;
-        private Button _closedBack;
-        private IVisualElementScheduledItem _closedTicker;
-        private float _closedT;
-        private float _closedScale = 1f;
-        private bool _closedOpen;
-
-        private const int ClosedMoteCount = 16;
-        private const float ClosedPosterWidth = 526f;
-        private const float ClosedPosterHeight = 728f;
-
-        private readonly VisualElement[] _closedMotes = new VisualElement[ClosedMoteCount];
-        private readonly Vector2[] _closedMotePos = new Vector2[ClosedMoteCount];
-        private readonly float[] _closedMoteSpeed = new float[ClosedMoteCount];
-        private readonly float[] _closedMotePhase = new float[ClosedMoteCount];
 
         // ── API de temporada ──────────────────────────────────────────────
 
@@ -159,12 +119,6 @@ namespace WilderGambit.UI
         /// Sin XP, sin niveles y sin cobros hasta la fecha de inicio.
         /// </summary>
         public static bool IsPreSeason => SeasonCalendar.IsPreSeasonNow;
-
-        /// <summary>
-        /// Entre temporadas: la T1 terminó y la T2 todavía no tiene fecha.
-        /// El pase se ve cerrado, sin XP, sin niveles y sin cobros.
-        /// </summary>
-        public static bool IsClosed => SeasonCalendar.IsClosedNow;
 
         /// <summary>Fecha en que arranca la temporada vigente.</summary>
         private static DateTime SeasonStart => SeasonCalendar.CurrentStart;
@@ -177,8 +131,19 @@ namespace WilderGambit.UI
 
         public static bool HasPremium => PlayerPrefs.GetInt(KeyPremium, 0) == 1;
 
-        /// <summary>XP total de la temporada (partidas + logros). En pretemporada es 0.</summary>
-        public static int EffectiveXp => SeasonProgress.EffectiveXp;
+        /// <summary>
+        /// Bonus estable de cuenta: logros (no se resetea con la semana, así el
+        /// nivel nunca se desinfla los lunes). Misiones y segmentos aportan vía
+        /// <see cref="SeasonProgress"/> al cobrarse, no aquí.
+        /// </summary>
+        private static int DerivedXp()
+        {
+            if (IsPreSeason) return 0;
+            try { return Achievements.UnlockedCount * 20; } catch { return 0; }
+        }
+
+        /// <summary>XP total de la temporada. En pretemporada es 0: nada cuenta todavía.</summary>
+        public static int EffectiveXp => IsPreSeason ? 0 : StoredXp + DerivedXp();
 
         public static int LevelFor(int xp) => Mathf.Clamp(xp / XpPerTier, 0, TierCount);
 
@@ -206,6 +171,8 @@ namespace WilderGambit.UI
         {
             /// <summary>Gambits (moneda-corona).</summary>
             Gambits,
+            /// <summary>Dulces: la moneda temporal de la velada de Halloween.</summary>
+            Dulces,
             /// <summary>Un cambio de misión diaria (1 gratis al día).</summary>
             Reroll,
             /// <summary>Skin de pieza (<see cref="PieceSkinManager.OwnSkin"/>).</summary>
@@ -226,6 +193,8 @@ namespace WilderGambit.UI
             public string icon;
             public string name;
             public int gambits;
+            /// <summary>Dulces (moneda del evento de Halloween); 0 si no aplica.</summary>
+            public int dulces;
             /// <summary>Id de skin, variante o animación.</summary>
             public string refId;
             /// <summary>Índice de catálogo: skin, fondo o tablero.</summary>
@@ -236,6 +205,12 @@ namespace WilderGambit.UI
         {
             kind = RewardKind.Gambits, icon = "♔", name = "Gambits",
             gambits = amount, index = -1,
+        };
+
+        private static Reward Dulces(int amount) => new Reward
+        {
+            kind = RewardKind.Dulces, icon = HalloweenCurrency.Icon, name = HalloweenCurrency.Label,
+            dulces = amount, index = -1,
         };
 
         private static Reward Reroll() => new Reward
@@ -278,68 +253,35 @@ namespace WilderGambit.UI
             name = BoardBackgroundManager.GetDisplayName(index), index = index,
         };
 
-        // ── T1 «El Rey Ígneo» · Vía libre: moneda y los desbloqueos de entrada ──
+        // ── Vía libre: moneda y los desbloqueos de entrada ────────────────
 
-        private static readonly Reward[] BasicRewardsS1 =
+        private static readonly Reward[] BasicRewards =
         {
-            Gambits(50), Gambits(60), Reroll(), Gambits(20), Gambits(80),
+            Gambits(50), Gambits(60), Reroll(), Dulces(4), Gambits(80),
             Skin("skin_pawn_golden"), Gambits(100), Reroll(), Gambits(120), Backdrop(2),
-            Gambits(25), Gambits(150), Gambits(170), Reroll(), Gambits(190),
-            Skin("skin_pawn_sprout"), Gambits(220), Gambits(30), Gambits(250), Backdrop(3),
-            Gambits(280), Reroll(), Gambits(310), Gambits(30), Gambits(340),
+            Dulces(5), Gambits(150), Gambits(170), Reroll(), Gambits(190),
+            Skin("skin_pawn_sprout"), Gambits(220), Dulces(6), Gambits(250), Backdrop(3),
+            Gambits(280), Reroll(), Gambits(310), Dulces(6), Gambits(340),
             Reroll(), Gambits(380), Board(2), Gambits(420), Skin("skin_king_igneous"),
         };
 
-        // ── T1 «El Rey Ígneo» · Vía real: catálogo premium. Sin Tides: el pase se cobra y paga ─
+        // ── Vía real: catálogo premium. Sin Tides: el pase se cobra y paga ─
         //    solo con moneda y desbloqueos del juego.
 
-        private static readonly Reward[] PremiumRewardsS1 =
+        private static readonly Reward[] PremiumRewards =
         {
-            Gambits(100), Reroll(), Skin("skin_bishop_frost"), Gambits(50), Variant("lancer", "⚔️", "Peón Lancero"),
-            Gambits(200), Skin("skin_necro_pulse"), Gambits(60), Skin("skin_rook_abyss"), Animation(DefeatFx.AnimId, "🔥", "Ceniza al Viento"),
+            Gambits(100), Reroll(), Skin("skin_bishop_frost"), Dulces(10), Variant("lancer", "⚔️", "Peón Lancero"),
+            Gambits(200), Skin("skin_necro_pulse"), Dulces(12), Skin("skin_rook_abyss"), Animation(DefeatFx.AnimId, "🔥", "Ceniza al Viento"),
             Reroll(), Variant("rider", "🐎", "Dama Jinete"), Skin("skin_knight_obsidian"), Gambits(300), Backdrop(4),
-            Skin("skin_king_solar"), Gambits(75), Animation(DoubleCheckFx.AnimId, "⚔️", "Doble Filo"), Skin("skin_queen_shadow"), Board(3),
+            Skin("skin_king_solar"), Dulces(15), Animation(DoubleCheckFx.AnimId, "⚔️", "Doble Filo"), Skin("skin_queen_shadow"), Board(3),
             Variant("necromancer", "💀", "Alfil Nigromante"), Skin("skin_knight_storm"), Backdrop(5), Animation(ForkCometFx.AnimId, "☄️", "Cometa Ígnea"), Board(5),
             Skin("skin_rook_crimson"), Skin("skin_necro_lunar"), Animation(BrilliantFx.AnimId, "💫", "Destello Táctico"), Gambits(800), Variant("fragua", "🔥", "Torre Fragua"),
         };
 
-        // ── T2 «Choque de Mitologías» (01/01/2027 → 01/02/2027) ──────────────
-        // Seis skins griegas y seis nórdicas (arte Flow en Resources/Skins),
-        // sin repetir lo que ya dio la T1: fondos 6-9 y tableros 4/6/7/8/9.
-
-        private static readonly Reward[] BasicRewardsS2 =
-        {
-            Gambits(50), Gambits(60), Reroll(), Gambits(20), Gambits(80),
-            Skin("skin_pawn_hoplite"), Gambits(100), Reroll(), Gambits(120), Backdrop(6),
-            Gambits(25), Gambits(150), Gambits(170), Reroll(), Gambits(190),
-            Skin("skin_bishop_apollo"), Gambits(220), Gambits(30), Gambits(250), Backdrop(9),
-            Gambits(280), Reroll(), Gambits(310), Skin("skin_rook_bifrost"), Board(8),
-            Gambits(340), Reroll(), Gambits(380), Gambits(420), Skin("skin_king_zeus"),
-        };
-
-        private static readonly Reward[] PremiumRewardsS2 =
-        {
-            Gambits(100), Reroll(), Skin("skin_pawn_draugr"), Gambits(50), Skin("skin_knight_pegasus"),
-            Gambits(200), Skin("skin_bishop_odin"), Gambits(60), Skin("skin_rook_parthenon"), Board(4),
-            Reroll(), Skin("skin_knight_valkyrie"), Gambits(300), Skin("skin_queen_athena"), Backdrop(7),
-            Skin("skin_queen_freyja"), Gambits(75), Board(6), Gambits(340), Backdrop(8),
-            Gambits(360), Board(7), Gambits(420), Reroll(), Board(9),
-            Gambits(550), Reroll(), Gambits(700), Gambits(800), Skin("skin_king_thor"),
-        };
-        
-
         /// <summary>Recompensa de un nivel. Nunca falla: si la tabla es corta, cicla.</summary>
-        /// <summary>
-        /// Tabla vigente: la T1 hasta el 30/11/2026; desde la T2 (01/01/2027)
-        /// mandan las tablas de «Choque de Mitologías». Las temporadas
-        /// siguientes reutilizan la T2 hasta que tengan tabla propia.
-        /// </summary>
         private static Reward RewardAt(int tier, bool premium)
         {
-            bool season2 = SeasonCalendar.CurrentId != "S1";
-            Reward[] table = premium
-                ? (season2 ? PremiumRewardsS2 : PremiumRewardsS1)
-                : (season2 ? BasicRewardsS2 : BasicRewardsS1);
+            Reward[] table = premium ? PremiumRewards : BasicRewards;
             if (table == null || table.Length == 0) return Gambits(0);
             return table[(tier - 1) % table.Length];
         }
@@ -350,6 +292,7 @@ namespace WilderGambit.UI
             switch (r.kind)
             {
                 case RewardKind.Gambits: return $"{r.gambits:N0}";
+                case RewardKind.Dulces: return $"{r.dulces:N0} {HalloweenCurrency.Icon}";
                 case RewardKind.Reroll: return "1 AL DÍA";
                 case RewardKind.Skin:
                     return r.index >= 0 ? RarityLabel(PieceSkinManager.GetSkinRarity(r.index)) : "PIEZA";
@@ -384,6 +327,7 @@ namespace WilderGambit.UI
             switch (r.kind)
             {
                 case RewardKind.Gambits: return "season-name-gambits";
+                case RewardKind.Dulces: return "season-name-gambits";
                 case RewardKind.Reroll: return "season-name-reroll";
                 case RewardKind.Variant: return "season-name-variant";
                 case RewardKind.Animation: return "season-name-animation";
@@ -654,28 +598,10 @@ namespace WilderGambit.UI
             _buyUser = _root.Q<TextField>("season-buy-username");
             _buyPass = _root.Q<TextField>("season-buy-password");
             _buyPrice = _root.Q<Label>("season-buy-price");
-            _buyKicker = _root.Q<Label>("season-buy-kicker");
             _buyAccount = _root.Q<Label>("season-buy-account-label");
             _buyBalance = _root.Q<Label>("season-buy-balance");
             _buyError = _root.Q<Label>("season-buy-error");
             _buyLoginRow = _root.Q<VisualElement>("season-buy-login");
-
-            // Cierre de temporada (overlay + cartel de la T2)
-            _closedView = _root.Q<VisualElement>("season-closed-view");
-            _closedBackdrop = _root.Q<VisualElement>("season-closed-backdrop");
-            _closedEmbers = _root.Q<VisualElement>("season-closed-embers");
-            _closedSlot = _root.Q<VisualElement>("season-closed-slot");
-            _closedPoster = _root.Q<VisualElement>("season-closed-poster");
-            _closedBack = _root.Q<Button>("btn-close-season-closed");
-            _closedBack?.RegisterCallback<ClickEvent>(_ => Close());
-            BuildClosedMotes();
-            SeasonPassSprites.Apply(_closedBackdrop, SeasonPassSprites.Season2Backdrop);
-            SeasonPassSprites.Apply(_closedPoster, SeasonPassSprites.Season2Poster);
-            if (_closedView != null)
-                _closedView.RegisterCallback<GeometryChangedEvent>(_ =>
-                {
-                    if (_closedOpen) LayoutClosed();
-                });
 
             _root.Q<Button>("btn-season-buy-close")?.RegisterCallback<ClickEvent>(_ => CloseBuyView());
             _btnBuyConfirm?.RegisterCallback<ClickEvent>(_ => OnBuyConfirm());
@@ -720,11 +646,6 @@ namespace WilderGambit.UI
                 _subscribed = true;
             }
             Refresh();
-
-            // Temporada cerrada: el cartel ya tapa la pista y no hay nada que
-            // centrar ni sincronizar con el servidor.
-            if (IsClosed) return;
-
             ScrollToCurrentLevel();
 
             // El servidor es quien sabe si el Gambito Real ya es tuyo: al abrir
@@ -736,8 +657,6 @@ namespace WilderGambit.UI
         {
             CloseBuyView(false);
             if (_claimAnimating) FinishClaimOverlay();
-            _closedOpen = false;
-            _closedTicker?.Pause();
             if (!_subscribed) return;
             GambitProgress.OnChanged -= Refresh;
             _subscribed = false;
@@ -747,8 +666,6 @@ namespace WilderGambit.UI
         {
             CloseBuyView(false);
             if (_claimAnimating) FinishClaimOverlay();
-            _closedOpen = false;
-            _closedTicker?.Pause();
             if (_subscribed)
             {
                 GambitProgress.OnChanged -= Refresh;
@@ -830,10 +747,6 @@ namespace WilderGambit.UI
         {
             if (_root == null) return;
 
-            // Cierre entre temporadas: el cartel tapa todo. No se pinta la
-            // pista (ni se toca el scroll) hasta que la T2 tenga fecha.
-            if (RefreshClosedState()) return;
-
             SyncOrientation();
 
             int xp = EffectiveXp;
@@ -841,12 +754,6 @@ namespace WilderGambit.UI
             bool premium = HasPremium;
 
             if (_seasonLabel != null) _seasonLabel.text = SeasonCalendar.CurrentTitle;
-            if (_buyKicker != null)
-            {
-                string title = SeasonCalendar.CurrentTitle;
-                int sep = title.IndexOf('·');
-                _buyKicker.text = sep >= 0 ? "PASE DE TEMPORADA · " + title.Substring(sep + 1).Trim() : title;
-            }
             if (_timerLabel != null)
             {
                 try { _timerLabel.text = SeasonCalendar.TimeTextNow.ToUpperInvariant(); }
@@ -878,126 +785,6 @@ namespace WilderGambit.UI
             BuildTrack(level, premium);
         }
 
-        // ── Cierre de temporada ─────────────────────────────────────────
-
-        /// <summary>
-        /// Muestra u oculta el cartel de cierre. Devuelve true si el pase está
-        /// cerrado: en ese caso no hay pista que pintar debajo.
-        /// </summary>
-        private bool RefreshClosedState()
-        {
-            if (_closedView == null) return false;
-
-            bool closed = IsClosed;
-            _closedView.EnableInClassList("hidden", !closed);
-
-            if (!closed)
-            {
-                _closedOpen = false;
-                _closedTicker?.Pause();
-                return false;
-            }
-
-            if (!_closedOpen)
-            {
-                _closedOpen = true;
-                _closedT = 0f;
-                _closedTicker?.Resume();
-                LayoutClosed();
-                _closedView.schedule.Execute(LayoutClosed).StartingIn(40);
-            }
-            return true;
-        }
-
-        /// <summary>Brasas mínimas que suben detrás del cartel.</summary>
-        private void BuildClosedMotes()
-        {
-            if (_closedEmbers == null) return;
-
-            for (int i = 0; i < ClosedMoteCount; i++)
-            {
-                var mote = new VisualElement { pickingMode = PickingMode.Ignore };
-                mote.AddToClassList("season-closed-mote");
-
-                float size = UnityEngine.Random.Range(2f, 4.5f);
-                mote.style.width = size;
-                mote.style.height = size;
-                mote.style.borderTopLeftRadius = size * 0.5f;
-                mote.style.borderTopRightRadius = size * 0.5f;
-                mote.style.borderBottomLeftRadius = size * 0.5f;
-                mote.style.borderBottomRightRadius = size * 0.5f;
-
-                _closedMotePos[i] = new Vector2(
-                    UnityEngine.Random.Range(4f, 96f),
-                    UnityEngine.Random.Range(8f, 102f));
-                _closedMoteSpeed[i] = UnityEngine.Random.Range(0.25f, 0.9f);
-                _closedMotePhase[i] = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
-
-                mote.style.left = Length.Percent(_closedMotePos[i].x);
-                mote.style.top = Length.Percent(_closedMotePos[i].y);
-                mote.style.opacity = 0f;
-
-                _closedEmbers.Add(mote);
-                _closedMotes[i] = mote;
-            }
-
-            _closedTicker = _closedView.schedule.Execute(ClosedTick).Every(40);
-            _closedTicker.Pause();
-        }
-
-        /// <summary>
-        /// Encaja el cartel entero (arte + textos) en la pantalla. Se escala
-        /// desde la esquina y el hueco de layout se achica a la par, así que
-        /// ni el cartel ni el botón se salen en ventanas bajas.
-        /// </summary>
-        private void LayoutClosed()
-        {
-            if (_closedView == null || _closedSlot == null || _closedPoster == null) return;
-
-            float w = _closedView.resolvedStyle.width;
-            float h = _closedView.resolvedStyle.height;
-            if (w <= 1f || h <= 1f) return;
-
-            const float buttonHeight = 54f;
-            const float gap = 18f;
-            const float margin = 30f;
-
-            float byHeight = (h - buttonHeight - gap - margin * 2f) / ClosedPosterHeight;
-            float byWidth = (w - margin * 2f) / ClosedPosterWidth;
-            _closedScale = Mathf.Clamp(Mathf.Min(byHeight, byWidth), 0.52f, 1f);
-
-            _closedSlot.style.width = ClosedPosterWidth * _closedScale;
-            _closedSlot.style.height = ClosedPosterHeight * _closedScale;
-            _closedPoster.style.scale = new Scale(new Vector2(_closedScale, _closedScale));
-        }
-
-        /// <summary>Respiración del cartel y brasas subiendo.</summary>
-        private void ClosedTick()
-        {
-            if (!_closedOpen) return;
-            _closedT += 0.04f;
-
-            if (_closedPoster != null)
-            {
-                float pulse = _closedScale * (1f + 0.003f * Mathf.Sin(_closedT * 1.35f));
-                _closedPoster.style.scale = new Scale(new Vector2(pulse, pulse));
-            }
-
-            for (int i = 0; i < _closedMotes.Length; i++)
-            {
-                var mote = _closedMotes[i];
-                if (mote == null) continue;
-
-                _closedMotePos[i].y -= _closedMoteSpeed[i] * 0.12f;
-                if (_closedMotePos[i].y < -2f) _closedMotePos[i].y = 102f;
-
-                float drift = Mathf.Sin(_closedT * 0.6f + _closedMotePhase[i]) * 0.5f;
-                mote.style.left = Length.Percent(_closedMotePos[i].x + drift);
-                mote.style.top = Length.Percent(_closedMotePos[i].y);
-                mote.style.opacity = 0.18f + 0.42f * (0.5f + 0.5f * Mathf.Sin(_closedT * 1.4f + _closedMotePhase[i]));
-            }
-        }
-
         /// <summary>
         /// Firma de todo lo que afecta al aspecto de la pista. Si no cambia, no se
         /// repinta: con 30 niveles son 60 tarjetas y rehacerlas en cada
@@ -1006,7 +793,6 @@ namespace WilderGambit.UI
         private int TrackStamp(int level, bool premium)
         {
             int hash = 17;
-            hash = hash * 31 + SeasonCalendar.CurrentId.GetHashCode();
             hash = hash * 31 + level;
             hash = hash * 31 + (premium ? 1 : 0);
             for (int i = 1; i <= TierCount; i++)
@@ -1549,10 +1335,8 @@ namespace WilderGambit.UI
 
             var amount = new Label(TagFor(r));
             amount.AddToClassList("season-reward-amount");
-            if (r.kind != RewardKind.Gambits)
+            if (r.kind != RewardKind.Gambits && r.kind != RewardKind.Dulces)
                 amount.AddToClassList("season-reward-amount-tag");
-            if (r.kind == RewardKind.Skin && r.index >= 0)
-                ShopRarity.StyleCardLabel(amount, PieceSkinManager.GetSkinRarity(r.index));
             amount.pickingMode = PickingMode.Ignore;
             card.Add(amount);
 
@@ -1634,6 +1418,18 @@ namespace WilderGambit.UI
                         return false;
                     }
                     detail = $"{r.gambits:N0} Gambits · {(premium ? "Gambito Real" : "Gambito Libre")}";
+                    return true;
+                }
+
+                case RewardKind.Dulces:
+                {
+                    if (r.dulces <= 0)
+                    {
+                        detail = "Recompensa vacía";
+                        return false;
+                    }
+                    HalloweenCurrency.Earn(r.dulces, where);
+                    detail = $"{r.dulces:N0} {HalloweenCurrency.Label} · moneda de la velada de Halloween";
                     return true;
                 }
 
@@ -1829,16 +1625,7 @@ namespace WilderGambit.UI
             if (IsPreSeason)
             {
                 _onToast?.Invoke("Pase de pretemporada",
-                    $"La temporada arranca el {SeasonStart:dd/MM} · el XP empieza a contar ese día");
-                WilderGambit.Audio.MusicManager.Instance?.PlayBackSound();
-                return;
-            }
-
-            // Temporada cerrada: el overlay tapa los botones, pero si alguna
-            // tarjeta quedó viva (o se fuerza por código) no se cobra nada.
-            if (IsClosed)
-            {
-                _onToast?.Invoke("Temporada cerrada", "La temporada 2 abre el 1 de enero.");
+                    $"El temporada arranca el {SeasonStart:dd/MM} · el XP empieza a contar ese día");
                 WilderGambit.Audio.MusicManager.Instance?.PlayBackSound();
                 return;
             }
@@ -1885,13 +1672,6 @@ namespace WilderGambit.UI
 
             _claimTicker?.Pause();
             _claimOverlay?.RemoveFromHierarchy();
-            _claimHover = false;
-            _claimDismissRequested = false;
-            _claimFitScale = 1f;
-
-            Color gold = new Color(0.949f, 0.831f, 0.478f);
-            Color goldDeep = new Color(0.827f, 0.678f, 0.278f);
-            Color ink = new Color(0.109f, 0.070f, 0.020f);
 
             var overlay = new VisualElement();
             overlay.name = "season-claim-overlay";
@@ -1903,205 +1683,50 @@ namespace WilderGambit.UI
             overlay.style.justifyContent = Justify.Center;
             overlay.style.alignItems = Align.Center;
             overlay.style.backgroundColor = new Color(0.008f, 0.016f, 0.04f, 0f);
-            overlay.pickingMode = PickingMode.Position;
-            overlay.focusable = true;
-
-            // Tocar en cualquier lado cierra; el botón del pie hace lo mismo.
-            overlay.RegisterCallback<ClickEvent>(_ => DismissClaimOverlay());
-            overlay.RegisterCallback<KeyDownEvent>(evt =>
-            {
-                if (evt.keyCode != KeyCode.Escape && evt.keyCode != KeyCode.Return && evt.keyCode != KeyCode.Space) return;
-                evt.StopPropagation();
-                DismissClaimOverlay();
-            });
 
             var card = new VisualElement();
-            card.name = "season-claim-card";
-            card.style.width = ClaimCardWidth;
-            card.style.height = ClaimCardHeight;
+            card.style.width = 440;
+            card.style.maxWidth = Length.Percent(92f);
+            card.style.paddingLeft = 30;
+            card.style.paddingRight = 30;
+            card.style.paddingTop = 24;
+            card.style.paddingBottom = 26;
             card.style.alignItems = Align.Center;
+            card.style.backgroundColor = new Color(0.043f, 0.071f, 0.149f, 0.97f); // #0B1226
+            card.style.borderTopWidth = 2;
+            card.style.borderBottomWidth = 2;
+            card.style.borderLeftWidth = 2;
+            card.style.borderRightWidth = 2;
+            card.style.borderTopColor = new Color(0.941f, 0.824f, 0.478f);         // #F0D27A
+            card.style.borderBottomColor = new Color(0.831f, 0.686f, 0.290f);       // #D4B36A
+            card.style.borderLeftColor = new Color(0.831f, 0.686f, 0.290f);
+            card.style.borderRightColor = new Color(0.831f, 0.686f, 0.290f);
+            card.style.borderTopLeftRadius = 20;
+            card.style.borderTopRightRadius = 20;
+            card.style.borderBottomLeftRadius = 20;
+            card.style.borderBottomRightRadius = 20;
             card.style.opacity = 0f;
             card.style.scale = new Scale(new Vector2(0.45f, 0.45f));
 
-            // Base de respaldo: si no carga el arte generado sigue siendo una tarjeta
-            // legible (mismo navy/borde dorado de antes). La placa de Flow va encima.
-            card.style.backgroundColor = new Color(0.043f, 0.071f, 0.149f, 0.97f);
-            SetRadius(card, 20);
-
-            // La tarjeta mantiene la proporción de la placa y se encoge si la
-            // ventana no da el alto: antes se recortaba en pantallas bajas.
-            overlay.RegisterCallback<GeometryChangedEvent>(evt =>
-            {
-                if (_claimOverlay != overlay) return;
-                if (evt.newRect.width <= 1f || evt.newRect.height <= 1f) return;
-                float fit = Mathf.Min(
-                    (evt.newRect.width - 24f) / ClaimCardWidth,
-                    (evt.newRect.height - 24f) / ClaimCardHeight);
-                _claimFitScale = Mathf.Clamp(Mathf.Min(1f, fit), 0.4f, 1f);
-            });
-
-            // El puntero sobre la tarjeta congela el cierre automático: da tiempo
-            // a leer el premio sin que el modal se escape solo.
-            card.RegisterCallback<PointerEnterEvent>(_ => _claimHover = true);
-            card.RegisterCallback<PointerLeaveEvent>(_ => _claimHover = false);
-
-            // Placa ornamental (Flow): filigrana dorada sobre navy, a sangre de tarjeta.
-            // Si falta el arte, la tarjeta dibuja su propio borde dorado.
-            bool hasPanel = ClaimArt.Get(ClaimArt.Panel) != null;
-            if (!hasPanel) SetBorder(card, 2, new Color(gold.r, gold.g, gold.b, 0.9f));
-
-            var panel = ClaimArt.Image(ClaimArt.Panel, ClaimCardWidth, ClaimCardHeight);
-            panel.style.position = Position.Absolute;
-            panel.style.left = 0;
-            panel.style.top = 0;
-            panel.style.right = 0;
-            panel.style.bottom = 0;
-            card.Add(panel);
-
-
-            var content = new VisualElement();
-            content.style.flexGrow = 1;
-            content.style.width = Length.Percent(100f);
-            content.style.alignItems = Align.Center;
-            // El contenido vive entre el escudo superior y el ornamento inferior
-            // de la placa: 138 px arriba (el escudo baja más que la filigrana)
-            // y 106 px abajo los dejan libres.
-            content.style.paddingLeft = 36;
-            content.style.paddingRight = 36;
-            content.style.paddingTop = 138;
-            content.style.paddingBottom = 106;
-            content.pickingMode = PickingMode.Ignore;
-
-            // Antetítulo con dos filetes: jerarquía sin encajonar el texto sobre
-            // el escudo de la placa.
-            var kickerRow = new VisualElement();
-            kickerRow.style.flexDirection = FlexDirection.Row;
-            kickerRow.style.alignItems = Align.Center;
-            kickerRow.style.justifyContent = Justify.Center;
-            kickerRow.style.width = Length.Percent(100f);
-            kickerRow.style.height = 16;
-            kickerRow.style.marginTop = 0;
-            kickerRow.style.flexShrink = 0;
-            kickerRow.pickingMode = PickingMode.Ignore;
-
-            var ruleL = new VisualElement();
-            ruleL.style.width = 30;
-            ruleL.style.height = 1;
-            ruleL.style.backgroundColor = new Color(gold.r, gold.g, gold.b, 0.5f);
-            kickerRow.Add(ruleL);
-
             var kicker = new Label(premium ? "RECOMPENSA REAL COBRADA" : "RECOMPENSA COBRADA");
-            kicker.style.fontSize = 10f;
+            kicker.style.fontSize = 11;
             kicker.style.unityFontStyleAndWeight = FontStyle.Bold;
-            kicker.style.color = gold;
-            kicker.style.letterSpacing = 2.2f;
-            kicker.style.marginLeft = 10;
-            kicker.style.marginRight = 10;
-            kicker.style.marginTop = 0;
-            kicker.style.marginBottom = 0;
+            kicker.style.color = new Color(0.478f, 0.541f, 0.690f); // #7A8AB0
             kicker.style.unityTextAlign = TextAnchor.MiddleCenter;
-            kickerRow.Add(kicker);
+            kicker.style.marginBottom = 12;
+            card.Add(kicker);
 
-            var ruleR = new VisualElement();
-            ruleR.style.width = 30;
-            ruleR.style.height = 1;
-            ruleR.style.backgroundColor = new Color(gold.r, gold.g, gold.b, 0.5f);
-            kickerRow.Add(ruleR);
-            content.Add(kickerRow);
-
-            // Cinta dorada con el nombre del premio (texto oscuro sobre el oro).
-            bool hasRibbon = ClaimArt.Get(ClaimArt.Ribbon) != null;
-            var ribbon = new VisualElement();
-            ribbon.style.width = 322;
-            ribbon.style.height = hasRibbon ? 104 : 40;
-            ribbon.style.marginTop = 0;
-            ribbon.style.marginBottom = 0;
-            ribbon.style.flexShrink = 0;
-            ribbon.pickingMode = PickingMode.Ignore;
-            var ribbonArt = ClaimArt.Image(ClaimArt.Ribbon, 322, 104);
-            ribbonArt.style.position = Position.Absolute;
-            ribbonArt.style.left = 0;
-            ribbonArt.style.top = 0;
-            ribbonArt.style.right = 0;
-            ribbonArt.style.bottom = 0;
-            ribbon.Add(ribbonArt);
-
-            // La cinta solo deja ~120 px útiles entre su marco grabado (el arte
-            // se ajusta con Contain y el lienzo trae márgenes). El ajuste real
-            // del nombre se hace más abajo, ya dentro del panel, para medir con
-            // la fuente del tema y no con la de respaldo.
-            const float ribbonTextWidth = 112f;
-            var name = new Label(reward.name);
-            name.style.position = Position.Absolute;
-            name.style.left = 101;
-            name.style.right = 101;
-            name.style.top = hasRibbon ? 22 : 0;
-            name.style.bottom = hasRibbon ? 22 : 0;
-            name.style.fontSize = 20f;
-            name.style.unityFontStyleAndWeight = FontStyle.Bold;
-            name.style.color = hasRibbon ? ink : gold;
-            name.style.unityTextAlign = TextAnchor.MiddleCenter;
-            name.style.whiteSpace = WhiteSpace.Normal;
-
-            ribbon.Add(name);
-            content.Add(ribbon);
-
-            // Escenario del premio: emblema solar de Flow detrás + miniatura del objeto.
-            const float stageSize = 130f;
-            var stage = new VisualElement();
-            stage.style.width = stageSize;
-            stage.style.height = stageSize;
-            stage.style.marginTop = 0;
-            stage.style.marginBottom = 0;
-            stage.style.flexShrink = 0;
-            stage.pickingMode = PickingMode.Ignore;
-
-            var emblem = ClaimArt.Image(ClaimArt.Emblem, stageSize, stageSize);
-            emblem.style.position = Position.Absolute;
-            emblem.style.left = 0;
-            emblem.style.top = 0;
-            emblem.style.right = 0;
-            emblem.style.bottom = 0;
-            stage.Add(emblem);
-            _claimEmblem = emblem;
-
+            // Miniatura del objeto (o emoji de respaldo), siempre centrada.
             Sprite art = ArtFor(reward);
             if (art != null)
             {
                 float sw = Mathf.Max(1f, art.rect.width);
                 float sh = Mathf.Max(1f, art.rect.height);
-
-                // Las skins y variantes son recortes sobre lienzos anchos con mucho
-                // margen transparente: si se contiene el lienzo entero, la pieza
-                // queda diminuta. Para ellas manda el alto; el ancho sobrante es
-                // transparente y no se ve. Moneda, dado, fondos y tableros siguen
-                // contenidos dentro del sol.
-                bool isPiece = reward.kind == RewardKind.Skin || reward.kind == RewardKind.Variant;
-                float boxW, boxH;
-                if (isPiece)
-                {
-                    boxH = stageSize * 0.8f;
-                    boxW = boxH * sw / sh;
-                }
-                else
-                {
-                    float box = stageSize * 0.76f;
-                    if (sw >= sh)
-                    {
-                        boxW = box;
-                        boxH = box * sh / sw;
-                    }
-                    else
-                    {
-                        boxH = box;
-                        boxW = box * sw / sh;
-                    }
-                }
+                float boxW = 150f, boxH = 150f;
+                if (sw / sh > boxW / boxH) boxH = boxW * sh / sw;
+                else boxW = boxH * sw / sh;
 
                 var artBox = new VisualElement();
-                artBox.style.position = Position.Absolute;
-                artBox.style.left = (stageSize - boxW) * 0.5f;
-                artBox.style.top = (stageSize - boxH) * 0.5f;
                 artBox.style.width = boxW;
                 artBox.style.height = boxH;
                 artBox.style.backgroundImage = new StyleBackground(art);
@@ -2109,246 +1734,80 @@ namespace WilderGambit.UI
                 artBox.style.backgroundPositionX = new StyleBackgroundPosition(new BackgroundPosition(BackgroundPositionKeyword.Center, new Length(0f)));
                 artBox.style.backgroundPositionY = new StyleBackgroundPosition(new BackgroundPosition(BackgroundPositionKeyword.Center, new Length(0f)));
                 artBox.style.backgroundRepeat = new StyleBackgroundRepeat(new BackgroundRepeat(Repeat.NoRepeat, Repeat.NoRepeat));
-                stage.Add(artBox);
+                card.Add(artBox);
             }
             else
             {
                 var icon = new Label(reward.icon);
-                icon.style.position = Position.Absolute;
-                icon.style.left = 0;
-                icon.style.right = 0;
-                icon.style.top = 34;
-                icon.style.bottom = 34;
-                icon.style.fontSize = 44;
-                icon.style.color = gold;
+                icon.style.fontSize = 64;
+                icon.style.color = new Color(0.941f, 0.824f, 0.478f);
                 icon.style.unityTextAlign = TextAnchor.MiddleCenter;
-                stage.Add(icon);
+                icon.style.height = 140;
+                icon.style.marginTop = 4;
+                card.Add(icon);
             }
-            content.Add(stage);
 
             // Textos en un bloque para animarlos juntos (entran deslizando).
             var details = new VisualElement();
             details.style.alignItems = Align.Center;
             details.style.width = Length.Percent(100f);
-            details.style.flexShrink = 0;
-            details.pickingMode = PickingMode.Ignore;
 
-            // Valor del premio en píldora: la cifra manda y no compite con el nombre.
-            string tagText = TagFor(reward);
-            bool rarityChip = reward.kind == RewardKind.Skin && reward.index >= 0;
-            if (rarityChip)
-            {
-                // La rareza de la pieza manda: ribbon de la regla global.
-                SkinRarity pieceRarity = PieceSkinManager.GetSkinRarity(reward.index);
-                details.Add(RarityStyle.BuildBadge(RarityStyle.LabelFor(pieceRarity), 28f, 12f));
-            }
-            else if (!string.IsNullOrEmpty(tagText))
-            {
-                bool isCurrency = reward.kind == RewardKind.Gambits;
-                var chip = new VisualElement();
-                chip.style.flexDirection = FlexDirection.Row;
-                chip.style.alignItems = Align.Center;
-                chip.style.justifyContent = Justify.Center;
-                chip.style.height = 25;
-                chip.style.flexShrink = 0;
-                chip.style.paddingLeft = 15;
-                chip.style.paddingRight = 15;
-                chip.style.backgroundColor = new Color(gold.r, gold.g, gold.b, 0.14f);
-                chip.pickingMode = PickingMode.Ignore;
-                SetBorder(chip, 1, new Color(gold.r, gold.g, gold.b, 0.6f));
-                SetRadius(chip, 13);
+            var name = new Label(reward.name);
+            name.style.fontSize = 24;
+            name.style.unityFontStyleAndWeight = FontStyle.Bold;
+            name.style.color = Color.white;
+            name.style.unityTextAlign = TextAnchor.MiddleCenter;
+            name.style.marginTop = 12;
+            details.Add(name);
 
-                var chipLabel = new Label(isCurrency ? "+" + tagText : tagText);
-                chipLabel.style.fontSize = 13;
-                chipLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
-                chipLabel.style.color = gold;
-                chipLabel.style.letterSpacing = 1.4f;
-                chipLabel.style.marginTop = 0;
-                chipLabel.style.marginBottom = 0;
-                chipLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
-                chip.Add(chipLabel);
-                details.Add(chip);
-            }
+            var tag = new Label(TagFor(reward));
+            tag.style.fontSize = 14;
+            tag.style.unityFontStyleAndWeight = FontStyle.Bold;
+            tag.style.color = new Color(0.941f, 0.824f, 0.478f);
+            tag.style.unityTextAlign = TextAnchor.MiddleCenter;
+            tag.style.marginTop = 4;
+            details.Add(tag);
 
             if (!string.IsNullOrEmpty(detail))
             {
-                // El nombre ya está en la cinta: el pie aporta contexto nuevo
-                // (destino, rareza o aviso) en vez de repetirlo.
-                string subText = detail;
-                if (!string.IsNullOrEmpty(reward.name) && subText.StartsWith(reward.name + " · ", StringComparison.Ordinal))
-                    subText = subText.Substring(reward.name.Length + 3);
-
-                if (reward.kind == RewardKind.Gambits)
-                {
-                    subText = premium
-                        ? "Acreditados en tu saldo · Gambito Real"
-                        : "Acreditados en tu saldo · Gambito Libre";
-                }
-                else if (subText.Length > 0)
-                {
-                    subText = char.ToUpperInvariant(subText[0]) + subText.Substring(1);
-                }
-
-                var sub = new Label(subText);
-                sub.style.fontSize = 12.5f;
-                sub.style.color = new Color(0.722f, 0.780f, 0.886f);
+                var sub = new Label(detail);
+                sub.style.fontSize = 13;
+                sub.style.color = new Color(0.624f, 0.690f, 0.816f); // #9FB0D0
                 sub.style.unityTextAlign = TextAnchor.MiddleCenter;
-                sub.style.marginTop = 3;
-                sub.style.marginBottom = 0;
-                sub.style.maxWidth = 300;
+                sub.style.marginTop = 10;
                 sub.style.whiteSpace = WhiteSpace.Normal;
                 details.Add(sub);
             }
 
-            // Pie: nivel flanqueado por dos chispas, apoyado sobre el ornamento.
-            bool hasSparkle = ClaimArt.Get(ClaimArt.Sparkle) != null;
-            var footer = new VisualElement();
-            footer.style.flexDirection = FlexDirection.Row;
-            footer.style.justifyContent = Justify.Center;
-            footer.style.alignItems = Align.Center;
-            footer.style.marginBottom = 3;
-            footer.style.height = 15;
-            footer.style.flexShrink = 0;
-
             var level = new Label($"NIVEL {tier} · {(premium ? "GAMBITO REAL" : "GAMBITO LIBRE")}");
-            level.style.fontSize = 10;
+            level.style.fontSize = 11;
             level.style.unityFontStyleAndWeight = FontStyle.Bold;
-            level.style.color = new Color(0.639f, 0.702f, 0.824f, 0.85f);
-            level.style.letterSpacing = 1.6f;
-            level.style.marginTop = 0;
-            level.style.marginBottom = 0;
+            level.style.color = new Color(0.478f, 0.541f, 0.690f);
             level.style.unityTextAlign = TextAnchor.MiddleCenter;
+            level.style.marginTop = 12;
+            details.Add(level);
 
-            if (hasSparkle)
-            {
-                var sparkL = ClaimArt.Image(ClaimArt.Sparkle, 14, 15);
-                sparkL.style.marginRight = 8;
-                sparkL.style.opacity = 0.6f;
-                footer.Add(sparkL);
-                footer.Add(level);
-                var sparkR = ClaimArt.Image(ClaimArt.Sparkle, 14, 15);
-                sparkR.style.marginLeft = 8;
-                sparkR.style.opacity = 0.6f;
-                footer.Add(sparkR);
-            }
-            else
-            {
-                footer.Add(level);
-            }
+            var sparkles = new Label("✦   ✦   ✦");
+            sparkles.style.fontSize = 14;
+            sparkles.style.color = new Color(0.941f, 0.824f, 0.478f);
+            sparkles.style.unityTextAlign = TextAnchor.MiddleCenter;
+            sparkles.style.marginTop = 14;
+            sparkles.style.opacity = 0f;
+            details.Add(sparkles);
 
-            // Columna inferior: los textos entran deslizando, el pie y el botón
-            // quedan fijos para no pisar el ornamento dorado de la placa.
-            var mid = new VisualElement();
-            mid.style.flexGrow = 1;
-            mid.style.width = Length.Percent(100f);
-            mid.style.alignItems = Align.Center;
-            mid.style.paddingTop = 6;
-            mid.pickingMode = PickingMode.Ignore;
-            mid.Add(details);
-
-            var spacer = new VisualElement();
-            spacer.style.flexGrow = 1;
-            spacer.pickingMode = PickingMode.Ignore;
-            mid.Add(spacer);
-            mid.Add(footer);
-
-            // Salida explícita: antes el overlay se cerraba solo en 2 s y no
-            // dejaba terminar de leer el premio.
-            var cta = new Button(DismissClaimOverlay);
-            cta.text = "CONTINUAR";
-            cta.style.width = 196;
-            cta.style.height = 34;
-            cta.style.marginTop = 3;
-            cta.style.flexShrink = 0;
-            cta.style.paddingLeft = 0;
-            cta.style.paddingRight = 0;
-            cta.style.backgroundColor = goldDeep;
-            cta.style.color = ink;
-            cta.style.fontSize = 11.5f;
-            cta.style.unityFontStyleAndWeight = FontStyle.Bold;
-            cta.style.letterSpacing = 2f;
-            cta.style.unityTextAlign = TextAnchor.MiddleCenter;
-            SetBorder(cta, 1, gold);
-            SetRadius(cta, 9);
-            cta.RegisterCallback<PointerEnterEvent>(_ => cta.style.backgroundColor = gold);
-            cta.RegisterCallback<PointerLeaveEvent>(_ => cta.style.backgroundColor = goldDeep);
-            cta.RegisterCallback<PointerDownEvent>(_ => cta.style.backgroundColor = new Color(0.741f, 0.588f, 0.208f));
-            cta.RegisterCallback<PointerUpEvent>(_ => cta.style.backgroundColor = _claimHover ? gold : goldDeep);
-            mid.Add(cta);
-
-            content.Add(mid);
-
-            card.Add(content);
+            card.Add(details);
             overlay.Add(card);
             _root.Add(overlay);
-
-            // El nombre ya está en el panel: se mide con la fuente real del tema
-            // y se encoge lo justo. Si ni al mínimo entra en una línea, envuelve
-            // en dos (la cinta admite 56 px de alto útil).
-            if (!string.IsNullOrEmpty(reward.name))
-            {
-                Vector2 measured = name.MeasureTextSize(
-                    reward.name,
-                    0f, VisualElement.MeasureMode.Undefined,
-                    0f, VisualElement.MeasureMode.Undefined);
-                if (measured.x > ribbonTextWidth && measured.x > 0f)
-                {
-                    float fitted = Mathf.Floor(20f * ribbonTextWidth / measured.x * 2f) / 2f;
-                    name.style.fontSize = Mathf.Max(12.5f, fitted);
-                }
-            }
 
             _claimOverlay = overlay;
             _claimCard = card;
             _claimDetails = details;
-            _claimSparkles = footer;
+            _claimSparkles = sparkles;
             _claimStart = Time.realtimeSinceStartup;
             _claimAnimating = true;
 
             TickClaimOverlay();
             _claimTicker = overlay.schedule.Execute(TickClaimOverlay).Every(16);
-            // Foco para que Escape/Enter también cierren, sin depender del mouse.
-            overlay.schedule.Execute(() =>
-            {
-                if (_claimOverlay == overlay) overlay.Focus();
-            }).StartingIn(20);
-        }
-
-        /// <summary>
-        /// Corta la espera y entra en la salida. La usan el botón, un clic en
-        /// cualquier parte del overlay y Escape/Enter.
-        /// </summary>
-        private void DismissClaimOverlay()
-        {
-            if (_claimOverlay == null || _claimDismissRequested) return;
-
-            float holdEnd = ClaimInTime + ClaimHoldTime;
-            float now = Time.realtimeSinceStartup;
-            // Un clic accidental justo al cobrar no debe saltar la animación.
-            if (now - _claimStart < 0.5f) return;
-
-            _claimDismissRequested = true;
-            if (now - _claimStart < holdEnd) _claimStart = now - holdEnd;
-        }
-
-        private static void SetBorder(VisualElement el, float width, Color color)
-        {
-            el.style.borderTopWidth = width;
-            el.style.borderBottomWidth = width;
-            el.style.borderLeftWidth = width;
-            el.style.borderRightWidth = width;
-            el.style.borderTopColor = color;
-            el.style.borderBottomColor = color;
-            el.style.borderLeftColor = color;
-            el.style.borderRightColor = color;
-        }
-
-        private static void SetRadius(VisualElement el, float radius)
-        {
-            el.style.borderTopLeftRadius = radius;
-            el.style.borderTopRightRadius = radius;
-            el.style.borderBottomLeftRadius = radius;
-            el.style.borderBottomRightRadius = radius;
         }
 
         private void TickClaimOverlay()
@@ -2361,16 +1820,7 @@ namespace WilderGambit.UI
                 return;
             }
 
-            // Con el puntero encima se congela el reloj: el overlay espera a que
-            // termines de leer en vez de cerrarse solo. Va con tiempo sin escalar
-            // porque el menú corre con timeScale 0.
-            float now = Time.realtimeSinceStartup;
-            if (_claimHover && !_claimDismissRequested && now - _claimStart > ClaimInTime + 0.1f)
-            {
-                _claimStart += Time.unscaledDeltaTime;
-            }
-
-            float t = now - _claimStart;
+            float t = Time.realtimeSinceStartup - _claimStart;
             float holdEnd = ClaimInTime + ClaimHoldTime;
             float total = holdEnd + ClaimOutTime;
 
@@ -2389,7 +1839,7 @@ namespace WilderGambit.UI
                 cardAlpha = Mathf.Clamp01(t / 0.22f);
 
                 float du = Mathf.Clamp01((t - 0.10f) / 0.50f);
-                detailsY = Mathf.Lerp(12f, 0f, 1f - Mathf.Pow(1f - du, 3f));
+                detailsY = Mathf.Lerp(26f, 0f, 1f - Mathf.Pow(1f - du, 3f));
             }
             else
             {
@@ -2404,25 +1854,15 @@ namespace WilderGambit.UI
 
             _claimOverlay.style.backgroundColor = new Color(0.008f, 0.016f, 0.04f, bgAlpha);
             _claimCard.style.opacity = cardAlpha;
-            _claimCard.style.scale = new Scale(new Vector2(cardScale * _claimFitScale, cardScale * _claimFitScale));
+            _claimCard.style.scale = new Scale(new Vector2(cardScale, cardScale));
             _claimDetails.style.translate = new Translate(new Length(0f, LengthUnit.Pixel), new Length(detailsY, LengthUnit.Pixel));
-
-            if (_claimEmblem != null)
-            {
-                float pulse = 1f + 0.035f * Mathf.Sin(t * 3.2f);
-                _claimEmblem.style.scale = new Scale(new Vector2(pulse, pulse));
-            }
 
             if (_claimSparkles != null)
             {
                 bool sparkling = t > 0.45f && t < holdEnd;
-                for (int i = 0; i < _claimSparkles.childCount; i++)
-                {
-                    var child = _claimSparkles[i];
-                    if (child is Label) continue; // el texto de nivel no titila
-                    float phase = 0.5f + 0.5f * Mathf.Sin((t - 0.45f) * 6f + i * 1.9f);
-                    child.style.opacity = sparkling ? 0.45f + 0.55f * phase : 0.35f;
-                }
+                _claimSparkles.style.opacity = sparkling
+                    ? 0.55f + 0.45f * (0.5f + 0.5f * Mathf.Sin((t - 0.45f) * 7f))
+                    : 0f;
             }
 
             if (t >= total) FinishClaimOverlay();
@@ -2437,11 +1877,7 @@ namespace WilderGambit.UI
             _claimCard = null;
             _claimDetails = null;
             _claimSparkles = null;
-            _claimEmblem = null;
             _claimAnimating = false;
-            _claimHover = false;
-            _claimDismissRequested = false;
-            _claimFitScale = 1f;
 
             string title = _claimToastTitle;
             string text = _claimToastDetail;

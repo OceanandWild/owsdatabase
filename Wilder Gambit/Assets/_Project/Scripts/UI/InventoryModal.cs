@@ -82,11 +82,9 @@ namespace WilderGambit.UI
             public Func<string> lockedLabel;
         }
 
-        // El catálogo es inmutable y no depende de la instancia: se arma una vez
-        // y lo comparten la rejilla, los contadores y la chapa del menú.
-        private static VariantRow[] _variants;
+        private VariantRow[] _variants;
 
-        private static VariantRow[] Variants
+        private VariantRow[] Variants
         {
             get
             {
@@ -122,7 +120,7 @@ namespace WilderGambit.UI
                     name    = "Alfil Nigromante",
                     tag     = "ALFIL",
                     passive = "Pasiva · Cosecha de Almas",
-                    lockedLabel = () => $"🔒 {PieceLoadoutManager.NECROMANCER_PRICE_GAMBITS:N0} G",
+                    lockedLabel = () => $"🔒 {HalloweenDiscount.NecromancerPrice:N0} G",
                     owned     = PieceLoadoutManager.IsNecroOwned,
                     equipped  = () => PieceLoadoutManager.UsesNecromancerBishop(TeamColor.White),
                     equip     = () =>
@@ -159,26 +157,27 @@ namespace WilderGambit.UI
                 },
                 new VariantRow
                 {
-                    name    = "Caballo Krampus",
+                    name    = "Caballo Fantasma",
                     tag     = "CABALLO",
-                    passive = "Cofre Navideño · Embestida + Cadenas (inmoviliza 1 turno)",
-                    lockedLabel = () => "COFRE NAVIDEÑO",
-                    owned     = PieceLoadoutManager.IsKrampusOwned,
-                    equipped  = () => PieceLoadoutManager.UsesKrampusKnight(TeamColor.White),
+                    passive = "Pasiva · Salto de Niebla + activa · Posesión",
+                    lockedLabel = () => $"🔒 {HalloweenShop.VariantPrice(HalloweenArt.GhostKnightId)} 🍬",
+                    owned     = PieceLoadoutManager.IsGhostKnightOwned,
+                    equipped  = () => PieceLoadoutManager.UsesGhostKnight(TeamColor.White),
                     equip     = () =>
                     {
                         PieceLoadoutManager.SetKnightLoadout(
-                            TeamColor.White, PieceLoadoutManager.LOADOUT_KNIGHT_KRAMPUS);
+                            TeamColor.White, PieceLoadoutManager.LOADOUT_KNIGHT_GHOST);
                         RefreshBoardLoadout();
                     },
                     art = () =>
                     {
                         var view = BoardView.Instance;
                         if (view == null) return null;
-                        Sprite krampus = view.GetKrampusKnightSprite(TeamColor.White);
-                        return krampus != null ? krampus : view.GetPieceSprite(PieceType.Knight, TeamColor.White);
+                        Sprite ghost = view.GetGhostKnightSprite(TeamColor.White);
+                        return ghost != null ? ghost : view.GetPieceSprite(PieceType.Knight, TeamColor.White);
                     },
-                },                new VariantRow
+                },
+                new VariantRow
                 {
                     name    = "Peón Clásico",
                     tag     = "PEÓN",
@@ -216,6 +215,28 @@ namespace WilderGambit.UI
                         if (view == null) return null;
                         Sprite lancer = view.GetLancerPawnSprite(TeamColor.White);
                         return lancer != null ? lancer : view.GetPieceSprite(PieceType.Pawn, TeamColor.White);
+                    },
+                },
+                new VariantRow
+                {
+                    name    = "Peón Calabaza",
+                    tag     = "PEÓN",
+                    passive = "Pasiva · Explosión de Calabaza (aturde 2 turnos)",
+                    lockedLabel = () => $"🔒 {HalloweenShop.VariantPrice(HalloweenArt.PumpkinPawnId)} 🍬",
+                    owned     = PieceLoadoutManager.IsPumpkinPawnOwned,
+                    equipped  = () => PieceLoadoutManager.UsesPumpkinPawn(TeamColor.White),
+                    equip     = () =>
+                    {
+                        PieceLoadoutManager.SetPawnLoadout(
+                            TeamColor.White, PieceLoadoutManager.LOADOUT_PAWN_PUMPKIN);
+                        RefreshBoardLoadout();
+                    },
+                    art = () =>
+                    {
+                        var view = BoardView.Instance;
+                        if (view == null) return null;
+                        Sprite pumpkin = view.GetPumpkinPawnSprite(TeamColor.White);
+                        return pumpkin != null ? pumpkin : view.GetPieceSprite(PieceType.Pawn, TeamColor.White);
                     },
                 },
                 new VariantRow
@@ -260,51 +281,33 @@ namespace WilderGambit.UI
                 },
                 new VariantRow
                 {
-                    name    = "Rey Clásico",
-                    tag     = "REY",
-                    passive = "Sin pasiva · una casilla; enroque",
-                    owned     = () => true,
-                    equipped  = () => PieceLoadoutManager.GetKingLoadout(TeamColor.White)
-                                     == PieceLoadoutManager.LOADOUT_KING_CLASSIC,
+                    name    = "Reina Vampira",
+                    tag     = "DAMA",
+                    passive = "Pasiva · No Muerta (renace 1×/partida)",
+                    lockedLabel = () => "🔒 PASE · VÍA SANGRE",
+                    owned     = PieceLoadoutManager.IsVampireOwned,
+                    equipped  = () => PieceLoadoutManager.UsesVampireQueen(TeamColor.White),
                     equip     = () =>
                     {
-                        PieceLoadoutManager.SetKingLoadout(
-                            TeamColor.White, PieceLoadoutManager.LOADOUT_KING_CLASSIC);
-                        RefreshBoardLoadout();
-                    },
-                    art = () => BoardView.Instance != null
-                        ? BoardView.Instance.GetPieceSprite(PieceType.King, TeamColor.White)
-                        : null,
-                },
-                new VariantRow
-                {
-                    name    = "Rey Santa",
-                    tag     = "REY",
-                    passive = "Cofre Navideño · Regalo del Rey 1×/partida + Reparto",
-                    lockedLabel = () => "COFRE NAVIDEÑO",
-                    owned     = PieceLoadoutManager.IsSantaOwned,
-                    equipped  = () => PieceLoadoutManager.UsesSantaKing(TeamColor.White),
-                    equip     = () =>
-                    {
-                        PieceLoadoutManager.SetKingLoadout(
-                            TeamColor.White, PieceLoadoutManager.LOADOUT_KING_SANTA);
+                        PieceLoadoutManager.SetQueenLoadout(
+                            TeamColor.White, PieceLoadoutManager.LOADOUT_QUEEN_VAMPIRE);
                         RefreshBoardLoadout();
                     },
                     art = () =>
                     {
                         var view = BoardView.Instance;
                         if (view == null) return null;
-                        Sprite santa = view.GetSantaKingSprite(TeamColor.White);
-                        return santa != null ? santa : view.GetPieceSprite(PieceType.King, TeamColor.White);
+                        Sprite vampire = view.GetVampireQueenSprite(TeamColor.White);
+                        return vampire != null ? vampire : view.GetPieceSprite(PieceType.Queen, TeamColor.White);
                     },
-                },                new VariantRow
+                },
+                new VariantRow
                 {
                     name    = "Torre Clásica",
                     tag     = "TORRE",
                     passive = "Sin pasiva · rectas a cualquier distancia",
                     owned     = () => true,
-                    equipped  = () => PieceLoadoutManager.GetRookLoadout(TeamColor.White)
-                                     == PieceLoadoutManager.LOADOUT_ROOK_CLASSIC,
+                    equipped  = () => !PieceLoadoutManager.UsesFraguaRook(TeamColor.White),
                     equip     = () =>
                     {
                         PieceLoadoutManager.SetRookLoadout(
@@ -329,57 +332,9 @@ namespace WilderGambit.UI
                             TeamColor.White, PieceLoadoutManager.LOADOUT_ROOK_FRAGUA);
                         RefreshBoardLoadout();
                     },
-                    art = () =>
-                    {
-                        var view = BoardView.Instance;
-                        if (view == null) return null;
-                        Sprite fragua = view.GetFraguaRookSprite(TeamColor.White);
-                        return fragua != null ? fragua : view.GetPieceSprite(PieceType.Rook, TeamColor.White);
-                    },
-                },
-                new VariantRow
-                {
-                    name    = "Torre Carámbano",
-                    tag     = "TORRE",
-                    passive = "Evento · Escarcha (hiela la casilla que abandona)",
-                    lockedLabel = () => "❄ PUERTA 10 · SOLSTICIO",
-                    owned     = PieceLoadoutManager.IsCarambanoOwned,
-                    equipped  = () => PieceLoadoutManager.UsesCarambanoRook(TeamColor.White),
-                    equip     = () =>
-                    {
-                        PieceLoadoutManager.SetRookLoadout(
-                            TeamColor.White, PieceLoadoutManager.LOADOUT_ROOK_CARAMBANO);
-                        RefreshBoardLoadout();
-                    },
-                    art = () =>
-                    {
-                        var view = BoardView.Instance;
-                        if (view == null) return null;
-                        Sprite carambano = view.GetCarambanoRookSprite(TeamColor.White);
-                        return carambano != null ? carambano : view.GetPieceSprite(PieceType.Rook, TeamColor.White);
-                    },
-                },
-                new VariantRow
-                {
-                    name    = "Torre Picahielos",
-                    tag     = "TORRE",
-                    passive = "Cofre Navideño · Picado de Hielo (hiela una casilla para el rival)",
-                    lockedLabel = () => "COFRE NAVIDEÑO",
-                    owned     = PieceLoadoutManager.IsPicahielosOwned,
-                    equipped  = () => PieceLoadoutManager.UsesPicahielosRook(TeamColor.White),
-                    equip     = () =>
-                    {
-                        PieceLoadoutManager.SetRookLoadout(
-                            TeamColor.White, PieceLoadoutManager.LOADOUT_ROOK_PICAHIELOS);
-                        RefreshBoardLoadout();
-                    },
-                    art = () =>
-                    {
-                        var view = BoardView.Instance;
-                        if (view == null) return null;
-                        Sprite pica = view.GetPicahielosRookSprite(TeamColor.White);
-                        return pica != null ? pica : view.GetPieceSprite(PieceType.Rook, TeamColor.White);
-                    },
+                    art = () => BoardView.Instance != null
+                        ? BoardView.Instance.GetPieceSprite(PieceType.Rook, TeamColor.White)
+                        : null,
                 },
             };
         }
@@ -558,9 +513,9 @@ namespace WilderGambit.UI
             {
                 switch (_tab)
                 {
-                    case TAB_SKINS:  _chipOwned.text = $"{skinsOwned} / {CountVisibleSkins()}"; break;
+                    case TAB_SKINS:  _chipOwned.text = $"{skinsOwned} / {PieceSkinManager.Count}"; break;
                     case TAB_BOARDS: _chipOwned.text = $"{boardsOwned} / {BoardBackgroundManager.ThemeCount}"; break;
-                    default:         _chipOwned.text = $"{variantsOwned} / {CountVisibleVariants()}"; break;
+                    default:         _chipOwned.text = $"{variantsOwned} / {Variants.Length}"; break;
                 }
             }
             if (_chipOwnedLabel != null)
@@ -585,40 +540,19 @@ namespace WilderGambit.UI
             return n;
         }
 
-        /// <summary>Aspectos que el inventario muestra.</summary>
-        private static int CountVisibleSkins()
-        {
-            int n = 0;
-            for (int i = 0; i < PieceSkinManager.Count; i++)
-                if (PieceSkinManager.IsOwned(i)) n++;
-            return n;
-        }
-
-        /// <summary>
-        /// Cuenta la colección de variantes que el inventario realmente muestra.
-        /// Se lee del mismo catálogo que la rejilla para que el número no se
-        /// despegue de las cartas.
-        /// </summary>
+        /// <summary>5 clásicos + variantes (Nigromante, Lancero, Jinete, Vampira, Fragua y las de la velada).</summary>
         private static int CountOwnedVariants()
         {
-            var rows = Variants;
-            int n = 0;
-            for (int i = 0; i < rows.Length; i++)
-                if (VisibleVariant(rows[i]) && rows[i].owned()) n++;
+            int n = 5;
+            if (PieceLoadoutManager.IsNecroOwned()) n++;
+            if (PieceLoadoutManager.IsLancerOwned()) n++;
+            if (PieceLoadoutManager.IsRiderOwned()) n++;
+            if (PieceLoadoutManager.IsVampireOwned()) n++;
+            if (PieceLoadoutManager.IsFraguaOwned()) n++;
+            if (PieceLoadoutManager.IsPumpkinPawnOwned()) n++;
+            if (PieceLoadoutManager.IsGhostKnightOwned()) n++;
             return n;
         }
-
-        /// <summary>Tamaño del catálogo visible de variantes.</summary>
-        private static int CountVisibleVariants()
-        {
-            var rows = Variants;
-            int n = 0;
-            for (int i = 0; i < rows.Length; i++)
-                if (VisibleVariant(rows[i])) n++;
-            return n;
-        }
-
-        private static bool VisibleVariant(VariantRow row) => row != null;
 
         // ── Pestaña VARIANTES ─────────────────────────────────────────────────
 
@@ -626,14 +560,10 @@ namespace WilderGambit.UI
         {
             var rows = Variants;
             int equippedCount = 0;
-            int shown = 0;
             var cards = new List<VisualElement>(rows.Length);
 
             for (int i = 0; i < rows.Length; i++)
             {
-                if (!VisibleVariant(rows[i])) continue;
-
-                shown++;
                 if (rows[i].equipped()) equippedCount++;
                 cards.Add(BuildVariantCard(i, rows[i]));
             }
@@ -642,7 +572,7 @@ namespace WilderGambit.UI
             // entran al tablero y deja la rejilla de colección limpia y pareja.
             AddLoadoutStrip(rows);
             AddSection("TODAS LAS VARIANTES",
-                $"{shown} en el catálogo · {CountOwnedVariants()} en tu colección · " +
+                $"{rows.Length} en el catálogo · {CountOwnedVariants()} en tu colección · " +
                 $"{equippedCount} en el tablero",
                 cards);
 
@@ -748,15 +678,12 @@ namespace WilderGambit.UI
             for (int i = 0; i < PieceSkinManager.Count; i++)
             {
                 if (!SkinPassesFilter(i)) continue;
-
-                bool ownedSkin = PieceSkinManager.IsOwned(i);
-
                 shown++;
-                if (ownedSkin) ownedShown++;
+                if (PieceSkinManager.IsOwned(i)) ownedShown++;
 
                 VisualElement card = BuildSkinCard(i);
                 if (PieceSkinManager.IsEquipped(i)) equipped.Add(card);
-                else if (ownedSkin) owned.Add(card);
+                else if (PieceSkinManager.IsOwned(i)) owned.Add(card);
                 else locked.Add(card);
             }
 
@@ -811,9 +738,8 @@ namespace WilderGambit.UI
             int price = PieceSkinManager.GetSkinPrice(index);
             Color tint = PieceSkinManager.GetSkinTint(index);
             SkinRarity rarity = PieceSkinManager.GetSkinRarity(index);
+            bool eventSkin = PieceSkinManager.IsHalloweenShopExclusive(index);
             bool passSkin = PieceSkinManager.IsPassExclusiveSkin(index);
-            bool eventSkin = PieceSkinManager.IsEventExclusiveSkin(index);
-            bool holidaySkin = PieceSkinManager.IsHolidayExclusiveSkin(index);
 
             var card = NewCard($"inv-skin-{index}", wide: false, equipped: equipped, locked: !owned);
 
@@ -861,19 +787,13 @@ namespace WilderGambit.UI
 
             if (!owned)
             {
-                // Las del pase no se compran con Gambits: se cobran subiendo de nivel.
-                // Las del Solsticio tampoco: solo salen de las puertas del calendario.
+                // Las de la velada no se compran con Gambits: solo se muestran y
+                // mandan a la tienda del evento (donde se pagan con Dulces).
                 if (eventSkin)
-                    AddStatePill(card, false, false, null, name, "❄ EVENTO · SOLSTICIO");
-                else if (holidaySkin)
                     AddStatePill(card, false, false, null, name,
-                        PieceSkinManager.GetSkinId(index) == HolidayGifts.IcelordSkinId
-                            ? "🎁 REGALOS DE NAVIDAD"
-                            : PieceSkinManager.GetSkinId(index) == HolidayGiftTrack.MythicSkinId
-                                ? "🍪 TRACK DE REGALOS"
-                                : "🎁 COFRE NAVIDEÑO");
+                        $"🍬 {price} · TIENDA DE LA VELADA");
                 else if (passSkin)
-                    AddStatePill(card, false, false, null, name, "🎴 PASE DE TEMPORADA");
+                    AddStatePill(card, false, false, null, name, "🎃 PASE DE LA VELADA");
                 else
                     AddSkinBuyPill(card, index, name);
                 return card;
@@ -881,18 +801,12 @@ namespace WilderGambit.UI
 
             Action equip = () =>
             {
-                PieceSkinManager.EquipSkin(index);
+                if (PieceSkinManager.IsEquipped(index)) PieceSkinManager.UnequipSkin(type);
+                else PieceSkinManager.EquipSkin(index);
                 RefreshBoardLoadout(); // si hay tablero cargado, aplica tinte/aura al instante
             };
-            Action unequip = () =>
-            {
-                PieceSkinManager.UnequipSkin(type);
-                RefreshBoardLoadout(); // vuelve al arte base al instante
-            };
-            // La píldora «EN USO» se vuelve botón para poder quitar la skin:
-            // antes era una etiqueta sin acción y no había forma de desequiparla.
-            AddStatePill(card, true, equipped, equip, name, null, unequip);
-            HookCardClick(card, true, equipped, equip, name, unequip);
+            AddStatePill(card, true, equipped, equip, name);
+            HookCardClick(card, true, equipped, equip, name);
 
             return card;
         }
@@ -993,7 +907,7 @@ namespace WilderGambit.UI
         {
             string name = BoardBackgroundManager.GetDisplayName(index);
             int price = BoardPrice(index);
-            bool eventBoard = BoardBackgroundManager.IsEventExclusive(index);
+            bool passExclusive = BoardBackgroundManager.IsPassExclusive(index);
 
             var card = NewCard($"inv-board-{index}", wide: false, equipped: equipped, locked: !unlocked);
 
@@ -1017,9 +931,9 @@ namespace WilderGambit.UI
 
             var note = new Label(
                 equipped ? "Tu tablero activo"
-                : // desbloqueado: ya es del jugador; bloqueado: precio de tienda o evento
+                : passExclusive ? "Pase de Halloween"
+                : // desbloqueado: ya es del jugador; bloqueado: precio de tienda
                 unlocked ? "En tu colección"
-                : eventBoard ? "Se cobra en el calendario del Solsticio"
                 : price > 0 ? $"{price:N0} Gambits"
                 : "Gratis");
             note.AddToClassList("inv-card-note");
@@ -1032,7 +946,7 @@ namespace WilderGambit.UI
                 _onBoardEquipped?.Invoke();
             };
             AddStatePill(card, unlocked, equipped, equip, name,
-                eventBoard ? "❄ EVENTO · SOLSTICIO" : "🔒 EN LA TIENDA");
+                passExclusive ? "🔒 EXCLUSIVO DEL PASE" : "🔒 EN LA TIENDA");
             HookCardClick(card, unlocked, equipped, equip, name);
 
             return card;
@@ -1246,32 +1160,10 @@ namespace WilderGambit.UI
         /// </summary>
         private void AddStatePill(VisualElement card, bool owned, bool equipped,
                                   Action equip, string displayName,
-                                  string lockedLabel = null,
-                                  Action unequip = null)
+                                  string lockedLabel = null)
         {
             if (equipped)
             {
-                // Las skins sí tienen estado «sin equipar»: la píldora verde
-                // funciona como botón para quitarlas. Variantes y tableros
-                // siempre tienen algo puesto y siguen mostrando el distintivo.
-                if (unequip != null)
-                {
-                    var btnOff = new Button(() =>
-                    {
-                        WilderGambit.Audio.MusicManager.Instance?.PlayClickSound();
-                        unequip.Invoke();
-                        Refresh();
-                        _onToast?.Invoke("Desequipado", displayName);
-                    });
-                    btnOff.text = "✓ EN USO · QUITAR";
-                    btnOff.AddToClassList("inv-state");
-                    btnOff.AddToClassList("inv-state-on");
-                    btnOff.AddToClassList("inv-state-remove");
-                    btnOff.RegisterCallback<ClickEvent>(evt => evt.StopPropagation());
-                    card.Add(btnOff);
-                    return;
-                }
-
                 var on = new Label("✓ EN USO");
                 on.AddToClassList("inv-state");
                 on.AddToClassList("inv-state-on");
@@ -1306,20 +1198,18 @@ namespace WilderGambit.UI
             card.Add(btn);
         }
 
-        /// <summary>Toda la carta equipa o desequipa (más cómodo que buscar la píldora).</summary>
+        /// <summary>Toda la carta equipa (más cómodo que buscar la píldora).</summary>
         private void HookCardClick(VisualElement card, bool owned, bool equipped,
-                                   Action equip, string displayName,
-                                   Action unequip = null)
+                                   Action equip, string displayName)
         {
-            if (!owned || (equipped && unequip == null)) return;
+            if (!owned || equipped) return;
 
             card.RegisterCallback<ClickEvent>(_ =>
             {
                 WilderGambit.Audio.MusicManager.Instance?.PlayClickSound();
-                if (equipped) unequip.Invoke();
-                else equip?.Invoke();
+                equip?.Invoke();
                 Refresh();
-                _onToast?.Invoke(equipped ? "Desequipado" : "Equipado", displayName);
+                _onToast?.Invoke("Equipado", displayName);
             });
         }
 

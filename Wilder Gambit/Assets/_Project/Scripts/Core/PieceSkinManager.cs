@@ -58,61 +58,54 @@ namespace WilderGambit.Core
             new FallbackSkin("skin_king_eclipse", "Eclipse Eterno",      PieceType.King,   "Rey de obsidiana coronado por un eclipse violeta.",                        2500, false, Color.white, SkinAnimation.None,  SkinRarity.Mythic,    "🌑"),
             new FallbackSkin("skin_king_igneous", "Rey Ígneo",           PieceType.King,   "Rey forjado en el corazón de la fragua. Respiración de fuego y brasas.",     3000, false, new Color(1f, 0.45f, 0.12f),       SkinAnimation.Fire,      SkinRarity.Mythic,    "👑"),
             new FallbackSkin("skin_necro_lunar",  "Marea Lunar",         PieceType.NecromancerBishop, "Nigromante bañado en luz de luna con pulso espectral frío.",   650,  false, new Color(0.70f, 0.85f, 1f),   SkinAnimation.Spectral,  SkinRarity.Rare,      "🌙"),
-            // ── El Solsticio de Escarcha (evento de invierno, exclusivas) ──
-            new FallbackSkin("skin_king_solstice",   "Rey del Solsticio", PieceType.King,   "Corona de carámbano y brasa viva. El fuego que cruza la noche más larga.", 0, false, new Color(0.74f, 0.90f, 1f),  SkinAnimation.Ice,    SkinRarity.Legendary, "👑"),
-            new FallbackSkin("skin_queen_snow",      "Dama de la Nieve",  PieceType.Queen,  "Manto de nieve y cristal. Deja copos quietos en el aire.",                 0, false, new Color(0.88f, 0.94f, 1f),  SkinAnimation.Ice,    SkinRarity.Legendary, "❄️"),
-            new FallbackSkin("skin_knight_reindeer", "Caballo Reno",      PieceType.Knight, "Corcel de la tormenta con astas de escarcha.",                             0, false, new Color(0.62f, 0.78f, 0.98f), SkinAnimation.Spectral, SkinRarity.Epic,  "🦌"),
-            new FallbackSkin("skin_pawn_coal",       "Peón del Carbón",   PieceType.Pawn,   "Obsidiana con vetas de brasa. El último rescoldo del solsticio.",          0, false, new Color(0.38f, 0.32f, 0.30f), SkinAnimation.Embers, SkinRarity.Epic,      "🪨"),
-            // ── Set navideño (arte propio hwp_*) ──
-            new FallbackSkin("skin_king_santa",       "Rey Santa",         PieceType.King,   "Corona de terciopelo rojo con piel blanca, cascabeles y acebo.",              1800, false, new Color(0.95f, 0.32f, 0.28f), SkinAnimation.Embers,   SkinRarity.Legendary, "🎅"),
-            new FallbackSkin("skin_rook_picahielos",  "Torre Picahielos",  PieceType.Rook,   "Torre de hielo azul con un picahielo de acero en las almenas.",            1200, false, new Color(0.45f, 0.75f, 1f),    SkinAnimation.Ice,      SkinRarity.Epic,      "🧊"),
-            new FallbackSkin("skin_knight_krampus",   "Caballo Krampus",   PieceType.Knight, "Corcel oscuro de cuernos retorcidos, cadenas y cascabeles.",              1200, false, new Color(0.65f, 0.55f, 0.80f), SkinAnimation.Spectral, SkinRarity.Epic,      "👹"),
-            new FallbackSkin("skin_knight_icelord",   "Icelord Knight",    PieceType.Knight, "Corcel de hielo cristalino con cresta de carámbanos y copo grabado en el pedestal.", 0, false, new Color(0.62f, 0.85f, 1f), SkinAnimation.Ice, SkinRarity.Mythic, "❄️"),
-            // Track de Regalos: el contenedor mayor del Solsticio. No se vende ni sale del cofre.
-            new FallbackSkin("skin_rook_gingerbread","Torre de Jengibre", PieceType.Rook,   "Pan de jengibre, glaseado y chispas de azúcar. La torre más alta del invierno.", 0, false, new Color(0.80f, 0.52f, 0.28f), SkinAnimation.Gingerbread, SkinRarity.Mythic, "🍪"),
-            // ── Temporada 2 «Choque de Mitologías»: griegas ──
-            new FallbackSkin("skin_pawn_hoplite",    "Hoplita Espartano", PieceType.Pawn,   "Peón con casco corintio de cresta carmesí y escudo hoplita en el collar.",   350,  false, new Color(1f, 0.76f, 0.32f),    SkinAnimation.Breathing, SkinRarity.Uncommon,  "🛡️"),
-            new FallbackSkin("skin_knight_pegasus",  "Pegaso",            PieceType.Knight, "Corcel alado de obsidiana con brida de laurel dorado.",                      750,  false, new Color(0.82f, 0.88f, 1f),    SkinAnimation.Spectral,  SkinRarity.Rare,      "🐎"),
-            new FallbackSkin("skin_bishop_apollo",   "Oráculo de Apolo",  PieceType.Bishop, "Alfil consagrado al dios del sol, con rayos dorados, lira y laurel.",       650,  false, new Color(1f, 0.85f, 0.38f),    SkinAnimation.Solar,     SkinRarity.Rare,      "☀️"),
-            new FallbackSkin("skin_rook_parthenon",  "Partenón",          PieceType.Rook,   "Torre marmórea con columnas y frontón griego entre las almenas.",           900,  false, new Color(0.93f, 0.89f, 0.78f), SkinAnimation.Breathing, SkinRarity.Epic,      "🏛️"),
-            new FallbackSkin("skin_queen_athena",    "Atenea",            PieceType.Queen,  "Dama con yelmo corintio, cresta de plumas de búho y olivo broncíneo.",      1800, false, new Color(0.45f, 0.62f, 1f),    SkinAnimation.Spectral,  SkinRarity.Legendary, "🦉"),
-            new FallbackSkin("skin_king_zeus",       "Zeus del Olimpo",   PieceType.King,   "Rey coronado entre nubes de tormenta y rayos del Olimpo.",                 3000, false, new Color(0.72f, 0.66f, 1f),    SkinAnimation.Spectral,  SkinRarity.Mythic,    "⚡"),
-            // ── Temporada 2 «Choque de Mitologías»: nórdicas ──
-            new FallbackSkin("skin_pawn_draugr",     "Draugr",            PieceType.Pawn,   "Peón no-muerto con yelmo de hierro agrietado y escarcha en la armadura.",   350,  false, new Color(0.42f, 0.95f, 0.58f), SkinAnimation.Necrotic,  SkinRarity.Uncommon,  "💀"),
-            new FallbackSkin("skin_knight_valkyrie", "Valquiria",         PieceType.Knight, "Corcel con cresta alada de valquiria, lanza y escudo redondo.",             1200, false, new Color(0.58f, 0.74f, 1f),   SkinAnimation.Spectral,  SkinRarity.Epic,      "⚔️"),
-            new FallbackSkin("skin_bishop_odin",     "Odín, el Padre",    PieceType.Bishop, "Alfil de cuervos con gema de ojo único, lanza y runas talladas.",          1600, false, new Color(0.55f, 0.50f, 0.78f), SkinAnimation.Spectral,  SkinRarity.Legendary, "🐦"),
-            new FallbackSkin("skin_rook_bifrost",    "Bifröst",           PieceType.Rook,   "Torre-puente de hielo oscuro con cintas de aurora y cristal arcoíris.",    700,  false, new Color(0.45f, 0.85f, 0.90f), SkinAnimation.Spectral,  SkinRarity.Rare,      "🌈"),
-            new FallbackSkin("skin_queen_freyja",    "Freyja",            PieceType.Queen,  "Dama con capa de plumas de halcón, turquesas y torque dorado.",            1200, false, new Color(0.35f, 0.90f, 0.72f), SkinAnimation.Breathing, SkinRarity.Epic,      "🌙"),
-            new FallbackSkin("skin_king_thor",       "Thor, el Trueno",   PieceType.King,   "Rey con corona crepitante de rayos azules y el martillo grabado en el collar.", 3000, false, new Color(0.40f, 0.62f, 1f), SkinAnimation.Solar,     SkinRarity.Mythic,    "🔨"),
+            // ── Velada de Halloween (esculpidas de la velada; arte en Resources/Skins) ──
+            new FallbackSkin("skin_pawn_halloween",  "Peón de Brasa",    PieceType.Pawn,  "Peón esculpido en piedra con vetas de brasa viva.",                500,  false, new Color(1f, 0.52f, 0.22f),    SkinAnimation.Embers,   SkinRarity.Uncommon,  "🎃"),
+            new FallbackSkin("skin_rook_halloween",  "Torre de Musgo",   PieceType.Rook,  "Torre de piedra cubierta de musgo con grietas encendidas.",        900,  false, new Color(0.48f, 0.72f, 0.34f), SkinAnimation.Embers,   SkinRarity.Rare,      "🪦"),
+            new FallbackSkin("skin_queen_halloween", "Reina Agrietada",  PieceType.Queen, "Dama tallada en roca erosionada; sus grietas respiran luz lunar.", 1500, false, new Color(0.78f, 0.55f, 0.95f), SkinAnimation.Spectral, SkinRarity.Epic,      "🕸️"),
+            new FallbackSkin("skin_king_halloween",  "Rey Esqueleto",    PieceType.King,  "Rey tallado en hueso antiguo; un fulgor espectral respira en sus grietas.", 1200, false, new Color(0.88f, 0.85f, 0.70f), SkinAnimation.Spectral, SkinRarity.Rare, "🦴"),
+            // ── Velada de Halloween · tienda de Dulces (arte propio en Resources/Pieces/Halloween) ──
+            // Estas cuatro reemplazan el sprite de la pieza en partida (no son de tinte):
+            // el nombre del lote viaja en ArtSkinPaths y BoardView lo resuelve por bando.
+            new FallbackSkin("skin_pawn_spider", "Peón Araña",         PieceType.Pawn,   "Peón tejido en sombra; el lote de la velada le dio patas.",        55,  false, new Color(0.70f, 0.66f, 0.86f), SkinAnimation.Spectral, SkinRarity.Uncommon, "🕷️"),
+            new FallbackSkin("skin_rook_crypt",  "Torre Cripta",       PieceType.Rook,   "Torre sellada con lápidas: la cripta respira frío de piedra.",     70,  false, new Color(0.62f, 0.74f, 0.70f), SkinAnimation.Necrotic, SkinRarity.Rare,     "⚰️"),
+            new FallbackSkin("skin_knight_bat",  "Caballo Murciélago", PieceType.Knight, "Caballo de alas de murciélago; cruza la noche larga sin ruido.",   75,  false, new Color(0.55f, 0.45f, 0.78f), SkinAnimation.Embers,   SkinRarity.Rare,     "🦇"),
+            new FallbackSkin("skin_rook_grave",  "Torre Tumba",        PieceType.Rook,   "Torre levantada sobre una tumba; la hora muerta la ilumina.",      85,  false, new Color(0.80f, 0.74f, 0.56f), SkinAnimation.Embers,   SkinRarity.Rare,     "🪦"),
+            // ── Pase de la Velada 21-30 · arte propio (Resources/Pieces/Halloween) ──
+            // Full-art: conservan la silueta de la pieza clásica y solo cambian el
+            // material. El tinte va en blanco para no ensuciar el PNG.
+            new FallbackSkin("skin_bishop_lantern",   "Alfil Farol",          PieceType.Bishop, "Alfil de hierro forjado y vitral ámbar: la mitra es un farol encendido.",            1200, false, Color.white, SkinAnimation.None, SkinRarity.Rare,      "🏮"),
+            new FallbackSkin("skin_knight_scarecrow", "Caballo Espantapájaros", PieceType.Knight, "Caballo de arpillera cosida y melena de paja; el ojo es un botón negro.",          2200, false, Color.white, SkinAnimation.None, SkinRarity.Epic,      "🌾"),
+            new FallbackSkin("skin_king_crimson",     "Rey Carmesí",          PieceType.King,   "Rey de obsidiana y marfil, rubí en la cruz y terciopelo carmesí.",                   3800, false, Color.white, SkinAnimation.None, SkinRarity.Mythic,    "🩸"),
+            // ── Tienda de la velada · «La Corte» (arte propio, se paga con Dulces) ──
+            new FallbackSkin("skin_rook_reliquary",   "Torre Relicario",      PieceType.Rook,   "Torre relicario de hueso y plata vieja, con nichos, cera roja y rubíes.",            2000, false, Color.white, SkinAnimation.None, SkinRarity.Epic,      "⚱️"),
+            new FallbackSkin("skin_queen_hex",        "Reina Maleficio",      PieceType.Queen,  "Dama de espino negro y fuego de bruja violeta; perlas de brujería en la corona.",   2800, false, Color.white, SkinAnimation.None, SkinRarity.Legendary, "🔮"),
         };
 
         /// <summary>
         /// Skins con ARTE PROPIO (no solo tinte): el valor es el nombre del lote
-        /// <c>Resources/Pieces/FullArt/hwp_*</c>. BoardView reemplaza el sprite de
+        /// <c>Resources/Pieces/Halloween/hwp_*</c>. BoardView reemplaza el sprite de
         /// la pieza cuando la skin equipada está aquí; las demás siguen siendo tinte + aura.
         /// </summary>
         private static readonly Dictionary<string, string> ArtSkinPaths = new Dictionary<string, string>
         {
+            { "skin_pawn_spider", HalloweenArt.PawnSpiderArt },
+            { "skin_knight_bat",  HalloweenArt.KnightBatArt  },
+            { "skin_rook_crypt",  HalloweenArt.RookCryptArt  },
+            { "skin_rook_grave",  HalloweenArt.RookGraveArt  },
+            // Pase de la Velada 21-30 (Parte 2): full-art con `_black` propio.
+            { "skin_bishop_lantern",   HalloweenArt.BishopLanternArt   },
+            { "skin_knight_scarecrow", HalloweenArt.KnightScarecrowArt },
+            { "skin_king_crimson",     HalloweenArt.KingCrimsonArt     },
             // Eclipse Eterno pasó de tinte a full-art para que el tablero use la
             // misma pieza que los frames de movimiento / jaque mate.
-            { "skin_king_eclipse",     PieceArt.KingEclipseArt     },
-            // Set del Solsticio: cada pieza tiene su propio full-art, con el
-            // lado negro horneado a partir del arte base.
-            { "skin_king_solstice",    "hwp_king_solstice" },
-            { "skin_queen_snow",       "hwp_queen_snow" },
-            { "skin_knight_reindeer",  "hwp_knight_reindeer" },
-            { "skin_pawn_coal",        "hwp_pawn_coal" },
-            // Set navideño: mismo lote full-art, con su lado negro horneado.
-            { "skin_king_santa",       "hwp_king_santa" },
-            { "skin_rook_picahielos",  "hwp_rook_picahielos" },
-            { "skin_knight_krampus",   "hwp_knight_krampus" },
-            { "skin_knight_icelord",   "hwp_knight_icelord" },
-            // Mítica del Track de Regalos: torre de galleta con lado chocolate.
-            { "skin_rook_gingerbread", "hwp_rook_gingerbread" },
+            { "skin_king_eclipse",     HalloweenArt.KingEclipseArt     },
+            // Tienda de la velada · «La Corte»: se pagan con Dulces.
+            { "skin_rook_reliquary",   HalloweenArt.RookReliquaryArt   },
+            { "skin_queen_hex",        HalloweenArt.QueenHexArt        },
         };
 
         /// <summary>
-        /// Skins que solo se consiguen subiendo el Pase de Temporada. No salen en
+        /// Skins que solo se consiguen subiendo el Pase de la Velada. No salen en
         /// el Atelier ni se compran con Gambits: el inventario las agrupa aparte
         /// y, mientras no se posean, solo muestran de dónde salen.
         /// </summary>
@@ -132,67 +125,37 @@ namespace WilderGambit.Core
             "skin_rook_crimson",    // Vía real
             "skin_necro_lunar",     // Vía real
             "skin_king_igneous",    // Vía libre · nivel 30
-            // ── T2 «Choque de Mitologías» (01/01/2027) ──
-            "skin_pawn_hoplite",    // Vía libre T2
-            "skin_bishop_apollo",   // Vía libre T2
-            "skin_rook_bifrost",    // Vía libre T2
-            "skin_king_zeus",       // Vía libre T2 · nivel 30
-            "skin_pawn_draugr",     // Vía real T2
-            "skin_knight_pegasus",  // Vía real T2
-            "skin_bishop_odin",     // Vía real T2
-            "skin_rook_parthenon",  // Vía real T2
-            "skin_knight_valkyrie", // Vía real T2
-            "skin_queen_athena",    // Vía real T2
-            "skin_queen_freyja",    // Vía real T2
-            "skin_king_thor",       // Vía real T2 · nivel 30
+            // ── Pase de la Velada (Halloween) ──
+            // Niveles 1-20 (skins de tinte).
+            "skin_pawn_halloween",
+            "skin_rook_halloween",
+            "skin_queen_halloween",
+            "skin_king_halloween",
+            // Niveles 21-30 (full-art del lote de la Parte 2). El Peón Golosina
+            // quedó fuera de circulación: su arte se reserva para los Gummy Bears.
+            "skin_bishop_lantern",
+            "skin_knight_scarecrow",
+            "skin_king_crimson",
         };
 
-        /// <summary>¿La skin es recompensa del Pase de temporada? (no se vende con Gambits)</summary>
+        /// <summary>¿La skin es recompensa del Pase de la Velada? (no se vende con Gambits)</summary>
         public static bool IsPassExclusiveSkin(int index) => PassExclusiveSkinIds.Contains(GetSkinId(index) ?? "");
 
         /// <summary>
-        /// Skins exclusivas del Solsticio de Escarcha. Solo salen de las puertas
-        /// del calendario: no se venden en el Atelier ni en el pase.
+        /// Skins que se venden en la tienda de la velada con Dulces. La lista es
+        /// explícita —y debe coincidir con <c>HalloweenShop.SkinOffers</c>— porque
+        /// no toda skin con arte propio pertenece a la velada: Eclipse Eterno
+        /// también lo tiene y se vende en el Atelier como mítica.
         /// </summary>
-        private static readonly HashSet<string> EventExclusiveSkinIds = new HashSet<string>
+        private static readonly HashSet<string> HalloweenShopSkinIds = new HashSet<string>
         {
-            "skin_king_solstice",
-            "skin_queen_snow",
-            "skin_knight_reindeer",
-            "skin_pawn_coal",
+            "skin_pawn_spider",
+            "skin_rook_crypt",
+            "skin_knight_bat",
+            "skin_rook_grave",
+            "skin_rook_reliquary",
+            "skin_queen_hex",
         };
-
-        /// <summary>¿La skin es exclusiva del evento de invierno?</summary>
-        public static bool IsEventExclusiveSkin(int index) => EventExclusiveSkinIds.Contains(GetSkinId(index) ?? "");
-
-        /// <summary>
-        /// Skins exclusivas de Navidad: los 3 premios mayores del Cofre
-        /// Navideño (ver HolidayGacha), la mítica Icelord Knight, que solo
-        /// sale de los regalos (ver HolidayGifts), y la Torre de Jengibre
-        /// del track de Regalos. No se venden en el Atelier ni salen en el pase.
-        /// </summary>
-        private static readonly HashSet<string> HolidayExclusiveSkinIds = new HashSet<string>
-        {
-            "skin_king_santa",
-            "skin_rook_picahielos",
-            "skin_knight_krampus",
-            "skin_knight_icelord",
-            "skin_rook_gingerbread",   // Track de Regalos · contenedor 06
-        };
-
-        /// <summary>¿La skin es exclusiva del Cofre Navideño?</summary>
-        public static bool IsHolidayExclusiveSkin(int index) => HolidayExclusiveSkinIds.Contains(GetSkinId(index) ?? "");
-
-        /// <summary>¿La skin (por id) es exclusiva del Cofre Navideño?</summary>
-        public static bool IsHolidayExclusiveById(string skinId) => !string.IsNullOrEmpty(skinId) && HolidayExclusiveSkinIds.Contains(skinId);
-
-        /// <summary>¿Alguna skin equipada pertenece al set del Solsticio?</summary>
-        public static bool HasSolsticeSetEquipped()
-        {
-            for (int i = 0; i < Count; i++)
-                if (IsEventExclusiveSkin(i) && IsEquipped(i)) return true;
-            return false;
-        }
 
         /// <summary>Nombre del arte propio (<c>hwp_*</c>) de una skin, o null si es de tinte.</summary>
         public static string GetSkinArtName(string skinId)
@@ -203,6 +166,15 @@ namespace WilderGambit.Core
 
         /// <summary>¿La skin trae arte propio? (activa el reemplazo de sprite en el tablero)</summary>
         public static bool IsArtSkin(string skinId) => GetSkinArtName(skinId) != null;
+
+        /// <summary>
+        /// ¿Es una de las esculpidas que vende la tienda de la velada con Dulces?
+        /// Ojo: es «se vende en el evento», no «se vende con Gambits» — el inventario
+        /// las agrupa aparte y no les pone el botón de compra con Gambits.
+        /// Las del pase también son full-art, pero no se venden: quedan fuera.
+        /// </summary>
+        public static bool IsHalloweenShopExclusive(int index)
+            => HalloweenShopSkinIds.Contains(GetSkinId(index) ?? "");
 
         public static int Count => _library != null ? _library.Count : FallbackSkins.Length;
 
@@ -307,9 +279,9 @@ namespace WilderGambit.Core
             if (_thumbCache.TryGetValue(id, out Texture2D cached)) return cached;
             if (_thumbMiss.Contains(id)) return null;
 
-            // 1) Skins con arte propio full-art (Resources/Pieces/FullArt).
+            // 1) Skins con arte propio del lote de la velada (Resources/Pieces/Halloween).
             string artName = GetSkinArtName(id);
-            Texture2D tex = !string.IsNullOrEmpty(artName) ? PieceArt.LoadTexture(artName) : null;
+            Texture2D tex = !string.IsNullOrEmpty(artName) ? HalloweenArt.LoadTexture(artName) : null;
             // 2) Arte 2D en Resources/Skins/<skinId>.png (sin .asset ni escena).
             // Orden como BoardBackgroundManager: disco (Editor, no depende del tipo
             // de importación) y luego Resources (builds, vale Textura o Sprite).
@@ -319,7 +291,7 @@ namespace WilderGambit.Core
             {
                 _thumbMiss.Add(id);
                 Debug.LogWarning($"[PieceSkinManager] Sin arte para «{id}»: " +
-                                 $"se esperaba {(artName != null ? $"Resources/Pieces/{PieceArt.Folder}/{artName}.png" : $"Resources/Skins/{id}.png")}: " +
+                                 $"se esperaba {(artName != null ? $"Resources/Pieces/{HalloweenArt.Folder}/{artName}.png" : $"Resources/Skins/{id}.png")}: " +
                                  "la tienda muestra el sprite base.");
             }
             return tex;
@@ -400,7 +372,7 @@ namespace WilderGambit.Core
 
         /// <summary>
         /// QA: revoca la propiedad de una skin (y la quita si estaba puesta) para
-        /// poder recomprarla.
+        /// poder recomprarla. Solo lo usa «Wilder Gambit › Halloween».
         /// </summary>
         public static void DebugRevokeOwnership(string skinId)
         {

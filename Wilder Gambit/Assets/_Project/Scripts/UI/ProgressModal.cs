@@ -128,9 +128,6 @@ namespace WilderGambit.UI
             // con los 8 clips de VFX y la carta de premio. Si los PNG no están, no hace nada.
             _chestStage = new ChestStage(_root, _root.Q<VisualElement>("prog-chest-stage"));
 
-            // El Cofre Navideño vive en el modal del Solsticio (evento), no acá: esta
-            // sección es de misiones y del cofre semanal. Ver SolsticeEventModal.
-
             BuildLoadingOverlay();
 
             // USS no soporta ':first-child'/':last-child': los filetes de los hijos se
@@ -559,7 +556,6 @@ namespace WilderGambit.UI
                 Refresh();
             });
         }
-
 
         /// <summary>
         /// Solo para las herramientas del editor: salta la capa de carga y lanza la apertura,

@@ -66,10 +66,7 @@ A los 75 s, la ronda entra en **Overdrive** de forma permanente:
 | Parámetro | Valor | Nota |
 |---|---|---|
 | Tick de simulación | 60 Hz fijo | fixed-step, amigable con predicción |
-| Velocidad | 320 px/s | el alto no se gana caminando (ver salto) |
-| Gravedad | 26 u/s² | el cuerpo no puede avanzar hacia arriba: la altura se gana saltando |
-| Salto | Impulso 9.2 u/s · coyote 0.09 s · **doble salto** (1 salto extra en el aire, 8.2 u/s) | Barra espaciadora (teclado) / botón sur (mando) |
-| Cámara | Sigue al jugador local con suavizado y zoom (60% de la altura de la arena) | Encuadre cerrado tipo arena: nunca se ve el vacío fuera del fondo |
+| Velocidad | 320 px/s | aéreo no aplica (sin plataformas) |
 | Colisión de personaje | círculo r=18 px | empuje suave entre jugadores |
 | Dash (Shift/mantener) | 520 px/s por 0.18 s | i-frames 0.15 s · 1 carga · cd 5 s |
 | Hitstop | 60 ms por impacto | el "punch" viene de acá |
@@ -166,13 +163,12 @@ Después de v1, el portador suma una capa más: **Poderes** (1 slot) y **Element
 ### 5.4 Controles
 | Acción | P1 (teclado) | P2 (gamepad) | Táctil (1B) |
 |---|---|---|---|
-| Mover | WASD (sin avanzar hacia arriba: la gravedad manda) | stick izq | joystick |
+| Mover | WASD | stick izq | joystick |
 | Apuntar | mouse | stick der | drag-to-aim |
 | Ataque básico | Click izq (o mantener) | RT | botón A |
 | Q / E | Q / E | LB / RB | botones B / C |
 | Cambiar arma | X (o rueda) | Click LS / LT | botón dedicado |
-| Dash | Shift | B | botón D |
-| Saltar | Espacio (doble salto: apretar otra vez en el aire) | botón sur (A) | botón X |
+| Dash | Shift o Espacio | B | botón D |
 | Definitiva (R) | R | Y | botón E (aparece con adrenalina llena) |
 
 ---

@@ -1024,7 +1024,7 @@ REPOSITORIOS LOCALES:
 
 SCRIPTS DE RESPALDO:
 1. Script PowerShell UNICO: `C:\Users\hachi\OneDrive\Escritorio\Ocean and Wild Studios\scripts\backup-to-github.ps1`
-   Sincroniza todos los proyectos Web activos (que contienen index.html), la carpeta `secrets/`, la carpeta `OWS Store/scripts`, y los 4 proyectos de Unity (Animaciones, Bomber Blast Worlds, Stupid Zombies, Tower Defense) excluyendo archivos basura pesados (node_modules, Library, dist, APKS).
+   Sincroniza todos los proyectos Web activos (que contienen index.html), la carpeta `secrets/`, la carpeta `OWS Store/scripts`, y los 4 proyectos de Unity (Animaciones, Bomberman, Stupid Zombies, Tower Defense) excluyendo archivos basura pesados (node_modules, Library, dist, APKS).
    Ademas genera/actualiza `BACKUP_STATUS.json` en la raiz de owsrecover, que es la fuente autoritativa que el Centro de Control OWS usa para verificar los respaldos.
 2. Lanzador Windows: `C:\Users\hachi\OneDrive\Escritorio\Ocean and Wild Studios\OWS Store\scripts\ejecutar-backup.bat`
    Doble clic para correr el respaldo. Pasa los argumentos extra al script PowerShell.
@@ -1034,28 +1034,28 @@ SCRIPTS DE RESPALDO:
 
 REGLA BLOQUEANTE: SIEMPRE usar `backup-to-github.ps1` para respaldos en owsrecover. NUNCA usar git directo desde la carpeta owsrecover para sincronizar web, porque eso NO actualiza BACKUP_STATUS.json y el Centro de Control OWS mostrara datos desactualizados.
 
-ALCANCE: esta regla aplica SOLO cuando el usuario pide o menciona el backup explicitamente. El agente puede recomendar y notificar que conviene respaldar, pero NO debe ejecutar el backup por iniciativa propia.
-
 --- REGISTRAR VERSION EN CADA BACKUP (WIP vs RELEASE) ---
 
 El script acepta un parametro `-version` (string, opcional):
 - Si se pasa `-version X`            => se registra X como la version real del release.
 - Si NO se pasa `-version`           => se registra `WIP-YYYY.M.D-tHHMM` (timestamp Uruguay) como marcador de cambios de preparacion.
 
-El script se ejecuta UNICAMENTE cuando el usuario lo pide o lo menciona. En ese momento se registra segun corresponda (WIP o release) para que el Centro de Control OWS pueda separar visualmente:
+En CUALQUIER caso (release o cambios de preparacion), se debe correr el script. Esto es para que el Centro de Control OWS pueda separar visualmente:
 - `🛠 WIP: WIP-2026.6.7-t1230`  (cambios hechos, todavia no son release)
 - `🚀 Release: 2026.6.7-t1230`  (cambio asociado a un release publicado)
 
 REGLAS OPERATIVAS PARA EL AGENTE:
-- El backup NO se corre de forma automatica al terminar una tarea. Solo se ejecuta si el usuario lo menciona.
-- Si el agente detecta que conviene respaldar, puede recomendarlo y avisar al usuario, pero espera su pedido explicito.
-- Cuando el usuario menciona el backup y NO pidio publicar una nueva version, se corre:
+- Si el usuario pidio CAMBIOS pero NO pidio publicar una nueva version, se debe correr:
     ejecutar-backup.bat
   (sin parametro -version, asi queda registrado como WIP con la fecha/hora Uruguay).
-- Cuando el usuario menciona el backup y SI pidio BUILD/RELEASE (hay una version explicita), se corre:
+- Si el usuario pidio BUILD/RELEASE (y por ende hay una version explicita), se debe correr:
     ejecutar-backup.bat -version <version-real>
   (donde <version-real> es la misma version que se va a bumpear en OWS Store).
-- No ejecutarlo por cuenta propia "para no saltear el paso": la trazabilidad del Centro de Control OWS se actualiza cuando el usuario pide el respaldo.
+- NUNCA saltearse este paso. Es la unica manera de tener trazabilidad real
+  de cuando se hicieron cambios, separados de cuando se publico un release.
+- El script siempre se ejecuta, aunque no haya cambios de archivos. Asi
+  el timestamp Uruguay del WIP refleja cuando se hizo la ultima sesion
+  de trabajo, no solo cuando hubo cambios de codigo.
 
 TIMESTAMP URUGUAY: el script usa la zona horaria `America/Montevideo`
 para generar el WIP y para el campo `last_full_backup` del JSON. Si

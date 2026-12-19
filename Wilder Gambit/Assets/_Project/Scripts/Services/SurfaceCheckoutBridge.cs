@@ -14,6 +14,9 @@ namespace WilderGambit.Services
     /// muestra el ticket, valida saldo y topes, y el servidor debita. Después
     /// del cobro el artículo se entrega localmente (propiedad en PlayerPrefs)
     /// y el saldo en memoria se actualiza con el que devolvió Surface.
+    ///
+    /// El Pase de Halloween no usa este puente: se paga con Dulces y tiene su
+    /// propio flujo. El Pase de Temporada sí entra, con su endpoint de siempre.
     /// </summary>
     public static class SurfaceCheckoutBridge
     {

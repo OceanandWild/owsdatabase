@@ -52,11 +52,9 @@ namespace WilderGambit.Core
         /// y no registra el pago en el libro del día: es para recompensas ya ganadas
         /// (pase de temporada), que no son farming y no deben recortarse ni apretar
         /// los topes de juego.
-        /// <paramref name="suppressToast"/> no dispara el aviso flotante: la pantalla
-        /// que lo llama ya muestra la recompensa por su cuenta.
         /// </summary>
         public static GambitPayout Earn(int amount, GambitSource source, string meta = null, string note = null,
-            bool ignorePaymentLimit = false, bool bypassCaps = false, bool suppressToast = false)
+            bool ignorePaymentLimit = false, bool bypassCaps = false)
         {
             var payout = new GambitPayout { source = source, requested = Mathf.Max(0, amount), balanceAfter = Balance };
             if (amount <= 0) return payout;
@@ -146,7 +144,7 @@ namespace WilderGambit.Core
 
             Debug.Log($"[GambitEconomy] +{granted}G de {info.label}{(string.IsNullOrEmpty(note) ? "" : $" ({note})")} → saldo {payout.balanceAfter} · hoy {GambitLedger.TotalToday}");
 
-            if (!suppressToast) OnEarned?.Invoke(payout);
+            OnEarned?.Invoke(payout);
             OnProgressChanged?.Invoke();
             return payout;
         }

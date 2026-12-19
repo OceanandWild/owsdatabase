@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using UnityEngine;
 using UnityEngine.UIElements;
 using WilderGambit.Core;
@@ -29,13 +29,16 @@ namespace WilderGambit.UI
         private Label _lblStatusPawnClassic;
         private Label _lblStatusPawnLancer;
 
-        // Variantes de Dama (Jinete)
+        // Variantes de Dama (Jinete + Vampira)
         private VisualElement _cardQueenClassic;
         private VisualElement _cardQueenRider;
+        private VisualElement _cardQueenVampire;
         private Button _btnEquipQueenClassic;
         private Button _btnEquipQueenRider;
+        private Button _btnEquipQueenVampire;
         private Label _lblStatusQueenClassic;
         private Label _lblStatusQueenRider;
+        private Label _lblStatusQueenVampire;
         private Button _btnClose;
 
         // Skins grid
@@ -63,6 +66,7 @@ namespace WilderGambit.UI
 
             _cardQueenClassic = _modalRoot.Q<VisualElement>("card-queen-classic");
             _cardQueenRider   = _modalRoot.Q<VisualElement>("card-queen-rider");
+            _cardQueenVampire = _modalRoot.Q<VisualElement>("card-queen-vampire");
 
             _btnEquipClassic = _modalRoot.Q<Button>("btn-equip-classic");
             _btnEquipNecro   = _modalRoot.Q<Button>("btn-equip-necro");
@@ -77,8 +81,10 @@ namespace WilderGambit.UI
 
             _btnEquipQueenClassic = _modalRoot.Q<Button>("btn-equip-queen-classic");
             _btnEquipQueenRider   = _modalRoot.Q<Button>("btn-equip-queen-rider");
+            _btnEquipQueenVampire = _modalRoot.Q<Button>("btn-equip-queen-vampire");
             _lblStatusQueenClassic = _modalRoot.Q<Label>("lbl-status-queen-classic");
             _lblStatusQueenRider   = _modalRoot.Q<Label>("lbl-status-queen-rider");
+            _lblStatusQueenVampire = _modalRoot.Q<Label>("lbl-status-queen-vampire");
 
             _btnClose = _modalRoot.Q<Button>("btn-close-your-pieces");
 
@@ -150,6 +156,16 @@ namespace WilderGambit.UI
                 imgQueenRider.EnableInClassList("variant-portrait-untinted", riderSprite != null && riderSprite != queenSprite);
             }
 
+            // Retrato de la Vampira: arte propio de la velada, con la Dama clásica como red de seguridad
+            var vampireSprite = boardView != null
+                ? boardView.GetVampireQueenSprite(TeamColor.White)
+                : null;
+            var imgQueenVampire = _modalRoot.Q<Image>("img-queen-vampire");
+            if (imgQueenVampire != null)
+            {
+                imgQueenVampire.sprite = vampireSprite != null ? vampireSprite : queenSprite;
+                imgQueenVampire.EnableInClassList("variant-portrait-untinted", vampireSprite != null && vampireSprite != queenSprite);
+            }
             // Los botones de variante ya no equipan: son el rótulo de estado de cada carta
             // (equipar vive en el INVENTARIO). Quedan desactivados y sin eventos de clic.
             _btnEquipClassic?.SetEnabled(false);
@@ -158,6 +174,7 @@ namespace WilderGambit.UI
             _btnEquipPawnLancer?.SetEnabled(false);
             _btnEquipQueenClassic?.SetEnabled(false);
             _btnEquipQueenRider?.SetEnabled(false);
+            _btnEquipQueenVampire?.SetEnabled(false);
 
             _btnClose?.RegisterCallback<ClickEvent>(_ => onCloseCallback?.Invoke());
 
@@ -270,11 +287,11 @@ namespace WilderGambit.UI
             for (int i = 0; i < count; i++)
             {
                 if (!PassesFilter(i)) continue;
-                // Las del pase no se venden por Gambits: se cobran subiendo de nivel.
-                // El inventario las muestra en su sección propia.
-                if (PieceSkinManager.IsPassExclusiveSkin(i)) continue;
-                // Las del Cofre Navideño tampoco se venden: salen tirando del cofre.
-                if (PieceSkinManager.IsHolidayExclusiveSkin(i)) continue;
+                // Las esculturas de la velada no se venden por Gambits: las del
+                // pase se cobran subiendo de nivel y las de la tienda, con Dulces.
+                // El inventario las muestra en sus secciones propias.
+                if (PieceSkinManager.IsPassExclusiveSkin(i)
+                    || PieceSkinManager.IsHalloweenShopExclusive(i)) continue;
                 _skinsGrid.Add(CreateSkinCard(i));
                 shown++;
             }
@@ -528,11 +545,10 @@ namespace WilderGambit.UI
                 new { cat="pawn", icon="⚑", name="Peón Lancero", type="PAWN • Variante", rarity="RARA", color=new Color(0.35f,0.65f,1.00f), passive="Lanza", pDesc="Puede capturar hacia adelante además de en diagonal. Conserva avance simple y doble desde la fila inicial. La casilla frontal vacía sigue siendo un avance normal, no una captura.", active="Sin activa", aDesc="No tiene habilidad activa: la Lanza es una pasiva permanente. Su amenaza frontal cambia el cálculo de clavadas y jaques a la descubierta.", stats="Mov: 1 adelante / x y frontal • Valor: 1+", lore="La infantería que dejó de temer el frente. Cuando la formación enemiga avanza, la lanza encuentra rendija donde el acero se estrella.", tip="Colócalo frente a piezas centrales: su clavada ahora presiona de frente. Cuidado con los jaques a la descubierta de torres y damas." },
                 new { cat="others", icon="♞", name="Caballo", type="KNIGHT • Base", rarity="COMÚN", color=new Color(0.62f,0.65f,0.70f), passive="Salto en L", pDesc="Salta por encima de piezas. Ideal para horquillas.", active="Fork Ígneo (si está transformado)", aDesc="Si el Caballo blanco clava horquilla (≥2 piezas atacadas), se prende en fuego: animación idle llameante y ataque cometa.", stats="Mov: L 2+1 • Valor: 3", lore="El jinete que ignora barreras. Su fork puede incendiar el tablero.", tip="Busca horquillas al centro, no en la banda." },
                 new { cat="others", icon="♜", name="Torre", type="ROOK • Base", rarity="COMÚN", color=new Color(0.62f,0.65f,0.70f), passive="Línea recta", pDesc="Domina filas y columnas. Clave en finales.", active="Enroque", aDesc="Con el Rey sin mover y sin jaque, enroca corto/largo. La torre salta.", stats="Mov: ortogonal ∞ • Valor: 5", lore="La fortaleza móvil.", tip="Abre columnas y dobla torres." },
-                new { cat="others", icon="♛", name="Dama", type="QUEEN • Base", rarity="COMÚN", color=new Color(0.62f,0.65f,0.70f), passive="Omnidireccional", pDesc="Alfil+Torre. La más valiosa.", active="Sin activa especial", aDesc="La Dama clásica no tiene activa; sus variantes sí: ver fichas siguientes.", stats="Mov: 8 dirs ∞ • Valor: 9", lore="La soberana.", tip="No la expongas temprano." },
+                new { cat="others", icon="♛", name="Dama", type="QUEEN • Base", rarity="COMÚN", color=new Color(0.62f,0.65f,0.70f), passive="Omnidireccional", pDesc="Alfil+Torre. La más valiosa.", active="Sin activa especial", aDesc="La Dama clásica no tiene activa; sus variantes Jinete y Vampira sí: ver fichas siguientes.", stats="Mov: 8 dirs ∞ • Valor: 9", lore="La soberana.", tip="No la expongas temprano." },
                 new { cat="others", icon="♞", name="Dama Jinete", type="QUEEN • Variante", rarity="LEGENDARIA", color=new Color(1.00f,0.78f,0.20f), passive="Cabalgada 1×/partida", pDesc="Mueve como Dama clásica y, una vez por partida, salta como un Caballo a una de sus 8 casillas, con captura. El salto gasta su único uso: la tarjeta del panel de habilidades pasa a USADA.", active="Cabalgada — salto de caballo", aDesc="Se juega moviendo la Dama a una casilla de caballo: no hay botón, el destino solo existe mientras la Cabalgada está disponible. Respeta la regla del jaque propio como cualquier jugada.", stats="Mov: 8 dirs ∞ + salto L • Valor: 9+", lore="La soberana aprendió a cabalgar: una vez por batalla abandona la marcha real y cae como un rayo donde ningún cañón alcanza.", tip="Guárdala para el momento ganador: un salto a tiempo vale más que diez amenazas. El rival la ve disponible: finta antes de gastarla." },
-                new { cat="others", icon="👹", name="Caballo Krampus", type="KNIGHT • Variante · Cofre Navideño", rarity="ÉPICA", color=new Color(0.65f,0.55f,0.80f), passive="Embestida", pDesc="Además del salto en L, salta 2 casillas en diagonal (±2,±2) con captura. Permanente, sin costo: abre escapes y llegadas que el Caballo clásico no tiene.", active="Cadenas de Krampus — 1 Cascabel", aDesc="Cada captura del Krampus suma un Cascabel (máx 2). Con 1, encadena a una pieza enemiga a alcance de salto —L o embestida—: queda inmovilizada en su siguiente turno. Nunca al Rey. Consume tu turno y no se puede usar en jaque.", stats="Mov: L + (2,2) • Cascabeles: 0-2 • Valor: 3+", lore="El Krampus baja del techo con las cadenas al hombro. Lo que agarra, no se suelta en un rato.", tip="Carga el Cascabel capturando barato y gasta la inmovilización sobre la pieza que iba a escapar." },
-                new { cat="others", icon="🎅", name="Rey Santa", type="KING • Variante · Cofre Navideño", rarity="LEGENDARIA", color=new Color(0.95f,0.32f,0.28f), passive="Regalo del Rey", pDesc="Una vez por partida puede desplazarse 2 casillas en línea recta (con captura), saltando la intermedia. Las horizontales hacia las casillas de enroque siguen siendo enroque, no regalo.", active="Reparto de Santa — 2 Regalos", aDesc="Cada pieza de tu bando que el rival captura suma un Regalo (máx 3). Con 2, invoca un Peón Espectral en una casilla vacía y segura a ≤2 del Rey. Consume tu turno y no se puede usar en jaque. El peón es frágil: se desvanece en 4 medios-turnos.", stats="Mov: 1 + regalo 1× • Regalos: 0-3 • Valor: ∞", lore="Santa no reparte piezas: reparte ayudantes. Y cada baja aliada le deja un regalo más bajo el trineo.", tip="Usa el regalo como huida o captura sorpresa; guarda el Reparto para tapar una diagonal peligrosa." },
-                new { cat="others", icon="♜", name="Torre Picahielos", type="ROOK • Variante · Cofre Navideño", rarity="ÉPICA", color=new Color(0.45f,0.75f,1.00f), passive="Sin pasiva", pDesc="Se mueve como la Torre clásica, sin presionar líneas por sí sola. Su única habilidad es la activa.", active="Picado de Hielo — 1 Trozo", aDesc="Capturar con la Picahielos suma un Trozo (máx 2 por bando). Con 1, hiela una casilla vacía de su fila/columna con camino libre: el rival no puede pisarla en su próximo turno; tu ejército sí. Consume tu turno y no se puede usar en jaque.", stats="Mov: ortogonal ∞ • Trozos: 0-2 • Valor: 5+", lore="Un picahielos de acero clavado en las almenas. Donde toca, el suelo queda cerrado para el enemigo.", tip="Hiela el paso por donde viene la torre rival, no la casilla que ya nadie pisa." },                new { cat="others", icon="♚", name="Rey", type="KING • Base", rarity="COMÚN", color=new Color(0.62f,0.65f,0.70f), passive="Último bastión", pDesc="Una casilla en cualquier dirección. No puede entrar en jaque.", active="Enroque", aDesc="Ver Torre. Si está en jaque y sin movimientos, es mate.", stats="Mov: 1 casilla • Valor: ∞", lore="Si cae, todo cae.", tip="Mantenlo seguro, enrócate pronto." },
+                new { cat="others", icon="🧛", name="Reina Vampira", type="QUEEN • Variante de la velada", rarity="LEGENDARIA", color=new Color(0.94f,0.27f,0.27f), passive="No Muerta 1×/partida", pDesc="Mueve como Dama clásica. Si la capturan, renace una vez por partida en la primera casilla libre de su primera fila, en orden fijo: d, c, e, b, f, a, g, h. Si la fila está completa, no regresa.", active="Sin activa", aDesc="La No Muerta es pasiva: no hay botón. Se consume sola la primera vez que cae y la tarjeta del panel de habilidades pasa a USADA. El rival puede negarte el regreso ocupando toda la fila.", stats="Mov: 8 dirs ∞ • Valor: 9+ • Renacer: 1", lore="La soberana que no acepta el jaque mate. Una vez por batalla, la tumba la devuelve al tablero con la misma corona y una sed nueva.", tip="Cámbiala sin miedo si el intercambio te conviene: su primer regreso es una pieza extra. Pero no cuentes con ella dos veces." },
+                new { cat="others", icon="♚", name="Rey", type="KING • Base", rarity="COMÚN", color=new Color(0.62f,0.65f,0.70f), passive="Último bastión", pDesc="Una casilla en cualquier dirección. No puede entrar en jaque.", active="Enroque", aDesc="Ver Torre. Si está en jaque y sin movimientos, es mate.", stats="Mov: 1 casilla • Valor: ∞", lore="Si cae, todo cae.", tip="Mantenlo seguro, enrócate pronto." },
             };
             int shown = 0;
             foreach (var e in entries)
@@ -651,7 +667,7 @@ namespace WilderGambit.UI
             {
                 if (!necroOwned)
                 {
-                    _btnEquipNecro.text = $"🔒  {PieceLoadoutManager.NECROMANCER_PRICE_GAMBITS:N0} G EN TIENDA";
+                    _btnEquipNecro.text = $"🔒  {HalloweenDiscount.NecromancerPrice:N0} G EN TIENDA";
                     _btnEquipNecro.RemoveFromClassList("btn-variant-equipped");
                     _btnEquipNecro.RemoveFromClassList("btn-variant-elsewhere");
                     _btnEquipNecro.AddToClassList("skin-btn-locked");
@@ -676,7 +692,7 @@ namespace WilderGambit.UI
             if (_lblStatusNecro != null)
             {
                 if (!necroOwned)
-                    _lblStatusNecro.text = $"BLOQUEADO · {PieceLoadoutManager.NECROMANCER_PRICE_GAMBITS:N0} G";
+                    _lblStatusNecro.text = $"BLOQUEADO · {HalloweenDiscount.NecromancerPrice:N0} G";
                 else
                     _lblStatusNecro.text = isNecro ? "ACTIVO EN PARTIDA" : "DISPONIBLE";
             }
@@ -857,6 +873,58 @@ namespace WilderGambit.UI
                     _lblStatusQueenRider.text = $"BLOQUEADO · {PieceLoadoutManager.RIDER_PRICE_TIDES:N0} T";
                 else
                     _lblStatusQueenRider.text = isRider ? "ACTIVO EN PARTIDA" : "DISPONIBLE";
+            }
+
+            bool vampireOwned = PieceLoadoutManager.IsVampireOwned();
+            bool isVampire = PieceLoadoutManager.UsesVampireQueen(TeamColor.White);
+
+            if (_cardQueenVampire != null)
+            {
+                if (isVampire)
+                {
+                    _cardQueenVampire.AddToClassList("piece-variant-card-equipped");
+                    _cardQueenVampire.RemoveFromClassList("piece-variant-card-idle");
+                }
+                else
+                {
+                    _cardQueenVampire.RemoveFromClassList("piece-variant-card-equipped");
+                    _cardQueenVampire.AddToClassList("piece-variant-card-idle");
+                }
+            }
+
+            if (_btnEquipQueenVampire != null)
+            {
+                if (!vampireOwned)
+                {
+                    // Se desbloquea en la Vía Sangre de la velada, no con Gambits.
+                    _btnEquipQueenVampire.text = "🔒  VÍA SANGRE";
+                    _btnEquipQueenVampire.RemoveFromClassList("btn-variant-equipped");
+                    _btnEquipQueenVampire.RemoveFromClassList("btn-variant-elsewhere");
+                    _btnEquipQueenVampire.AddToClassList("skin-btn-locked");
+                }
+                else
+                {
+                    _btnEquipQueenVampire.RemoveFromClassList("skin-btn-locked");
+                    _btnEquipQueenVampire.text = isVampire ? "✓ EN USO" : "✓ EN EL INVENTARIO";
+                    if (isVampire)
+                    {
+                        _btnEquipQueenVampire.AddToClassList("btn-variant-equipped");
+                        _btnEquipQueenVampire.RemoveFromClassList("btn-variant-elsewhere");
+                    }
+                    else
+                    {
+                        _btnEquipQueenVampire.RemoveFromClassList("btn-variant-equipped");
+                        _btnEquipQueenVampire.AddToClassList("btn-variant-elsewhere");
+                    }
+                }
+            }
+
+            if (_lblStatusQueenVampire != null)
+            {
+                if (!vampireOwned)
+                    _lblStatusQueenVampire.text = "BLOQUEADO · VÍA SANGRE";
+                else
+                    _lblStatusQueenVampire.text = isVampire ? "ACTIVO EN PARTIDA" : "DISPONIBLE";
             }
         }
     }

@@ -3,7 +3,9 @@
 // Endpoint: /wildfireworks  (WebSocket, JSON)
 // Info:     /wildfireworks/info (HTTP, despierta Render y reporta estado)
 //
-// Salas privadas por codigo de 5 caracteres, hasta 20 jugadores.
+// Salas por codigo de 5 caracteres, hasta 20 jugadores. Cada sala nace
+// publica (aparece en la lista y en la busqueda automatica) o privada
+// (solo se entra con el codigo).
 // El servidor es dueno de la sala, la lista de jugadores, los fuegos
 // colocados y el reloj de dia/noche. Las posiciones son del cliente:
 // cada jugador manda su estado y el servidor lo reparte en snapshots
@@ -26,6 +28,7 @@ const WF_MP_MESSAGES_PER_SECOND = 150;     // margen sobre los 10 Hz de estado
 const WF_MP_MAX_WORLD_ITEMS = 120;
 const WF_MP_NAME_MAX = 18;
 const WF_MP_NAME_FALLBACK = 'Artificiero';
+const WF_MP_ROOMS_MIN_INTERVAL_MS = 350;   // las consultas a la lista no se atropellan
 
 const rooms = new Map();
 
@@ -99,6 +102,7 @@ function joinedPayload(room, player) {
     v: 1,
     id: player.id,
     code: room.code,
+    pub: room.pub === true,
     host: player.id === room.hostId,
     name: player.name,
     cap: WF_MP_MAX_PLAYERS,
@@ -108,7 +112,7 @@ function joinedPayload(room, player) {
     players: playerList(room),
     world: [...room.world.values()]
       .filter((entry) => !entry.ignited)
-      .map((entry) => ({ uid: entry.uid, item: entry.item, x: entry.x, y: entry.y }))
+      .map((entry) => ({ uid: entry.uid, item: entry.item, owner: entry.owner, x: entry.x, y: entry.y }))
   };
 }
 
@@ -122,6 +126,7 @@ function attach(ws, room, name) {
     y: 1.5,
     f: 1,
     a: 0,
+    h: 0,
     joinedAt: Date.now()
   };
   room.players.set(id, player);
@@ -151,6 +156,14 @@ function detach(ws) {
     return;
   }
 
+  // Los artificios del jugador que se va quedan sin dueño: se retiran para
+  // que nadie se encuentre con artefactos que no puede accionar.
+  for (const [uid, entry] of [...room.world]) {
+    if (entry.owner !== player.id) continue;
+    room.world.delete(uid);
+    broadcast(room, { t: 'fw_remove', uid, owner: player.id });
+  }
+
   broadcast(room, {
     t: 'player_leave',
     id: player.id,
@@ -174,6 +187,35 @@ function leaveCurrentRoom(ws) {
   detach(ws);
 }
 
+function isTruthyFlag(value) {
+  return value === true || value === 1 || value === '1' || value === 'true';
+}
+
+/**
+ * Salas publicas abiertas ahora mismo. Se listan todas las que tienen
+ * jugadores (las vacias se borran solas), incluso las que ya arrancaron:
+ * el cliente decide si le sirve entrar a una partida en curso.
+ */
+function publicRoomList() {
+  const list = [];
+  for (const room of rooms.values()) {
+    if (room.pub !== true) continue;
+    if (room.players.size === 0) continue;
+    const host = room.players.get(room.hostId) || room.players.values().next().value;
+    list.push({
+      code: room.code,
+      host: host ? host.name : '',
+      count: room.players.size,
+      cap: WF_MP_MAX_PLAYERS,
+      started: room.started === true,
+      age: Math.max(0, Math.round((Date.now() - room.createdAt) / 1000))
+    });
+  }
+  // Mas gente primero; a igual cantidad, la sala esperando mas reciente.
+  list.sort((a, b) => (b.count - a.count) || (a.age - b.age) || a.code.localeCompare(b.code));
+  return list;
+}
+
 function allowMessage(ws) {
   const now = Date.now();
   if (!ws.wfBudget || now - ws.wfBudget.start >= 1000) {
@@ -186,6 +228,14 @@ function allowMessage(ws) {
 function handleMessage(ws, msg) {
   const type = msg && typeof msg.t === 'string' ? msg.t : '';
 
+  if (type === 'rooms') {
+    const now = Date.now();
+    if (ws.wfLastRoomsAt && now - ws.wfLastRoomsAt < WF_MP_ROOMS_MIN_INTERVAL_MS) return;
+    ws.wfLastRoomsAt = now;
+    send(ws, { t: 'rooms', rooms: publicRoomList() });
+    return;
+  }
+
   if (type === 'create') {
     leaveCurrentRoom(ws);
     const code = newRoomCode();
@@ -197,6 +247,7 @@ function handleMessage(ws, msg) {
     const daylight = Number(msg.daylight);
     const room = {
       code,
+      pub: isTruthyFlag(msg.pub),
       createdAt: Date.now(),
       dayStartMs: Date.now(),
       dayStart: Number.isFinite(daylight) ? ((daylight % 1) + 1) % 1 : 0.15,
@@ -269,6 +320,7 @@ function handleMessage(ws, msg) {
     player.f = Number(msg.f) < 0 ? -1 : 1;
     const anim = Number(msg.a);
     player.a = anim === 2 ? 2 : (anim === 1 ? 1 : 0);
+    player.h = Number(msg.h) ? 1 : 0;
     return;
   }
 
@@ -286,6 +338,7 @@ function handleMessage(ws, msg) {
       room.world.set(uid, {
         uid,
         item,
+        owner: player.id,
         x: round2(Math.max(-500, Math.min(500, x))),
         y: round2(Math.max(-500, Math.min(500, y))),
         ignited: false
@@ -295,6 +348,7 @@ function handleMessage(ws, msg) {
       t: 'fw_place',
       uid,
       item,
+      owner: player.id,
       x: round2(x),
       y: round2(y),
       from: player.id
@@ -306,16 +360,19 @@ function handleMessage(ws, msg) {
     const uid = sanitizeToken(msg.uid, 32);
     if (!uid) return;
     const entry = room.world.get(uid);
-    if (entry) entry.ignited = true;
-    broadcast(room, { t: 'fw_ignite', uid, from: player.id }, player.id);
+    if (!entry || entry.owner !== player.id) return;
+    entry.ignited = true;
+    broadcast(room, { t: 'fw_ignite', uid, owner: entry.owner, from: player.id }, player.id);
     return;
   }
 
   if (type === 'fw_remove') {
     const uid = sanitizeToken(msg.uid, 32);
     if (!uid) return;
+    const entry = room.world.get(uid);
+    if (!entry || entry.owner !== player.id) return;
     room.world.delete(uid);
-    broadcast(room, { t: 'fw_remove', uid, from: player.id }, player.id);
+    broadcast(room, { t: 'fw_remove', uid, owner: entry.owner, from: player.id }, player.id);
     return;
   }
 
@@ -377,13 +434,18 @@ export function registerWildFireworksMultiplayer(app, httpServer) {
 
   app.get(WF_MP_PATH + '/info', (_req, res) => {
     let players = 0;
-    for (const room of rooms.values()) players += room.players.size;
+    let publicRooms = 0;
+    for (const room of rooms.values()) {
+      players += room.players.size;
+      if (room.pub === true && room.players.size > 0) publicRooms += 1;
+    }
     res.json({
       ok: true,
       game: 'Wild Fireworks',
       protocol: 1,
       maxPlayers: WF_MP_MAX_PLAYERS,
       rooms: rooms.size,
+      publicRooms,
       players,
       tickHz: Math.round(1000 / WF_MP_TICK_MS),
       dayCycleSeconds: WF_MP_DAY_CYCLE_SECONDS
@@ -432,7 +494,8 @@ export function registerWildFireworksMultiplayer(app, httpServer) {
           x: round2(player.x),
           y: round2(player.y),
           f: player.f,
-          a: player.a
+          a: player.a,
+          h: player.h
         });
       }
 

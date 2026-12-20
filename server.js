@@ -59636,6 +59636,10 @@ app.patch('/wavernote/albums', wavernoteAuth, async (req, res) => {
   const currentAlbumArtist =
     body.currentAlbumArtist === undefined ? null : wavernoteText(body.currentAlbumArtist, 120);
 
+  // Las pistas sin álbum se muestran en el cliente como «Sin álbum», pero en
+  // la base el campo está vacío. Cualquiera de los dos valores busca ese grupo.
+  const albumMatch = currentAlbum === "" || currentAlbum === "Sin álbum" ? "" : currentAlbum;
+
   const nextAlbum = body.album === undefined ? currentAlbum : wavernoteText(body.album, 120);
   const artist = body.artist === undefined ? null : wavernoteText(body.artist, 120);
   const albumArtist = body.albumArtist === undefined ? null : wavernoteText(body.albumArtist, 120);
@@ -59652,8 +59656,9 @@ app.patch('/wavernote/albums', wavernoteAuth, async (req, res) => {
               genre = COALESCE($4, genre),
               release_year = COALESCE($5, release_year),
               updated_at = NOW()
-        WHERE user_id = $6 AND album = $7
-          AND ($8::text IS NULL OR COALESCE(album_artist, '') = $8)`,
+        WHERE user_id = $6
+          AND (($7::text = '' AND COALESCE(TRIM(album), '') = '') OR album = $7)
+          AND ($8::text IS NULL OR COALESCE(TRIM(album_artist), '') = $8)`,
       [
         nextAlbum,
         artist,
@@ -59661,7 +59666,7 @@ app.patch('/wavernote/albums', wavernoteAuth, async (req, res) => {
         genre,
         year,
         req.wavernoteUser.id,
-        currentAlbum,
+        albumMatch,
         currentAlbumArtist
       ]
     );

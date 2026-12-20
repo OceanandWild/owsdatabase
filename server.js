@@ -14234,10 +14234,18 @@ async function ensureWildFireworksTables(client) {
     CREATE TABLE IF NOT EXISTS wild_fireworks_profiles (
       user_id INT PRIMARY KEY REFERENCES wild_fireworks_users(id) ON DELETE CASCADE,
       sparks BIGINT NOT NULL DEFAULT 0,
+      solo_gamepass BOOLEAN NOT NULL DEFAULT FALSE,
       last_sync_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     )
+  `);
+
+  // El gamepass de Jugar Solo es de pago unico: la columna guarda si la cuenta
+  // ya lo desbloqueo. ALTER para bases creadas antes de agregar la columna.
+  await client.query(`
+    ALTER TABLE wild_fireworks_profiles
+    ADD COLUMN IF NOT EXISTS solo_gamepass BOOLEAN NOT NULL DEFAULT FALSE
   `);
 
   await client.query(`
@@ -29226,10 +29234,11 @@ app.post('/wildfireworks/surface/session', async (req, res) => {
     }
 
     const { rows: profileRows } = await client.query(
-      `SELECT sparks FROM wild_fireworks_profiles WHERE user_id = $1 LIMIT 1`,
+      `SELECT sparks, solo_gamepass FROM wild_fireworks_profiles WHERE user_id = $1 LIMIT 1`,
       [Number(wfUser.id)]
     );
     const profilePolvo = sanitizeSparksBalance(profileRows[0]?.sparks, 0);
+    const soloGamepass = Boolean(profileRows[0]?.solo_gamepass);
     const walletPolvo = sanitizeSparksBalance(await getUnifiedBalance(client, Number(surfaceUser.id), 'sparks'), 0);
     // Solo en el primer vinculo se acepta el saldo local del juego (el que
     // tenia el jugador antes de iniciar sesion); despues manda Surface.
@@ -29258,6 +29267,7 @@ app.post('/wildfireworks/surface/session', async (req, res) => {
       polvo,
       sparks: polvo,
       tides: walletTides,
+      soloGamepass,
       username: surfaceUser.username,
       surface: { id: Number(surfaceUser.id), username: surfaceUser.username },
       wildfireworks: { id: Number(wfUser.id), username: wfUser.username, created_at: wfUser.created_at }
@@ -29286,7 +29296,7 @@ app.get('/wildfireworks/profile', async (req, res) => {
 
     const { rows } = await client.query(
       `SELECT wu.id, wu.username, wu.surface_user_id, wu.created_at,
-              wp.sparks, wp.last_sync_at
+              wp.sparks, wp.solo_gamepass, wp.last_sync_at
        FROM wild_fireworks_users wu
        LEFT JOIN wild_fireworks_profiles wp ON wp.user_id = wu.id
        WHERE wu.id = $1
@@ -29326,6 +29336,7 @@ app.get('/wildfireworks/profile', async (req, res) => {
       linked: true,
       sparks: syncedSparks,
       tides: walletTides,
+      soloGamepass: Boolean(row.solo_gamepass),
       surface: { id: opUserId },
       wildfireworks: {
         id: Number(row.id),
@@ -29357,7 +29368,7 @@ app.post('/wildfireworks/sparks/sync', async (req, res) => {
     await ensureWildFireworksTables(client);
 
     const { rows } = await client.query(
-      `SELECT wu.id, wu.surface_user_id, wu.username, wp.sparks
+      `SELECT wu.id, wu.surface_user_id, wu.username, wp.sparks, wp.solo_gamepass
        FROM wild_fireworks_users wu
        LEFT JOIN wild_fireworks_profiles wp ON wp.user_id = wu.id
        WHERE wu.id = $1
@@ -29397,6 +29408,7 @@ app.post('/wildfireworks/sparks/sync', async (req, res) => {
       success: true,
       sparks: nextSparks,
       tides: walletTides,
+      soloGamepass: Boolean(row.solo_gamepass),
       wildfireworks: {
         id: Number(row.id),
         username: String(row.username || '')
@@ -29431,10 +29443,12 @@ app.post('/wildfireworks/tides/spend', async (req, res) => {
     await ensureWildFireworksTables(client);
 
     const { rows } = await client.query(
-      `SELECT wu.id, wu.username, wu.surface_user_id
+      `SELECT wu.id, wu.username, wu.surface_user_id, wp.solo_gamepass
        FROM wild_fireworks_users wu
+       LEFT JOIN wild_fireworks_profiles wp ON wp.user_id = wu.id
        WHERE wu.id = $1
-       LIMIT 1`,
+       LIMIT 1
+       FOR UPDATE OF wu`,
       [wfUserId]
     );
     if (!rows.length) {
@@ -29444,7 +29458,27 @@ app.post('/wildfireworks/tides/spend', async (req, res) => {
 
     const wfUser = rows[0];
     const opUserId = Number(wfUser.surface_user_id || 0);
+    const isSoloGamepass = shellId.toLowerCase() === 'solo_gamepass';
     const currentTides = Math.max(0, Math.floor(Number(await getUnifiedBalance(client, opUserId, 'tides')) || 0));
+
+    // El gamepass de Jugar Solo se cobra una sola vez por cuenta: si ya esta
+    // desbloqueado, no se descuenta nada y se responde como compra completada.
+    if (isSoloGamepass && wfUser.solo_gamepass) {
+      await client.query('COMMIT');
+      return res.json({
+        success: true,
+        owned: true,
+        alreadyOwned: true,
+        spent: 0,
+        tides: currentTides,
+        surface: { id: opUserId },
+        wildfireworks: {
+          id: Number(wfUser.id),
+          username: String(wfUser.username || '')
+        }
+      });
+    }
+
     if (currentTides < amount) {
       await client.query('ROLLBACK');
       return res.status(400).json({
@@ -29468,9 +29502,22 @@ app.post('/wildfireworks/tides/spend', async (req, res) => {
       ]
     ).catch(() => {});
 
+    if (isSoloGamepass) {
+      await client.query(
+        `INSERT INTO wild_fireworks_profiles (user_id, solo_gamepass, last_sync_at)
+         VALUES ($1, TRUE, NOW())
+         ON CONFLICT (user_id) DO UPDATE
+           SET solo_gamepass = TRUE,
+               updated_at = NOW()`,
+        [Number(wfUser.id)]
+      );
+    }
+
     await client.query('COMMIT');
     return res.json({
       success: true,
+      owned: isSoloGamepass,
+      alreadyOwned: false,
       spent: amount,
       tides: nextTides,
       surface: { id: opUserId },

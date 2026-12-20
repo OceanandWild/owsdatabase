@@ -3607,9 +3607,12 @@ const openAlbumEdit = (albumId) => {
     // hay que conservar la parte real de la clave.
     const albumArtistKey = albumKeyFromId(album.id).split("\u0000")[1] || "";
     const nextArtistKey = albumArtist || albumArtistKey;
+    // «Sin álbum» es solo la etiqueta visual: en la biblioteca el campo está
+    // vacío y el backend tiene que buscar por ese valor real.
+    const currentAlbum = String(album.tracks?.[0]?.album || "");
 
     const changes = {
-      currentAlbum: album.title,
+      currentAlbum,
       // La clave del álbum guarda el artista real de las etiquetas; sin esto
       // dos álbumes homónimos se editarían juntos.
       currentAlbumArtist: albumKeyFromId(album.id).split("\u0000")[1] || "",
@@ -3644,7 +3647,7 @@ const openAlbumEdit = (albumId) => {
           if (changes.genre) item.genre = changes.genre;
           if (changes.year) item.year = changes.year;
         });
-        queueMutation({ type: "album-update", currentAlbum: album.title, fields: changes });
+        queueMutation({ type: "album-update", currentAlbum, fields: changes });
         invalidateAlbumCache();
         persistLibraryCache();
         closeModal(true);

@@ -886,7 +886,7 @@ const offlineLibraryFromDownloads = () => {
       id: Number(entry.id),
       title: entry.title || "Canción sin título",
       artist: entry.artist || "Artista desconocido",
-      album: entry.album || "Sin álbum",
+      album: entry.album || "",
       genre: entry.genre || "",
       lyrics: entry.lyrics || "",
       duration: Number(entry.duration) || 0,

@@ -513,14 +513,26 @@ const recapWeekCard = (entry, now, isLatestReady = false) => {
       ? "Se abre el domingo"
       : "En preparación";
   const dayNumber = String(new Date(entry.start).getDate()).padStart(2, "0");
+  const artist = track?.artist || entry.topArtist || "";
+  const meta = ready && entry.plays
+    ? `<span class="recap-week__stat"><strong>${recapFmt(entry.plays)}</strong><small>${entry.plays === 1 ? "play" : "plays"}</small></span>
+       <span class="recap-week__stat"><strong>${recapHoursText(entry.listenedMs)}</strong><small>música</small></span>
+       <span class="recap-week__stat"><strong>${recapFmt(entry.daysActive)}</strong><small>${entry.daysActive === 1 ? "día" : "días"}</small></span>`
+    : `<span class="recap-week__state">${escapeHTML(stateLabel)}</span>`;
   const content = `<span class="recap-month__top">
       <span class="recap-month__name">${escapeHTML(entry.short)}</span>
       ${ready && !seen && isLatestReady ? `<span class="recap-month__new">Nuevo</span>` : ""}
+      ${entry.isCurrent && !ready ? `<span class="recap-week__live">En curso</span>` : ""}
       ${ready ? "" : icon("lock")}
     </span>
-    <span class="recap-month__art">${track ? recapCoverMini(track) : `<span class="recap-month__empty">${dayNumber}</span>`}</span>
-    <strong class="recap-month__track">${escapeHTML(track?.title || (entry.isCurrent ? "En curso" : "Sin datos"))}</strong>
-    <small>${escapeHTML(stateLabel)}</small>`;
+    <span class="recap-week__hero">
+      <span class="recap-week__art">${track ? recapCoverMini(track) : `<span class="recap-month__empty">${dayNumber}</span>`}</span>
+      <span class="recap-week__copy">
+        <strong class="recap-week__track">${escapeHTML(track?.title || (entry.isCurrent ? "En curso" : "Sin datos"))}</strong>
+        ${artist ? `<small class="recap-week__artist">${escapeHTML(artist)}</small>` : ""}
+      </span>
+    </span>
+    <span class="recap-week__meta">${meta}</span>`;
   return `<button class="recap-month recap-week ${ready ? "is-ready" : "is-locked"} ${entry.isCurrent ? "is-current" : ""}" type="button"
     data-recap-open="week" data-week-start="${entry.start}"
     ${ready ? "" : "disabled"} aria-label="${escapeHTML("Semana del " + entry.label + (ready ? "" : " · " + stateLabel))}">${content}</button>`;
@@ -930,8 +942,8 @@ const recapYearSlide = (chapter) => {
       <div class="recap-albums">${(data.items || [])
         .map(
           (album, index) => `<div class="recap-album" style="--d:${index * 80}ms">
-            <div class="recap-album__art">${coverHTML({ title: album.name, name: album.name })}</div>
-            <div class="recap-album__copy"><strong>${escapeHTML(album.name)}</strong><small>${escapeHTML(album.artist || "Varios artistas")}</small></div>
+            <div class="recap-album__art">${album.topTrack ? recapCover(album.topTrack) : coverHTML({ title: album.name, name: album.name })}</div>
+            <div class="recap-album__copy"><strong>${escapeHTML(album.name)}</strong><small>${escapeHTML(album.artist || "Varios artistas")}${album.topTrack?.title ? ` · ${escapeHTML(album.topTrack.title)}` : ""}</small></div>
             <span class="recap-album__plays">${recapFmt(album.plays)} plays</span>
           </div>`
         )
@@ -1273,13 +1285,15 @@ const recapMonthSlide = (chapter) => {
       ${recapHead(chapter)}
       <div class="recap-sound">
         <div class="recap-sound__album">
-          <div class="recap-sound__art">${data.album ? coverHTML({ title: data.album.name, name: data.album.name }) : `<span class="recap-sound__empty">—</span>`}</div>
+          <div class="recap-sound__art">${data.album ? (data.album.topTrack ? recapCover(data.album.topTrack) : coverHTML({ title: data.album.name, name: data.album.name })) : `<span class="recap-sound__empty">—</span>`}</div>
           <span>Álbum del mes</span>
           <strong>${escapeHTML(data.album?.name || "Sin álbum")}</strong>
-          <small>${escapeHTML(data.album?.artist || "")}</small>
+          <small class="recap-sound__meta">${escapeHTML([data.album?.artist, data.album?.plays ? plural(data.album.plays, "reproducción", "reproducciones") : ""].filter(Boolean).join(" · "))}</small>
+          ${data.album?.topTrack?.title ? `<small class="recap-sound__track">${icon("music")}${escapeHTML(data.album.topTrack.title)}</small>` : ""}
         </div>
         <div class="recap-sound__copy">
           <div class="recap-sound__row"><span>Género</span><strong>${escapeHTML(data.genre?.name || "Sin género")}</strong><small>${data.genre ? recapFmt(data.genre.share) + "% del mes" : ""}</small></div>
+          ${(data.genres || []).length > 1 ? `<div class="recap-sound__genres">${data.genres.slice(1).map((genre, index) => `<span style="--d:${index * 70}ms">${escapeHTML(genre.name)}<em>${recapFmt(genre.share)}%</em></span>`).join("")}</div>` : ""}
           <div class="recap-sound__bpm"><span>${hasBpm ? "Pulso promedio" : "Cadencia"}</span><strong>${hasBpm ? recapFmt(data.avgBpm) + "<small> BPM</small>" : recapFmt(data.cadence, 1) + "<small> canciones/h</small>"}</strong></div>
           ${hasBpm ? `<div class="recap-tempo__bands">${bands.map((band, index) => `<div class="recap-tempo__band" style="--d:${index * 80}ms"><div><strong>${escapeHTML(band.label)}</strong></div><span class="recap-tempo__value">${recapFmt(band.share)}%</span><span class="recap-tempo__track"><i style="--v:${recapPct(band.share)}"></i></span></div>`).join("")}</div>` : ""}
         </div>
@@ -1390,12 +1404,20 @@ const recapWeekSlide = (chapter) => {
   const data = chapter.data;
 
   if (chapter.kind === "week-cover") {
-    return `<article class="recap-slide recap-slide--month-cover" data-kind="week-cover">
+    return `<article class="recap-slide recap-slide--month-cover recap-slide--week-cover" data-kind="week-cover">
       <div class="recap-month-cover">
         <div class="recap-month-cover__copy">
           <p class="recap-cover__kicker"><span class="recap-brand">Recap</span> semanal</p>
           <h2 class="is-long">${escapeHTML(data.label)}</h2>
           <p class="recap-cover__line">La semana de <strong>${escapeHTML(data.topArtist || "tu música")}</strong></p>
+          ${data.topTrack ? `<div class="recap-week-cover__spot">
+            <span class="recap-week-cover__art">${recapCoverMini(data.topTrack)}</span>
+            <span class="recap-week-cover__copy">
+              <small>Canción de la semana</small>
+              <strong>${escapeHTML(data.topTrack.title)}</strong>
+              <em>${escapeHTML(data.topTrack.artist || "")}${data.topTrackPlays ? ` · ${plural(data.topTrackPlays, "reproducción", "reproducciones")}` : ""}</em>
+            </span>
+          </div>` : ""}
           <div class="recap-cover__strip">
             <span><strong data-count="${data.plays}">${recapFmt(data.plays)}</strong> reproducciones</span>
             <span><strong>${recapHoursText(data.listenedMs)}</strong> de música</span>
@@ -1459,17 +1481,19 @@ const recapWeekSlide = (chapter) => {
   if (chapter.kind === "week-sound") {
     const bands = data.bands || [];
     const hasBpm = data.avgBpm >= 40;
-    return `<article class="recap-slide recap-slide--sound" data-kind="week-sound">
+    return `<article class="recap-slide recap-slide--sound recap-slide--week-sound" data-kind="week-sound">
       ${recapHead(chapter)}
       <div class="recap-sound">
         <div class="recap-sound__album">
-          <div class="recap-sound__art">${data.album ? coverHTML({ title: data.album.name, name: data.album.name }) : `<span class="recap-sound__empty">—</span>`}</div>
+          <div class="recap-sound__art">${data.album ? (data.album.topTrack ? recapCover(data.album.topTrack) : coverHTML({ title: data.album.name, name: data.album.name })) : `<span class="recap-sound__empty">—</span>`}</div>
           <span>Álbum de la semana</span>
           <strong>${escapeHTML(data.album?.name || "Sin álbum")}</strong>
-          <small>${escapeHTML(data.album?.artist || "")}</small>
+          <small class="recap-sound__meta">${escapeHTML([data.album?.artist, data.album?.plays ? plural(data.album.plays, "reproducción", "reproducciones") : ""].filter(Boolean).join(" · "))}</small>
+          ${data.album?.topTrack?.title ? `<small class="recap-sound__track">${icon("music")}${escapeHTML(data.album.topTrack.title)}</small>` : ""}
         </div>
         <div class="recap-sound__copy">
           <div class="recap-sound__row"><span>Género</span><strong>${escapeHTML(data.genre?.name || "Sin género")}</strong><small>${data.genre ? recapFmt(data.genre.share) + "% de la semana" : ""}</small></div>
+          ${(data.genres || []).length > 1 ? `<div class="recap-sound__genres">${data.genres.slice(1).map((genre, index) => `<span style="--d:${index * 70}ms">${escapeHTML(genre.name)}<em>${recapFmt(genre.share)}%</em></span>`).join("")}</div>` : ""}
           <div class="recap-sound__bpm"><span>${hasBpm ? "Pulso promedio" : "Cadencia"}</span><strong>${hasBpm ? recapFmt(data.avgBpm) + "<small> BPM</small>" : recapFmt(data.cadence, 1) + "<small> canciones/h</small>"}</strong></div>
           ${hasBpm ? `<div class="recap-tempo__bands">${bands.map((band, index) => `<div class="recap-tempo__band" style="--d:${index * 80}ms"><div><strong>${escapeHTML(band.label)}</strong></div><span class="recap-tempo__value">${recapFmt(band.share)}%</span><span class="recap-tempo__track"><i style="--v:${recapPct(band.share)}"></i></span></div>`).join("")}</div>` : ""}
         </div>
@@ -1483,7 +1507,7 @@ const recapWeekSlide = (chapter) => {
     return `<article class="recap-slide recap-slide--calendar" data-kind="week-days">
       ${recapHead(chapter, `<span class="recap-chip">${recapFmt(data.daysActive)} días con música</span>`)}
       <div class="recap-week-days" role="img" aria-label="Reproducciones por día de la semana">
-        ${days.map((day, index) => `<div class="recap-week-day level-${day.level}" style="--d:${index * 60}ms" title="${escapeHTML(day.dateLabel)} · ${plural(day.plays, "reproducción", "reproducciones")}"><span class="recap-week-day__bar"><i style="--v:${recapPct(((day.plays || 0) / max) * 100)}"></i></span><strong>${day.day}</strong><small>${escapeHTML(day.label)}</small></div>`).join("")}
+        ${days.map((day, index) => `<div class="recap-week-day level-${day.level}${max > 1 && day.plays === max ? " is-peak" : ""}" style="--d:${index * 60}ms" title="${escapeHTML(day.dateLabel)} · ${plural(day.plays, "reproducción", "reproducciones")}"><span class="recap-week-day__value">${day.plays ? recapFmt(day.plays) : "·"}</span><span class="recap-week-day__bar"><i style="--v:${recapPct(((day.plays || 0) / max) * 100)}"></i></span><strong>${day.day}</strong><small>${escapeHTML(day.label)}</small></div>`).join("")}
       </div>
       <div class="recap-calendar__foot">
         <div><strong>${data.longestStreak ? recapFmt(data.longestStreak) : "—"}</strong><span>días seguidos</span></div>
@@ -1566,9 +1590,17 @@ const recapWeekSlide = (chapter) => {
   }
 
   if (chapter.kind === "week-gems") {
-    return `<article class="recap-slide recap-slide--list" data-kind="week-gems">
+    return `<article class="recap-slide recap-slide--gems" data-kind="week-gems">
       ${recapHead(chapter)}
-      ${(data.items || []).length ? recapRankRows(data.items, { covers: true }) : `<p class="recap-empty">Sin joyas esta semana.</p>`}
+      ${(data.items || []).length ? `<div class="recap-gems">${data.items.map(
+          (item, index) => `<div class="recap-gem" style="--d:${index * 90}ms">
+            <div class="recap-gem__art">${recapCover(item)}</div>
+            <span class="recap-gem__pct">${recapFmt(item.completion)}% completa</span>
+            <strong>${escapeHTML(item.title)}</strong>
+            <small>${escapeHTML(item.artist || "")}</small>
+            <div class="recap-gem__foot"><span>${recapFmt(item.plays)} ${item.plays === 1 ? "play" : "plays"}</span><span>${recapHoursText(item.ms)}</span></div>
+          </div>`
+        ).join("")}</div>` : `<p class="recap-empty">Sin joyas esta semana.</p>`}
     </article>`;
   }
 

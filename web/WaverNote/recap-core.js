@@ -836,15 +836,24 @@ const recapAnalyze = (log, options = {}) => {
     });
   const topAlbums = Array.from(albumsMap.values())
     .sort((a, b) => b.plays - a.plays || b.ms - a.ms || a.name.localeCompare(b.name, "es"))
-    .map((album) => ({
-      key: album.key,
-      name: album.name,
-      artist: album.artist || "Artista desconocido",
-      plays: album.plays,
-      ms: album.ms,
-      trackCount: album.tracks.size,
-      share: recapPercent(album.plays, significant.length)
-    }));
+    .map((album) => {
+      // La canción más escuchada del álbum presta su portada al disco en el
+      // recap: muchas pistas no traen carátula propia y el álbum sí.
+      const tracks = Array.from(album.tracks.keys())
+        .map((id) => tracksMap.get(id))
+        .filter(Boolean)
+        .sort((a, b) => b.plays - a.plays || b.ms - a.ms || a.title.localeCompare(b.title, "es"));
+      return {
+        key: album.key,
+        name: album.name,
+        artist: album.artist || "Artista desconocido",
+        plays: album.plays,
+        ms: album.ms,
+        trackCount: album.tracks.size,
+        share: recapPercent(album.plays, significant.length),
+        topTrack: tracks[0] || null
+      };
+    });
   const topGenres = Array.from(genresMap.values())
     .sort((a, b) => b.plays - a.plays || b.ms - a.ms || a.name.localeCompare(b.name, "es"))
     .map((genre) => ({
@@ -1306,7 +1315,8 @@ const recapBuildYearDeck = (stats, options = {}) => {
         plays: album.plays,
         ms: album.ms,
         share: album.share,
-        trackCount: album.trackCount
+        trackCount: album.trackCount,
+        topTrack: recapDeckTrack(album.topTrack)
       })),
       distinct: stats.albumsPlayed
     }),
@@ -1696,7 +1706,7 @@ const recapBuildMonthDeck = (stats, options = {}) => {
       total: stats.artistsPlayed
     }),
     recapChapter(5, total, "month-sound", "Sonido", "Con qué sabor sonó", "El álbum, el género y el pulso del mes.", {
-      album: topAlbum ? { name: topAlbum.name, artist: topAlbum.artist, plays: topAlbum.plays } : null,
+      album: topAlbum ? { name: topAlbum.name, artist: topAlbum.artist, plays: topAlbum.plays, topTrack: recapDeckTrack(topAlbum.topTrack) } : null,
       genre: topGenre ? { name: topGenre.name, share: topGenre.share, plays: topGenre.plays } : null,
       genres: stats.topGenres.slice(0, 3).map((genre) => ({ name: genre.name, share: genre.share })),
       avgBpm: Math.round(stats.avgBpm),
@@ -1859,6 +1869,7 @@ const recapBuildWeekDeck = (stats, options = {}) => {
       daysActive: stats.daysActive,
       covers: top.slice(0, 3).map(recapDeckTrack),
       topTrack: recapDeckTrack(topTrack),
+      topTrackPlays: topTrack?.plays || 0,
       topArtist: topArtist?.name || ""
     }),
     recapChapter(2, total, "week-time", "Tiempo", "La semana en horas", label + " en números.", {
@@ -1901,7 +1912,7 @@ const recapBuildWeekDeck = (stats, options = {}) => {
       total: stats.artistsPlayed
     }),
     recapChapter(6, total, "week-sound", "Sonido", "Con qué sabor sonó", "El álbum, el género y el pulso de la semana.", {
-      album: topAlbum ? { name: topAlbum.name, artist: topAlbum.artist, plays: topAlbum.plays } : null,
+      album: topAlbum ? { name: topAlbum.name, artist: topAlbum.artist, plays: topAlbum.plays, topTrack: recapDeckTrack(topAlbum.topTrack) } : null,
       genre: topGenre ? { name: topGenre.name, share: topGenre.share, plays: topGenre.plays } : null,
       genres: stats.topGenres.slice(0, 3).map((genre) => ({ name: genre.name, share: genre.share })),
       avgBpm: Math.round(stats.avgBpm),
@@ -2048,8 +2059,11 @@ const recapWeekBucketSummary = (bucket) => {
     listenedMs: bucket.listenedMs,
     ms: bucket.listenedMs,
     daysActive: bucket.days.size,
+    trackCount: bucket.tracks.size,
+    artistCount: bucket.artists.size,
     topTrack: recapDeckTrack(topTrack),
-    topArtist: topArtist?.name || ""
+    topArtist: topArtist?.name || "",
+    topArtistPlays: topArtist?.plays || 0
   };
 };
 

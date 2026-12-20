@@ -58,6 +58,10 @@ function sanitizeItem(raw) {
   return String(raw ?? '').replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64);
 }
 
+function sanitizeMapId(raw) {
+  return String(raw ?? '').replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64);
+}
+
 function newRoomCode() {
   for (let attempt = 0; attempt < 60; attempt++) {
     let code = '';
@@ -109,6 +113,7 @@ function joinedPayload(room, player) {
     count: room.players.size,
     cycle: WF_MP_DAY_CYCLE_SECONDS,
     day: roomDaylight(room),
+    map: room.map || '',
     players: playerList(room),
     world: [...room.world.values()]
       .filter((entry) => !entry.ignited)
@@ -178,6 +183,7 @@ function detach(ws) {
     hostId: room.hostId,
     count: room.players.size,
     cap: WF_MP_MAX_PLAYERS,
+    map: room.map || '',
     players: playerList(room)
   });
 }
@@ -248,6 +254,7 @@ function handleMessage(ws, msg) {
     const room = {
       code,
       pub: isTruthyFlag(msg.pub),
+      map: sanitizeMapId(msg.map),
       createdAt: Date.now(),
       dayStartMs: Date.now(),
       dayStart: Number.isFinite(daylight) ? ((daylight % 1) + 1) % 1 : 0.15,
@@ -292,7 +299,7 @@ function handleMessage(ws, msg) {
     // Quien entra a una sala que ya arranco cae directo en el predio, igual
     // que el resto: el menu se cierra solo al recibir este mensaje.
     if (room.started) {
-      send(ws, { t: 'start', hostId: room.hostId, count: room.players.size, cap: WF_MP_MAX_PLAYERS });
+      send(ws, { t: 'start', hostId: room.hostId, count: room.players.size, cap: WF_MP_MAX_PLAYERS, map: room.map || '' });
     }
 
     broadcast(room, {
@@ -376,6 +383,25 @@ function handleMessage(ws, msg) {
     return;
   }
 
+  if (type === 'map') {
+    // El predio lo elige el anfitrion mientras la sala espera. El servidor
+    // guarda el mapa y lo reparte a todos para que nadie quede en otro.
+    if (player.id !== room.hostId) {
+      send(ws, { t: 'error', code: 'not_host', message: 'Solo el anfitrion puede cambiar el mapa.' });
+      return;
+    }
+    if (room.started) {
+      send(ws, { t: 'error', code: 'room_started', message: 'La partida ya empezo: el mapa no se puede cambiar.' });
+      return;
+    }
+    const map = sanitizeMapId(msg.map);
+    if (!map) return;
+    if (room.map === map) return;
+    room.map = map;
+    broadcast(room, { t: 'map', map: room.map, hostId: room.hostId });
+    return;
+  }
+
   if (type === 'start') {
     // Solo el anfitrion reparte el inicio; el servidor es la unica fuente de
     // verdad para que nadie entre antes que los demas.
@@ -389,7 +415,8 @@ function handleMessage(ws, msg) {
       t: 'start',
       hostId: room.hostId,
       count: room.players.size,
-      cap: WF_MP_MAX_PLAYERS
+      cap: WF_MP_MAX_PLAYERS,
+      map: room.map || ''
     });
     return;
   }

@@ -1,11 +1,11 @@
 {
-  "version": "1.4.2",
-  "notes": "Edición en lote de canciones desde la selección múltiple. Tendencias: el podio de la semana reproduce la canción tocada. Nuevo recap semanal de 15 capítulos, listo cada domingo. Arranque más rápido con la sesión guardada. Windows: instalador NSIS x64 firmado. Android: APK universal firmado.",
-  "pub_date": "2026-12-08T19:51:19Z",
+  "version": "1.4.3",
+  "notes": "Recap semanal rediseñado: cada semana muestra su canción destacada, el álbum con su portada real y reproducciones, géneros secundarios, reproducciones por día con su pico y joyas en tarjetas propias. Los álbumes sin nombre se pueden renombrar desde el recap. Windows: instalador NSIS x64 firmado. Android: APK universal firmado.",
+  "pub_date": "2026-12-20T19:06:34Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.2/WaverNote_1.4.2_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaXFwSjJSVzVBQWhtK3VFdE8yUTI5K05XVTEwdFNhRWlWUCt6SWpTdHBaUEI2ajZ3aytxZk1aOE5OQW9BSzRIVlpjOTNGZithd1pSNHNnZURXY1NKZkV0UzkzMXArUVFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzU5Mjc2CWZpbGU6V2F2ZXJOb3RlXzEuNC4yX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjQuMgpBcWdJZWtMM2JERkZVZmx6aWFkYVhPbFMxTjhielJsSXQrbEJaOUFOTEhrNTV1WXRpR1dHYWhLYW02dXVQcWg4cmpFdVYwSk0vU3JpRmVEVHNoK2lCUT09Cg=="
+      "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.3/WaverNote_1.4.3_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaXFwSjJSVzVBQXFjbC9FaGg3bkZ0STArUFdKKzVlZzdYVmRteFJsY1l1QlczR1hGQzNBc2JQZjZWVGdZMlcvd1h5QjMwUW5ma2F1WlloRXVPU29XSlJBTWFEcHFIMkFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzkzNDAzCWZpbGU6V2F2ZXJOb3RlXzEuNC4zX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjQuMwp0dFpqZlhjdHdrVGpnRnYwam5oL3RiT1FlTkFrbkt3NmNVcUt0bnNQWHZDcGpORHJpdForSkdXbGdTYWZzSTZNVVhuUjZnNG1xUUdNR1NkaUsrb2lDZz09Cg=="
     }
   }
 }

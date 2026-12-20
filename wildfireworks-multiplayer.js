@@ -22,6 +22,7 @@ const WF_MP_CODE_LENGTH = 5;
 const WF_MP_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const WF_MP_TICK_MS = 100;                 // snapshots a 10 Hz
 const WF_MP_DAY_CYCLE_SECONDS = 120;       // debe coincidir con DayNightCycle
+const WF_MP_MAP_WARNING_SECONDS = Math.max(1, Number(process.env.WF_MP_MAP_WARN_SECONDS) || 60);
 const WF_MP_HEARTBEAT_MS = 30000;
 const WF_MP_MAX_PAYLOAD = 16 * 1024;
 const WF_MP_MESSAGES_PER_SECOND = 150;     // margen sobre los 10 Hz de estado
@@ -100,6 +101,29 @@ function roomDaylight(room) {
   return round4((room.dayStart + elapsedSeconds / WF_MP_DAY_CYCLE_SECONDS) % 1);
 }
 
+function clearMapWarning(room) {
+  if (room.mapWarnTimer) {
+    clearTimeout(room.mapWarnTimer);
+    room.mapWarnTimer = null;
+  }
+  room.pendingMap = '';
+  room.mapWarnEndsAt = 0;
+}
+
+function mapWarnLeft(room) {
+  if (!room.pendingMap) return 0;
+  return Math.max(0, Math.ceil((room.mapWarnEndsAt - Date.now()) / 1000));
+}
+
+// El predio cambia entero: se retiran todos los artificios apoyados en el
+// anterior y se confirma el mapa nuevo a toda la sala.
+function applyRoomMap(room, map) {
+  clearMapWarning(room);
+  room.map = map;
+  room.world.clear();
+  broadcast(room, { t: 'map', map: room.map, hostId: room.hostId });
+}
+
 function joinedPayload(room, player) {
   return {
     t: 'joined',
@@ -114,6 +138,8 @@ function joinedPayload(room, player) {
     cycle: WF_MP_DAY_CYCLE_SECONDS,
     day: roomDaylight(room),
     map: room.map || '',
+    mapWarn: room.pendingMap || '',
+    mapWarnLeft: mapWarnLeft(room),
     players: playerList(room),
     world: [...room.world.values()]
       .filter((entry) => !entry.ignited)
@@ -157,6 +183,7 @@ function detach(ws) {
   }
 
   if (room.players.size === 0) {
+    clearMapWarning(room);
     rooms.delete(room.code);
     return;
   }
@@ -262,6 +289,9 @@ function handleMessage(ws, msg) {
       nextId: 0,
       started: false,
       startedAt: 0,
+      pendingMap: '',
+      mapWarnEndsAt: 0,
+      mapWarnTimer: null,
       lastActivity: Date.now(),
       players: new Map(),
       world: new Map()
@@ -384,21 +414,48 @@ function handleMessage(ws, msg) {
   }
 
   if (type === 'map') {
-    // El predio lo elige el anfitrion mientras la sala espera. El servidor
-    // guarda el mapa y lo reparte a todos para que nadie quede en otro.
+    // El predio lo elige el anfitrion. En el lobby se aplica al instante;
+    // con la partida en curso se avisa 60 s para que cada uno retire o
+    // encienda sus fuegos, y al vencer se cambia el mapa y se limpia el predio.
     if (player.id !== room.hostId) {
       send(ws, { t: 'error', code: 'not_host', message: 'Solo el anfitrion puede cambiar el mapa.' });
       return;
     }
-    if (room.started) {
-      send(ws, { t: 'error', code: 'room_started', message: 'La partida ya empezo: el mapa no se puede cambiar.' });
-      return;
-    }
     const map = sanitizeMapId(msg.map);
     if (!map) return;
-    if (room.map === map) return;
-    room.map = map;
-    broadcast(room, { t: 'map', map: room.map, hostId: room.hostId });
+
+    if (!room.started) {
+      if (room.map === map && !room.pendingMap) return;
+      applyRoomMap(room, map);
+      return;
+    }
+
+    if (room.map === map) {
+      if (!room.pendingMap) return;
+      // El anfitrion volvio al mapa actual: se deshace el aviso.
+      clearMapWarning(room);
+      broadcast(room, { t: 'map', map: room.map, hostId: room.hostId });
+      return;
+    }
+    if (room.pendingMap === map && room.mapWarnTimer) return;
+
+    clearMapWarning(room);
+    room.pendingMap = map;
+    room.mapWarnEndsAt = Date.now() + WF_MP_MAP_WARNING_SECONDS * 1000;
+    broadcast(room, {
+      t: 'map_warn',
+      map,
+      seconds: WF_MP_MAP_WARNING_SECONDS,
+      hostId: room.hostId
+    });
+    const code = room.code;
+    room.mapWarnTimer = setTimeout(() => {
+      room.mapWarnTimer = null;
+      if (rooms.get(code) !== room) return;
+      if (room.pendingMap !== map) return;
+      applyRoomMap(room, map);
+    }, WF_MP_MAP_WARNING_SECONDS * 1000);
+    if (room.mapWarnTimer.unref) room.mapWarnTimer.unref();
     return;
   }
 
@@ -510,6 +567,7 @@ export function registerWildFireworksMultiplayer(app, httpServer) {
   const tickTimer = setInterval(() => {
     for (const room of rooms.values()) {
       if (room.players.size === 0) {
+        clearMapWarning(room);
         rooms.delete(room.code);
         continue;
       }
@@ -556,6 +614,7 @@ export function registerWildFireworksMultiplayer(app, httpServer) {
     clearInterval(heartbeatTimer);
     httpServer.removeListener('upgrade', onUpgrade);
     for (const room of rooms.values()) {
+      clearMapWarning(room);
       for (const player of room.players.values()) {
         try { player.ws.terminate(); } catch (error) { /* ya cerrado */ }
       }

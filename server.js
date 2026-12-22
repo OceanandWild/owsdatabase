@@ -3953,6 +3953,124 @@ async function ensureOwsStoreNewsSeedData() {
       eventStart: null,
       eventEnd: null
     },
+    {
+      syncKey: 'seed:event:wild-fireworks-christmas-2026',
+      projectNames: ['wild-fireworks', 'Wild Fireworks'],
+      projectSlugs: ['wild-fireworks'],
+      title: 'Navidad en Wild Fireworks',
+      description: 'El predio se viste de fiesta para compartir una semana de fuegos artificiales bajo la nieve.',
+      changes: [
+        'El mapa principal luce nevado, con árboles iluminados, guirnaldas y puestos adornados.',
+        'Una decoración navideña que acompaña toda la semana.'
+      ],
+      updateDate: '2026-12-22T21:00:00.000Z',
+      entryType: 'event',
+      platforms: ['windows', 'android'],
+      model2dKey: 'wild_fireworks_christmas_event',
+      model2dPayload: { accent: '#9bd7ff', secondary: '#ffffff' },
+      bannerMeta: {
+        visual: 'wild_fireworks_christmas_event',
+        category: 'event',
+        image_type: 'banner',
+        image: 'UI/Loading/wf_loading_banner_christmas'
+      },
+      isActive: true,
+      priority: 24,
+      eventStart: '2026-12-22T21:00:00.000Z',
+      eventEnd: '2026-12-29T23:00:00.000Z'
+    },
+    {
+      syncKey: 'seed:changelog:wild-fireworks-1.1.0',
+      projectNames: ['wild-fireworks', 'Wild Fireworks'],
+      projectSlugs: ['wild-fireworks'],
+      title: 'Versión 1.1.0',
+      description: 'Navidad en el predio, Copos de Nieve, Cofre de Navidad y una tienda renovada.',
+      changes: [
+        'Evento de Navidad: el predio estrena su versión nevada, con el mapa navideño, nieve cayendo de fondo y la tienda dentro del pueblo. Disponible del 22 al 29 de diciembre.',
+        'Copos de Nieve: durante el evento caen copos bajo un OVNI de luz con un rayo azul. Cada uno suma 15 y el primero que lo toma se lo queda; caen cada 30 segundos, a veces de a dos.',
+        'Saldo de Copos: los Copos de Nieve que juntás quedan guardados y se muestran en la tienda junto al Polvo Artificial.',
+        'Cofre de Navidad: los Copos de Nieve se gastan en la tienda en cajas navideñas de 500 copos. Cada caja entrega un fuego artificial al azar y se puede abrir de a una o de a diez.',
+        'Nuevos fuegos artificiales: Frost Mortar, Arctic Whisper, Candy Sugar Explosion, X84 Golden Sleigh y X200 Christmas Tree, que estrena la nueva rareza Mítica. Los cinco son exclusivos de Navidad y solo se consiguen en el Cofre de Navidad.',
+        'X180 Midnight Carnival (Rework): la batería de 180 tubos arma una feria de medianoche en el cielo, con una rueda de la fortuna de cabinas de color, serpentinas que se cruzan, palmeras, un carrusel de flores, anillos y molinetes de fuego, cortinas de sauces y un final de campanas, lluvia dorada, peonías y una flor gigante.',
+        'Tienda: estreno de un diseño más limpio, con tarjetas de producto más grandes y el arte despejado de las cintas. El diseño también se adapta a las pantallas táctiles.'
+      ],
+      updateDate: '2026-12-22T20:10:00.000Z',
+      entryType: 'changelog',
+      platforms: ['windows', 'android'],
+      model2dKey: 'wild_fireworks_changelog_110',
+      model2dPayload: { version: '1.1.0' },
+      bannerMeta: {
+        visual: 'wild_fireworks_changelog_110',
+        category: 'changelog',
+        image_type: 'banner',
+        image: 'UI/Loading/wf_loading_banner_christmas'
+      },
+      isActive: true,
+      priority: 0,
+      eventStart: null,
+      eventEnd: null
+    },
+    {
+      syncKey: 'seed:changelog:wild-fireworks-1.0.1',
+      projectNames: ['wild-fireworks', 'Wild Fireworks'],
+      projectSlugs: ['wild-fireworks'],
+      title: 'Versión 1.0.1',
+      description: 'Identidad propia en el escritorio, el teléfono y el arranque.',
+      changes: [
+        'Ícono del juego en Windows y Android.',
+        'Logo de Ocean and Wild Studios en la pantalla de arranque.'
+      ],
+      updateDate: '2026-12-20T15:00:00.000Z',
+      entryType: 'changelog',
+      platforms: ['windows', 'android'],
+      model2dKey: 'wild_fireworks_changelog_101',
+      model2dPayload: { version: '1.0.1' },
+      bannerMeta: { visual: 'wild_fireworks_changelog_101', category: 'changelog' },
+      isActive: true,
+      priority: 0,
+      eventStart: null,
+      eventEnd: null
+    },
+    {
+      syncKey: 'seed:changelog:wild-fireworks-1.0.0',
+      projectNames: ['wild-fireworks', 'Wild Fireworks'],
+      projectSlugs: ['wild-fireworks'],
+      title: 'Versión 1.0.0',
+      description: 'Primera versión publicada de Wild Fireworks.',
+      changes: [
+        'Fuegos artificiales, tienda y patio de pruebas.',
+        'Salas multijugador con código de cinco caracteres.',
+        'Cuenta Surface con Tides y Polvo Artificial.'
+      ],
+      updateDate: '2026-12-20T14:00:00.000Z',
+      entryType: 'changelog',
+      platforms: ['windows', 'android'],
+      model2dKey: 'wild_fireworks_changelog_100',
+      model2dPayload: { version: '1.0.0' },
+      bannerMeta: { visual: 'wild_fireworks_changelog_100', category: 'changelog' },
+      isActive: true,
+      priority: 0,
+      eventStart: null,
+      eventEnd: null
+    },
+    {
+      syncKey: 'seed:news:wild-fireworks-launch',
+      projectNames: ['wild-fireworks', 'Wild Fireworks'],
+      projectSlugs: ['wild-fireworks'],
+      title: 'Wild Fireworks ya está disponible',
+      description: 'Ya disponible para descargar en OWS Hub, itch.io y GitHub.',
+      changes: [],
+      updateDate: '2026-12-20T13:00:00.000Z',
+      entryType: 'news',
+      platforms: [],
+      model2dKey: 'wild_fireworks_launch',
+      model2dPayload: {},
+      bannerMeta: { visual: 'wild_fireworks_launch', category: 'launch' },
+      isActive: true,
+      priority: 0,
+      eventStart: null,
+      eventEnd: null
+    },
   ];
 
   let count = 0;
@@ -27683,14 +27801,24 @@ app.delete('/ows-store/news/:id', async (req, res) => {
 app.get('/ows-news/updates', async (req, res) => {
   const includeInactive = normalizeNewsBoolean(req.query.include_inactive, false);
   const limit = Math.max(1, Math.min(300, normalizeNewsNumber(req.query.limit, 120)));
+  const projectFilter = normalizeProjectSlug(req.query.project || req.query.project_slug || req.query.projectSlug || '');
   try {
-    const { rows } = await pool.query(
-      `SELECT *
-       FROM ows_store_timeline
-       ORDER BY published_at DESC, created_at DESC
-       LIMIT $1`,
-      [limit * 2]
-    );
+    const { rows } = projectFilter
+      ? await pool.query(
+          `SELECT *
+           FROM ows_store_timeline
+           WHERE $2 = ANY(project_slugs)
+           ORDER BY published_at DESC, created_at DESC
+           LIMIT $1`,
+          [limit * 2, projectFilter]
+        )
+      : await pool.query(
+          `SELECT *
+           FROM ows_store_timeline
+           ORDER BY published_at DESC, created_at DESC
+           LIMIT $1`,
+          [limit * 2]
+        );
 
     let list = rows.map(normalizeOwsNewsRow);
     if (!includeInactive) list = list.filter((x) => x.is_active !== false && x.isActive !== false);

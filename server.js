@@ -53481,9 +53481,25 @@ app.patch('/ows-admin/notes/:id', async (req, res) => {
       return res.status(400).json({ error: 'El inicio no puede ser posterior al vencimiento.' });
     }
 
+    // El admin puede fijar una fecha de completado explícita (por ejemplo al
+    // registrar una tarea que se terminó antes de marcarla como completada).
+    const hasRequestedCompletedAt = Object.prototype.hasOwnProperty.call(req.body || {}, 'completed_at');
+    let requestedCompletedAt = null;
+    if (hasRequestedCompletedAt) {
+      const rawCompletedAt = req.body && req.body.completed_at;
+      if (rawCompletedAt !== null && rawCompletedAt !== undefined && String(rawCompletedAt).trim() !== '') {
+        const parsedCompletedAt = new Date(String(rawCompletedAt));
+        if (Number.isNaN(parsedCompletedAt.getTime())) {
+          return res.status(400).json({ error: 'Fecha de completado inválida.' });
+        }
+        requestedCompletedAt = parsedCompletedAt.toISOString();
+      }
+    }
+
     let completedAt = existing.completed_at || null;
     if (payload.status === 'done' && existing.status !== 'done') completedAt = new Date().toISOString();
     if (payload.status !== 'done') completedAt = null;
+    if (payload.status === 'done' && hasRequestedCompletedAt) completedAt = requestedCompletedAt;
 
     // El inicio de trabajo se sella solo al pasar a "en curso" y se conserva
     // al completar. Un valor explícito en el body siempre manda.

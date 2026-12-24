@@ -25355,10 +25355,16 @@ function normalizeWorkDay(v, tzOffset) {
       // devlog del día aunque estuviera trabajando en ese momento. Ahora se
       // pide solapamiento: empezó antes de que terminara el día y terminó
       // después de que empezara (o sigue abierta).
-      params.push(sinceDay);
-      where.push(`w.started_at < ($${params.length}::date + INTERVAL '1 day')`);
-      params.push(sinceDay);
-      where.push(`COALESCE(w.ended_at, NOW()) >= $${params.length}::date`);
+      // El día es el local del admin (tz_offset), no el UTC de la base:
+      // sin esto, una sesión iniciada a las 22:00 (UTC-3) ya cae en el día
+      // UTC siguiente y se pierde del devlog de su día local.
+      const startMs = Date.parse(`${sinceDay}T00:00:00Z`) - normalizeTzOffsetMinutes(tzOffset) * 60000;
+      const startIso = new Date(startMs).toISOString();
+      const endIso = new Date(startMs + 24 * 60 * 60 * 1000).toISOString();
+      params.push(endIso);
+      where.push(`w.started_at < $${params.length}::timestamptz`);
+      params.push(startIso);
+      where.push(`COALESCE(w.ended_at, NOW()) >= $${params.length}::timestamptz`);
     }
   if (Number(projectId) > 0) { params.push(Number(projectId)); where.push(`w.project_id = $${params.length}`); }
   params.push(Math.max(1, Math.min(500, Number(limit) || 200)));

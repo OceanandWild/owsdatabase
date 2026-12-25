@@ -27,6 +27,16 @@ const WF_MP_HEARTBEAT_MS = 30000;
 const WF_MP_MAX_PAYLOAD = 16 * 1024;
 const WF_MP_MESSAGES_PER_SECOND = 150;     // margen sobre los 10 Hz de estado
 const WF_MP_MAX_WORLD_ITEMS = 120;
+const WF_MP_SNOW_INTERVAL_MS = 30000;       // un copo cada 30 s por sala iniciada
+const WF_MP_SNOW_LIFETIME_MS = 30000;       // desaparece solo a los 30 s
+const WF_MP_SNOW_DOUBLE_CHANCE = 0.2;       // 20% de que caigan dos juntos
+const WF_MP_SNOW_MAX = 8;
+const WF_MP_SNOW_AREA = { minX: -32, maxX: 32, minY: -15, maxY: 11 };
+const WF_MP_KEY_ITEM = 'llave_2027';
+const WF_MP_KEY_INTERVAL_MS = 300000;        // cada 5 min de partida se sortea la Llave 2027
+const WF_MP_KEY_CHANCE = 0.5;                // 50% de que aparezca en cada sorteo
+const WF_MP_BITACORA_LIMIT = 100;           // entradas que conserva la sala
+const WF_MP_CHEST_IDS = new Set(['snowflake_box', 'new_year_2027_box']);
 const WF_MP_NAME_MAX = 18;
 const WF_MP_NAME_FALLBACK = 'Artificiero';
 const WF_MP_ROOMS_MIN_INTERVAL_MS = 350;   // las consultas a la lista no se atropellan
@@ -121,7 +131,102 @@ function applyRoomMap(room, map) {
   clearMapWarning(room);
   room.map = map;
   room.world.clear();
+  room.snow.clear();
+  room.nextSnowAt = room.started ? Date.now() + WF_MP_SNOW_INTERVAL_MS : 0;
+  if (room.key) {
+    const keyId = room.key.id;
+    room.key = null;
+    broadcast(room, { t: 'key_take', id: keyId, by: '', item: WF_MP_KEY_ITEM });
+  }
   broadcast(room, { t: 'map', map: room.map, hostId: room.hostId });
+}
+
+function snowList(room, now) {
+  return [...room.snow.values()].map((entry) => ({
+    id: entry.id,
+    x: entry.x,
+    y: entry.y,
+    age: round2(Math.max(0, now - entry.bornAt) / 1000)
+  }));
+}
+
+function keySnapshot(room, now) {
+  if (!room.key) return null;
+  return {
+    id: room.key.id,
+    item: room.key.item,
+    x: room.key.x,
+    y: room.key.y,
+    age: round2(Math.max(0, now - room.key.bornAt) / 1000)
+  };
+}
+
+function bitacoraList(room) {
+  return room.bitacora.slice();
+}
+
+function addBitacoraEntry(room, player, chest, item) {
+  const entry = {
+    id: 'b' + (++room.nextBitacoraId),
+    playerId: player.id,
+    player: player.name,
+    chest,
+    item,
+    at: Math.floor(Date.now() / 1000)
+  };
+  room.bitacora.push(entry);
+  if (room.bitacora.length > WF_MP_BITACORA_LIMIT) {
+    room.bitacora.splice(0, room.bitacora.length - WF_MP_BITACORA_LIMIT);
+  }
+  return entry;
+}
+
+function spawnSnow(room) {
+  if (room.snow.size >= WF_MP_SNOW_MAX) return;
+  const id = 's' + (++room.nextSnowId);
+  const area = WF_MP_SNOW_AREA;
+  const x = round2(area.minX + Math.random() * (area.maxX - area.minX));
+  const y = round2(area.minY + Math.random() * (area.maxY - area.minY));
+  room.snow.set(id, { id, x, y, bornAt: Date.now() });
+  broadcast(room, { t: 'snow_spawn', id, x, y });
+}
+
+// Los copos viven en la sala desde que arranca la partida: vencen solos a los
+// 30 s y cada 30 s cae uno nuevo (a veces dos).
+function stepSnow(room, now) {
+  if (!room.started) return;
+
+  for (const [id, entry] of [...room.snow]) {
+    if (now - entry.bornAt < WF_MP_SNOW_LIFETIME_MS) continue;
+    room.snow.delete(id);
+    broadcast(room, { t: 'snow_take', id, by: '' });
+  }
+
+  if (!room.nextSnowAt) room.nextSnowAt = now + WF_MP_SNOW_INTERVAL_MS;
+  if (now < room.nextSnowAt) return;
+  room.nextSnowAt = now + WF_MP_SNOW_INTERVAL_MS;
+  spawnSnow(room);
+  if (Math.random() < WF_MP_SNOW_DOUBLE_CHANCE) spawnSnow(room);
+}
+
+function spawnKey(room, now) {
+  const id = 'k' + (++room.nextKeyId);
+  const area = WF_MP_SNOW_AREA;
+  const x = round2(area.minX + Math.random() * (area.maxX - area.minX));
+  const y = round2(area.minY + Math.random() * (area.maxY - area.minY));
+  room.key = { id, item: WF_MP_KEY_ITEM, x, y, bornAt: now };
+  broadcast(room, { t: 'key_spawn', id, item: WF_MP_KEY_ITEM, x, y });
+}
+
+// La Llave 2027 se sortea cada 5 min de partida (50%): si sale, queda en el
+// predio esperando a que alguien la recoja, no vence sola y hay una por sala.
+function stepKey(room, now) {
+  if (!room.started) return;
+  if (room.keyTaken || room.key) return;
+  if (!room.nextKeyAt) room.nextKeyAt = now + WF_MP_KEY_INTERVAL_MS;
+  if (now < room.nextKeyAt) return;
+  room.nextKeyAt = now + WF_MP_KEY_INTERVAL_MS;
+  if (Math.random() < WF_MP_KEY_CHANCE) spawnKey(room, now);
 }
 
 function joinedPayload(room, player) {
@@ -135,6 +240,7 @@ function joinedPayload(room, player) {
     name: player.name,
     cap: WF_MP_MAX_PLAYERS,
     count: room.players.size,
+    age: Math.max(0, Math.floor((Date.now() - room.createdAt) / 1000)),
     cycle: WF_MP_DAY_CYCLE_SECONDS,
     day: roomDaylight(room),
     map: room.map || '',
@@ -143,7 +249,10 @@ function joinedPayload(room, player) {
     players: playerList(room),
     world: [...room.world.values()]
       .filter((entry) => !entry.ignited)
-      .map((entry) => ({ uid: entry.uid, item: entry.item, owner: entry.owner, x: entry.x, y: entry.y }))
+      .map((entry) => ({ uid: entry.uid, item: entry.item, owner: entry.owner, x: entry.x, y: entry.y })),
+    snow: snowList(room, Date.now()),
+    key: keySnapshot(room, Date.now()),
+    log: bitacoraList(room)
   };
 }
 
@@ -294,7 +403,16 @@ function handleMessage(ws, msg) {
       mapWarnTimer: null,
       lastActivity: Date.now(),
       players: new Map(),
-      world: new Map()
+      world: new Map(),
+      nextSnowId: 0,
+      nextSnowAt: 0,
+      snow: new Map(),
+      key: null,
+      keyTaken: false,
+      nextKeyAt: 0,
+      nextKeyId: 0,
+      nextBitacoraId: 0,
+      bitacora: []
     };
 
     const player = attach(ws, room, sanitizeName(msg.name));
@@ -413,6 +531,46 @@ function handleMessage(ws, msg) {
     return;
   }
 
+  if (type === 'snow_pick') {
+    const id = sanitizeToken(msg.id, 32);
+    if (!id) return;
+    const entry = room.snow.get(id);
+    if (!entry) return;
+    room.snow.delete(id);
+    broadcast(room, { t: 'snow_take', id, by: player.id });
+    return;
+  }
+
+  if (type === 'key_pick') {
+    const id = sanitizeToken(msg.id, 32);
+    if (!id || !room.key || room.key.id !== id) return;
+    const key = room.key;
+    const item = key.item || WF_MP_KEY_ITEM;
+    room.key = null;
+    room.keyTaken = true;
+    broadcast(room, { t: 'key_take', id, by: player.id, item });
+    const entry = addBitacoraEntry(room, player, item, item);
+    broadcast(room, { t: 'bitacora_entry', entry });
+    return;
+  }
+
+  if (type === 'chest_open') {
+    if (!room.started) return;
+    const chest = sanitizeItem(msg.chest);
+    const item = sanitizeItem(msg.item);
+    if (!WF_MP_CHEST_IDS.has(chest) || !item) return;
+    const entry = addBitacoraEntry(room, player, chest, item);
+    broadcast(room, { t: 'bitacora_entry', entry });
+    return;
+  }
+
+  if (type === 'key_reveal') {
+    const id = sanitizeToken(msg.id, 32);
+    if (id !== 'llave_2027') return;
+    broadcast(room, { t: 'key_reveal', id, by: player.name }, player.id);
+    return;
+  }
+
   if (type === 'map') {
     // El predio lo elige el anfitrion. En el lobby se aplica al instante;
     // con la partida en curso se avisa 60 s para que cada uno retire o
@@ -466,8 +624,12 @@ function handleMessage(ws, msg) {
       send(ws, { t: 'error', code: 'not_host', message: 'Solo el anfitrion puede iniciar la partida.' });
       return;
     }
-    room.started = true;
-    room.startedAt = Date.now();
+    if (!room.started) {
+      room.started = true;
+      room.startedAt = Date.now();
+      room.nextSnowAt = room.startedAt + WF_MP_SNOW_INTERVAL_MS;
+      room.nextKeyAt = room.startedAt + WF_MP_KEY_INTERVAL_MS;
+    }
     broadcast(room, {
       t: 'start',
       hostId: room.hostId,
@@ -589,6 +751,8 @@ export function registerWildFireworksMultiplayer(app, httpServer) {
         day: roomDaylight(room),
         players
       });
+      stepSnow(room, Date.now());
+      stepKey(room, Date.now());
     }
   }, WF_MP_TICK_MS);
 

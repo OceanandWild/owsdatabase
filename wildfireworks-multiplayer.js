@@ -35,6 +35,7 @@ const WF_MP_SNOW_AREA = { minX: -32, maxX: 32, minY: -15, maxY: 11 };
 const WF_MP_KEY_ITEM = 'llave_2027';
 const WF_MP_KEY_INTERVAL_MS = 300000;        // cada 5 min de partida se sortea la Llave 2027
 const WF_MP_KEY_CHANCE = 0.5;                // 50% de que aparezca en cada sorteo
+const WF_MP_KEY_PITY = 2;                    // fallos seguidos antes de garantizarla
 const WF_MP_BITACORA_LIMIT = 100;           // entradas que conserva la sala
 const WF_MP_CHEST_IDS = new Set(['snowflake_box', 'new_year_2027_box']);
 const WF_MP_NAME_MAX = 18;
@@ -220,13 +221,19 @@ function spawnKey(room, now) {
 
 // La Llave 2027 se sortea cada 5 min de partida (50%): si sale, queda en el
 // predio esperando a que alguien la recoja, no vence sola y hay una por sala.
+// Tras dos sorteos fallidos seguidos, el tercero la garantiza (15 min max).
 function stepKey(room, now) {
   if (!room.started) return;
   if (room.keyTaken || room.key) return;
   if (!room.nextKeyAt) room.nextKeyAt = now + WF_MP_KEY_INTERVAL_MS;
   if (now < room.nextKeyAt) return;
   room.nextKeyAt = now + WF_MP_KEY_INTERVAL_MS;
-  if (Math.random() < WF_MP_KEY_CHANCE) spawnKey(room, now);
+  if ((room.keyMisses || 0) >= WF_MP_KEY_PITY || Math.random() < WF_MP_KEY_CHANCE) {
+    room.keyMisses = 0;
+    spawnKey(room, now);
+  } else {
+    room.keyMisses = (room.keyMisses || 0) + 1;
+  }
 }
 
 function joinedPayload(room, player) {
@@ -410,6 +417,7 @@ function handleMessage(ws, msg) {
       key: null,
       keyTaken: false,
       nextKeyAt: 0,
+      keyMisses: 0,
       nextKeyId: 0,
       nextBitacoraId: 0,
       bitacora: []
@@ -629,6 +637,7 @@ function handleMessage(ws, msg) {
       room.startedAt = Date.now();
       room.nextSnowAt = room.startedAt + WF_MP_SNOW_INTERVAL_MS;
       room.nextKeyAt = room.startedAt + WF_MP_KEY_INTERVAL_MS;
+      room.keyMisses = 0;
     }
     broadcast(room, {
       t: 'start',

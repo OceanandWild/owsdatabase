@@ -14393,7 +14393,137 @@ async function ensureWildFireworksTables(client) {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_wf_users_surface
     ON wild_fireworks_users (surface_user_id)
   `);
+
+  // Regalos de Wild Fireworks: los crea un administrador para todos los
+  // jugadores (target NULL) o para una cuenta Surface concreta. Cada jugador
+  // reclama un regalo una sola vez; el reclamo queda registrado por cuenta.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS wild_fireworks_gifts (
+      id SERIAL PRIMARY KEY,
+      target_surface_user_id INT NULL,
+      target_username VARCHAR(60) NULL,
+      title VARCHAR(160) NOT NULL DEFAULT 'Un regalo de un admin',
+      description TEXT NOT NULL DEFAULT '',
+      items JSONB NOT NULL DEFAULT '[]'::jsonb,
+      created_by VARCHAR(80) NOT NULL DEFAULT 'admin',
+      created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS wild_fireworks_gift_claims (
+      gift_id INT NOT NULL REFERENCES wild_fireworks_gifts(id) ON DELETE CASCADE,
+      user_id INT NOT NULL REFERENCES wild_fireworks_users(id) ON DELETE CASCADE,
+      claimed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (gift_id, user_id)
+    )
+  `);
+
+  await client.query(`
+    CREATE INDEX IF NOT EXISTS idx_wf_gifts_created
+    ON wild_fireworks_gifts (created_at DESC)
+  `);
+
+  await client.query(`
+    CREATE INDEX IF NOT EXISTS idx_wf_gifts_target
+    ON wild_fireworks_gifts (target_surface_user_id)
+  `);
+
+  await client.query(`
+    CREATE INDEX IF NOT EXISTS idx_wf_gift_claims_user
+    ON wild_fireworks_gift_claims (user_id)
+  `);
 }
+
+const WILDFIREWORKS_GIFT_DEFAULT_TITLE = 'Un regalo de un admin';
+
+function sanitizeWildFireworksGiftText(value, maxLength) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .trim()
+    .slice(0, maxLength);
+}
+
+function parseWildFireworksGiftItems(value) {
+  let raw = value;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { raw = null; }
+  }
+  if (!Array.isArray(raw)) return null;
+
+  const merged = [];
+  const indexes = new Map();
+  const addItem = (type, id, amount) => {
+    const key = id ? (type + ':' + id) : type;
+    if (indexes.has(key)) {
+      if (amount != null) {
+        const existing = merged[indexes.get(key)];
+        existing.amount = Math.min(1000000, Number(existing.amount || 0) + amount);
+      }
+      return;
+    }
+    const item = { type };
+    if (id) item.id = id;
+    if (amount != null) item.amount = amount;
+    indexes.set(key, merged.length);
+    merged.push(item);
+  };
+
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') return null;
+    const type = String(entry.type || '').trim().toLowerCase();
+    if (type === 'firework') {
+      const id = String(entry.id || '').trim();
+      if (!id || id.length > 80 || !(id === 'all' || /^[A-Za-z0-9_-]+$/.test(id))) return null;
+      addItem('firework', id, null);
+    } else if (type === 'key') {
+      const id = String(entry.id || 'llave_2027').trim();
+      const amount = Math.floor(Number(entry.amount ?? 1));
+      if (id !== 'llave_2027' || !Number.isFinite(amount) || amount < 1 || amount > 9999) return null;
+      addItem('key', id, amount);
+    } else if (type === 'copos' || type === 'polvo') {
+      const amount = Math.floor(Number(entry.amount ?? 0));
+      if (!Number.isFinite(amount) || amount < 1 || amount > 1000000) return null;
+      addItem(type, '', amount);
+    } else if (type === 'chest') {
+      const id = String(entry.id || '').trim();
+      const amount = Math.floor(Number(entry.amount ?? 1));
+      if (id !== 'snowflake_box' && id !== 'new_year_2027_box') return null;
+      if (!Number.isFinite(amount) || amount < 1 || amount > 999) return null;
+      addItem('chest', id, amount);
+    } else {
+      return null;
+    }
+    if (merged.length > 60) return null;
+  }
+
+  return merged.length ? merged : null;
+}
+
+function wildFireworksGiftRowJson(row, options = {}) {
+  const items = parseWildFireworksGiftItems(row.items) || [];
+  const out = {
+    id: Number(row.id),
+    targetSurfaceUserId: row.target_surface_user_id == null ? null : Number(row.target_surface_user_id),
+    targetUsername: row.target_username || null,
+    scope: row.target_surface_user_id == null ? 'all' : 'user',
+    title: row.title || WILDFIREWORKS_GIFT_DEFAULT_TITLE,
+    description: row.description || '',
+    items,
+    createdBy: row.created_by || '',
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : null
+  };
+  if (options.withClaims) {
+    out.claimCount = Math.max(0, Number(row.claim_count || 0));
+    out.claims = Array.isArray(options.claims) ? options.claims : [];
+  }
+  if (options.withPlayerState) {
+    out.claimed = row.claimed_at != null;
+    out.claimedAt = row.claimed_at ? new Date(row.claimed_at).toISOString() : null;
+  }
+  return out;
+}
+
 
 const OCEAN_AI_CURRENCY = 'coralbits';
 const OCEAN_AI_PROJECT_ID = 'Ocean AI';
@@ -29682,6 +29812,288 @@ app.post('/wildfireworks/tides/spend', async (req, res) => {
     await client.query('ROLLBACK').catch(() => {});
     console.error('Error en POST /wildfireworks/tides/spend:', err);
     return res.status(500).json({ error: 'Error interno al descontar Tides' });
+  } finally {
+    client.release();
+  }
+});
+
+// ===================================================================
+// Regalos de Wild Fireworks
+// ===================================================================
+
+function wildFireworksGiftId(value) {
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : 0;
+}
+
+async function fetchWildFireworksGiftClaims(client, giftId) {
+  const { rows } = await client.query(
+    `SELECT c.user_id, c.claimed_at, wu.username, wu.surface_user_id
+       FROM wild_fireworks_gift_claims c
+       LEFT JOIN wild_fireworks_users wu ON wu.id = c.user_id
+      WHERE c.gift_id = $1
+      ORDER BY c.claimed_at DESC`,
+    [giftId]
+  );
+  return rows.map((row) => ({
+    userId: Number(row.user_id),
+    username: row.username || '',
+    surfaceUserId: row.surface_user_id == null ? null : Number(row.surface_user_id),
+    claimedAt: row.claimed_at ? new Date(row.claimed_at).toISOString() : null
+  }));
+}
+
+// Bandeja del jugador: regalos para todos o para su cuenta Surface, con el
+// estado de reclamo (los pendientes primero).
+app.get('/wildfireworks/gifts/inbox', async (req, res) => {
+  const token = parseWildFireworksAuthToken(req);
+  const decoded = decodeWildFireworksTokenOrNull(token);
+  if (!decoded) return res.status(401).json({ error: 'Token WildFireworks invalido' });
+
+  const wfUserId = Number(decoded.id || decoded.uid || 0);
+  if (!wfUserId) return res.status(401).json({ error: 'Usuario WildFireworks invalido' });
+
+  const client = await pool.connect();
+  try {
+    await ensureWildFireworksTables(client);
+
+    const { rows: users } = await client.query(
+      `SELECT id, surface_user_id FROM wild_fireworks_users WHERE id = $1 LIMIT 1`,
+      [wfUserId]
+    );
+    if (!users.length) return res.status(404).json({ error: 'Cuenta WildFireworks no encontrada' });
+
+    const surfaceUserId = Number(users[0].surface_user_id || 0);
+    const { rows } = await client.query(
+      `SELECT g.*, c.claimed_at
+         FROM wild_fireworks_gifts g
+         LEFT JOIN wild_fireworks_gift_claims c
+           ON c.gift_id = g.id AND c.user_id = $1
+        WHERE g.target_surface_user_id IS NULL OR g.target_surface_user_id = $2
+        ORDER BY (c.claimed_at IS NULL) DESC, g.created_at DESC, g.id DESC
+        LIMIT 100`,
+      [wfUserId, surfaceUserId]
+    );
+
+    return res.json({
+      success: true,
+      gifts: rows.map((row) => wildFireworksGiftRowJson(row, { withPlayerState: true }))
+    });
+  } catch (err) {
+    console.error('Error en GET /wildfireworks/gifts/inbox:', err);
+    return res.status(500).json({ error: 'Error interno al consultar los regalos' });
+  } finally {
+    client.release();
+  }
+});
+
+// Reclamo de un regalo: una sola vez por cuenta de Wild Fireworks. El
+// servidor registra el reclamo y devuelve el regalo para aplicarlo en el juego.
+app.post('/wildfireworks/gifts/claim', async (req, res) => {
+  const token = parseWildFireworksAuthToken(req);
+  const decoded = decodeWildFireworksTokenOrNull(token);
+  if (!decoded) return res.status(401).json({ error: 'Token WildFireworks invalido' });
+
+  const wfUserId = Number(decoded.id || decoded.uid || 0);
+  if (!wfUserId) return res.status(401).json({ error: 'Usuario WildFireworks invalido' });
+
+  const giftId = wildFireworksGiftId(req.body?.giftId ?? req.body?.id);
+  if (!giftId) return res.status(400).json({ error: 'Regalo invalido' });
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await ensureWildFireworksTables(client);
+
+    const { rows: users } = await client.query(
+      `SELECT id, surface_user_id FROM wild_fireworks_users WHERE id = $1 LIMIT 1`,
+      [wfUserId]
+    );
+    if (!users.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Cuenta WildFireworks no encontrada' });
+    }
+
+    const { rows: gifts } = await client.query(
+      `SELECT * FROM wild_fireworks_gifts WHERE id = $1 LIMIT 1 FOR UPDATE`,
+      [giftId]
+    );
+    if (!gifts.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Regalo no encontrado' });
+    }
+
+    const gift = gifts[0];
+    const surfaceUserId = Number(users[0].surface_user_id || 0);
+    if (gift.target_surface_user_id != null && Number(gift.target_surface_user_id) !== surfaceUserId) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Este regalo es para otra cuenta' });
+    }
+
+    const { rows: inserted } = await client.query(
+      `INSERT INTO wild_fireworks_gift_claims (gift_id, user_id, claimed_at)
+       VALUES ($1, $2, NOW())
+       ON CONFLICT (gift_id, user_id) DO NOTHING
+       RETURNING claimed_at`,
+      [giftId, wfUserId]
+    );
+    if (!inserted.length) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Este regalo ya fue reclamado' });
+    }
+
+    await client.query('COMMIT');
+    return res.json({
+      success: true,
+      gift: wildFireworksGiftRowJson(gift),
+      claimedAt: inserted[0].claimed_at ? new Date(inserted[0].claimed_at).toISOString() : new Date().toISOString()
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Error en POST /wildfireworks/gifts/claim:', err);
+    return res.status(500).json({ error: 'Error interno al reclamar el regalo' });
+  } finally {
+    client.release();
+  }
+});
+
+// Listado para administradores (CLI o panel).
+app.get('/wildfireworks/gifts', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const limit = Math.max(1, Math.min(200, Math.floor(Number(req.query?.limit) || 100)));
+
+  const client = await pool.connect();
+  try {
+    await ensureWildFireworksTables(client);
+    const { rows } = await client.query(
+      `SELECT g.*, COUNT(c.user_id)::int AS claim_count
+         FROM wild_fireworks_gifts g
+         LEFT JOIN wild_fireworks_gift_claims c ON c.gift_id = g.id
+        GROUP BY g.id
+        ORDER BY g.created_at DESC, g.id DESC
+        LIMIT $1`,
+      [limit]
+    );
+    return res.json({
+      success: true,
+      gifts: rows.map((row) => wildFireworksGiftRowJson(row, { withClaims: true }))
+    });
+  } catch (err) {
+    console.error('Error en GET /wildfireworks/gifts:', err);
+    return res.status(500).json({ error: 'Error interno al listar los regalos' });
+  } finally {
+    client.release();
+  }
+});
+
+// Crear y enviar un regalo: para todos (all) o para un usuario de Surface.
+app.post('/wildfireworks/gifts', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+
+  const body = req.body || {};
+  const rawTarget = body.targetUsername ?? body.surfaceUsername ?? body.username ?? body.target ?? '';
+  const targetText = String(rawTarget || '').trim();
+  const wantsAll = body.all === true
+    || body.targetAll === true
+    || String(body.scope || '').trim().toLowerCase() === 'all'
+    || (targetText !== '' && ['all', '*', 'todos'].includes(targetText.toLowerCase()));
+
+  if (!wantsAll && !targetText) {
+    return res.status(400).json({ error: 'Falta indicar el destinatario: todos o un usuario de Surface' });
+  }
+
+  const items = parseWildFireworksGiftItems(body.items);
+  if (!items) {
+    return res.status(400).json({ error: 'El regalo no tiene articulos validos' });
+  }
+
+  const title = sanitizeWildFireworksGiftText(body.title, 160) || WILDFIREWORKS_GIFT_DEFAULT_TITLE;
+  const description = sanitizeWildFireworksGiftText(body.description, 1000);
+  const createdBy = sanitizeWildFireworksGiftText(req.headers['x-ows-admin-name'] || 'admin', 80) || 'admin';
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await ensureWildFireworksTables(client);
+
+    let targetSurfaceUserId = null;
+    let targetUsername = null;
+    if (!wantsAll) {
+      const { rows: users } = await client.query(
+        `SELECT id, username FROM surface_users WHERE LOWER(username) = LOWER($1) LIMIT 1`,
+        [targetText]
+      );
+      if (!users.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'No existe un usuario de Surface con ese nombre' });
+      }
+      targetSurfaceUserId = Number(users[0].id);
+      targetUsername = String(users[0].username || targetText).slice(0, 60);
+    }
+
+    const { rows } = await client.query(
+      `INSERT INTO wild_fireworks_gifts (target_surface_user_id, target_username, title, description, items, created_by)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+       RETURNING *`,
+      [targetSurfaceUserId, targetUsername, title, description, JSON.stringify(items), createdBy]
+    );
+    await client.query('COMMIT');
+
+    return res.status(201).json({
+      success: true,
+      gift: wildFireworksGiftRowJson(rows[0], { withClaims: true })
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Error en POST /wildfireworks/gifts:', err);
+    return res.status(500).json({ error: 'Error interno al crear el regalo' });
+  } finally {
+    client.release();
+  }
+});
+
+app.get('/wildfireworks/gifts/:id', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const giftId = wildFireworksGiftId(req.params?.id);
+  if (!giftId) return res.status(400).json({ error: 'Regalo invalido' });
+
+  const client = await pool.connect();
+  try {
+    await ensureWildFireworksTables(client);
+    const { rows } = await client.query(
+      `SELECT * FROM wild_fireworks_gifts WHERE id = $1 LIMIT 1`,
+      [giftId]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Regalo no encontrado' });
+
+    const claims = await fetchWildFireworksGiftClaims(client, giftId);
+    const gift = wildFireworksGiftRowJson(rows[0], { withClaims: true, claims });
+    return res.json({ success: true, gift });
+  } catch (err) {
+    console.error('Error en GET /wildfireworks/gifts/:id:', err);
+    return res.status(500).json({ error: 'Error interno al consultar el regalo' });
+  } finally {
+    client.release();
+  }
+});
+
+app.delete('/wildfireworks/gifts/:id', async (req, res) => {
+  if (!requireOwsStoreAdmin(req, res)) return;
+  const giftId = wildFireworksGiftId(req.params?.id);
+  if (!giftId) return res.status(400).json({ error: 'Regalo invalido' });
+
+  const client = await pool.connect();
+  try {
+    await ensureWildFireworksTables(client);
+    const { rows } = await client.query(
+      `DELETE FROM wild_fireworks_gifts WHERE id = $1 RETURNING id`,
+      [giftId]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Regalo no encontrado' });
+    return res.json({ success: true, deleted: Number(rows[0].id) });
+  } catch (err) {
+    console.error('Error en DELETE /wildfireworks/gifts/:id:', err);
+    return res.status(500).json({ error: 'Error interno al eliminar el regalo' });
   } finally {
     client.release();
   }

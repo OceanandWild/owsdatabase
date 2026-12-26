@@ -14384,6 +14384,14 @@ async function ensureWildFireworksTables(client) {
     ADD COLUMN IF NOT EXISTS solo_gamepass BOOLEAN NOT NULL DEFAULT FALSE
   `);
 
+  // Mapas desbloqueados manualmente con su llave: se guardan por cuenta de
+  // Wild Fireworks (vinculada a Surface) para que el desbloqueo sea una sola
+  // vez aunque se cambie de dispositivo o se gasten las llaves.
+  await client.query(`
+    ALTER TABLE wild_fireworks_profiles
+    ADD COLUMN IF NOT EXISTS unlocked_maps JSONB NOT NULL DEFAULT '[]'::jsonb
+  `);
+
   await client.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_wf_users_username_lower
     ON wild_fireworks_users ((LOWER(username)))
@@ -14433,6 +14441,24 @@ async function ensureWildFireworksTables(client) {
     CREATE INDEX IF NOT EXISTS idx_wf_gift_claims_user
     ON wild_fireworks_gift_claims (user_id)
   `);
+}
+
+function normalizeWildFireworksMapIds(value) {
+  let list = value;
+  if (typeof list === 'string') {
+    try { list = JSON.parse(list); } catch { list = []; }
+  }
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    const id = String(raw ?? '').trim();
+    if (!id || id.length > 80 || !/^[A-Za-z0-9_-]+$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= 100) break;
+  }
+  return out;
 }
 
 const WILDFIREWORKS_GIFT_DEFAULT_TITLE = 'Un regalo de un admin';
@@ -14523,7 +14549,6 @@ function wildFireworksGiftRowJson(row, options = {}) {
   }
   return out;
 }
-
 
 const OCEAN_AI_CURRENCY = 'coralbits';
 const OCEAN_AI_PROJECT_ID = 'Ocean AI';
@@ -29516,11 +29541,12 @@ app.post('/wildfireworks/surface/session', async (req, res) => {
     }
 
     const { rows: profileRows } = await client.query(
-      `SELECT sparks, solo_gamepass FROM wild_fireworks_profiles WHERE user_id = $1 LIMIT 1`,
+      `SELECT sparks, solo_gamepass, unlocked_maps FROM wild_fireworks_profiles WHERE user_id = $1 LIMIT 1`,
       [Number(wfUser.id)]
     );
     const profilePolvo = sanitizeSparksBalance(profileRows[0]?.sparks, 0);
     const soloGamepass = Boolean(profileRows[0]?.solo_gamepass);
+    const unlockedMaps = normalizeWildFireworksMapIds(profileRows[0]?.unlocked_maps);
     const walletPolvo = sanitizeSparksBalance(await getUnifiedBalance(client, Number(surfaceUser.id), 'sparks'), 0);
     // Solo en el primer vinculo se acepta el saldo local del juego (el que
     // tenia el jugador antes de iniciar sesion); despues manda Surface.
@@ -29550,6 +29576,7 @@ app.post('/wildfireworks/surface/session', async (req, res) => {
       sparks: polvo,
       tides: walletTides,
       soloGamepass,
+      unlockedMaps,
       username: surfaceUser.username,
       surface: { id: Number(surfaceUser.id), username: surfaceUser.username },
       wildfireworks: { id: Number(wfUser.id), username: wfUser.username, created_at: wfUser.created_at }
@@ -29578,7 +29605,7 @@ app.get('/wildfireworks/profile', async (req, res) => {
 
     const { rows } = await client.query(
       `SELECT wu.id, wu.username, wu.surface_user_id, wu.created_at,
-              wp.sparks, wp.solo_gamepass, wp.last_sync_at
+              wp.sparks, wp.solo_gamepass, wp.unlocked_maps, wp.last_sync_at
        FROM wild_fireworks_users wu
        LEFT JOIN wild_fireworks_profiles wp ON wp.user_id = wu.id
        WHERE wu.id = $1
@@ -29619,6 +29646,7 @@ app.get('/wildfireworks/profile', async (req, res) => {
       sparks: syncedSparks,
       tides: walletTides,
       soloGamepass: Boolean(row.solo_gamepass),
+      unlockedMaps: normalizeWildFireworksMapIds(row.unlocked_maps),
       surface: { id: opUserId },
       wildfireworks: {
         id: Number(row.id),
@@ -29631,6 +29659,63 @@ app.get('/wildfireworks/profile', async (req, res) => {
     await client.query('ROLLBACK').catch(() => {});
     console.error('Error en GET /wildfireworks/profile:', err);
     return res.status(500).json({ error: 'Error interno al obtener perfil WildFireworks' });
+  } finally {
+    client.release();
+  }
+});
+
+// Guarda un mapa desbloqueado manualmente con su llave en la cuenta de Wild
+// Fireworks. Idempotente: si ya estaba, devuelve la lista sin duplicarlo.
+app.post('/wildfireworks/maps/unlock', async (req, res) => {
+  const token = parseWildFireworksAuthToken(req);
+  const decoded = decodeWildFireworksTokenOrNull(token);
+  if (!decoded) return res.status(401).json({ error: 'Token WildFireworks invalido' });
+
+  const wfUserId = Number(decoded.id || decoded.uid || 0);
+  if (!wfUserId) return res.status(401).json({ error: 'Usuario WildFireworks invalido' });
+
+  const mapId = String(req.body?.mapId || req.body?.id || '').trim();
+  if (!mapId || mapId.length > 80 || !/^[A-Za-z0-9_-]+$/.test(mapId)) {
+    return res.status(400).json({ error: 'Mapa invalido' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await ensureWildFireworksTables(client);
+
+    const { rows: users } = await client.query(
+      `SELECT id FROM wild_fireworks_users WHERE id = $1 LIMIT 1`,
+      [wfUserId]
+    );
+    if (!users.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Cuenta WildFireworks no encontrada' });
+    }
+
+    const { rows: profiles } = await client.query(
+      `SELECT unlocked_maps FROM wild_fireworks_profiles WHERE user_id = $1 FOR UPDATE`,
+      [wfUserId]
+    );
+    const unlockedMaps = normalizeWildFireworksMapIds(profiles[0]?.unlocked_maps);
+    if (!unlockedMaps.includes(mapId)) unlockedMaps.push(mapId);
+
+    await client.query(
+      `INSERT INTO wild_fireworks_profiles (user_id, unlocked_maps, last_sync_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (user_id) DO UPDATE
+         SET unlocked_maps = EXCLUDED.unlocked_maps,
+             last_sync_at = NOW(),
+             updated_at = NOW()`,
+      [wfUserId, JSON.stringify(unlockedMaps)]
+    );
+    await client.query('COMMIT');
+
+    return res.json({ success: true, unlockedMaps });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Error en POST /wildfireworks/maps/unlock:', err);
+    return res.status(500).json({ error: 'Error interno al guardar el mapa desbloqueado' });
   } finally {
     client.release();
   }

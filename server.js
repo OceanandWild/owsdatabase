@@ -4071,6 +4071,24 @@ async function ensureOwsStoreNewsSeedData() {
       eventStart: null,
       eventEnd: null
     },
+    {
+      syncKey: 'seed:news:wild-fireworks-maps-update',
+      projectNames: ['wild-fireworks', 'Wild Fireworks'],
+      projectSlugs: ['wild-fireworks'],
+      title: 'Los mapas están complicando la próxima actualización',
+      description: 'La próxima actualización está a punto de salir, pero los mapas son la parte que más nos está costando y la que está complicando el lanzamiento. Cuando salga, es probable que haya muchos errores en los límites y que algunas cosas todavía resulten ilógicas. Estamos trabajando para mejorar todo esto y poder traerles mapas más rápido, sin tener que pasar días con estos problemas.',
+      changes: [],
+      updateDate: '2026-12-26T06:27:00.000Z',
+      entryType: 'news',
+      platforms: [],
+      model2dKey: 'wild_fireworks_maps_update',
+      model2dPayload: {},
+      bannerMeta: { visual: 'wild_fireworks_maps_update', category: 'news' },
+      isActive: true,
+      priority: 0,
+      eventStart: null,
+      eventEnd: null
+    },
   ];
 
   let count = 0;

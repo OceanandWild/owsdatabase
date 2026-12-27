@@ -33,9 +33,11 @@ const WF_MP_SNOW_DOUBLE_CHANCE = 0.2;       // 20% de que caigan dos juntos
 const WF_MP_SNOW_MAX = 8;
 const WF_MP_SNOW_AREA = { minX: -32, maxX: 32, minY: -15, maxY: 11 };
 const WF_MP_KEY_ITEM = 'llave_2027';
-const WF_MP_KEY_INTERVAL_MS = 300000;        // cada 5 min de partida se sortea la Llave 2027
-const WF_MP_KEY_CHANCE = 0.5;                // 50% de que aparezca en cada sorteo
-const WF_MP_KEY_PITY = 2;                    // fallos seguidos antes de garantizarla
+const WF_MP_MAP_KEY_ITEM = 'llave_mapa_2027';
+const WF_MP_KEY_DROPS = [
+  { item: WF_MP_KEY_ITEM, intervalMs: 180000 },      // Llave 2027 cada 3 min, garantizada
+  { item: WF_MP_MAP_KEY_ITEM, intervalMs: 300000 }   // Llave del Mapa 2027 cada 5 min, garantizada
+];
 const WF_MP_BITACORA_LIMIT = 100;           // entradas que conserva la sala
 const WF_MP_CHEST_IDS = new Set(['snowflake_box', 'new_year_2027_box']);
 const WF_MP_NAME_MAX = 18;
@@ -134,11 +136,10 @@ function applyRoomMap(room, map) {
   room.world.clear();
   room.snow.clear();
   room.nextSnowAt = room.started ? Date.now() + WF_MP_SNOW_INTERVAL_MS : 0;
-  if (room.key) {
-    const keyId = room.key.id;
-    room.key = null;
-    broadcast(room, { t: 'key_take', id: keyId, by: '', item: WF_MP_KEY_ITEM });
+  for (const key of room.keys.values()) {
+    broadcast(room, { t: 'key_take', id: key.id, by: '', item: key.item || WF_MP_KEY_ITEM });
   }
+  room.keys.clear();
   broadcast(room, { t: 'map', map: room.map, hostId: room.hostId });
 }
 
@@ -151,15 +152,18 @@ function snowList(room, now) {
   }));
 }
 
+function keySnapshots(room, now) {
+  return [...room.keys.values()].map((key) => ({
+    id: key.id,
+    item: key.item,
+    x: key.x,
+    y: key.y,
+    age: round2(Math.max(0, now - key.bornAt) / 1000)
+  }));
+}
+
 function keySnapshot(room, now) {
-  if (!room.key) return null;
-  return {
-    id: room.key.id,
-    item: room.key.item,
-    x: room.key.x,
-    y: room.key.y,
-    age: round2(Math.max(0, now - room.key.bornAt) / 1000)
-  };
+  return keySnapshots(room, now)[0] || null;
 }
 
 function bitacoraList(room) {
@@ -210,29 +214,36 @@ function stepSnow(room, now) {
   if (Math.random() < WF_MP_SNOW_DOUBLE_CHANCE) spawnSnow(room);
 }
 
-function spawnKey(room, now) {
+function keyIntervalMs(item) {
+  const drop = WF_MP_KEY_DROPS.find((entry) => entry.item === item);
+  return drop ? drop.intervalMs : 180000;
+}
+
+function spawnKey(room, item, now) {
   const id = 'k' + (++room.nextKeyId);
   const area = WF_MP_SNOW_AREA;
   const x = round2(area.minX + Math.random() * (area.maxX - area.minX));
   const y = round2(area.minY + Math.random() * (area.maxY - area.minY));
-  room.key = { id, item: WF_MP_KEY_ITEM, x, y, bornAt: now };
-  broadcast(room, { t: 'key_spawn', id, item: WF_MP_KEY_ITEM, x, y });
+  const key = { id, item, x, y, bornAt: now };
+  room.keys.set(item, key);
+  broadcast(room, { t: 'key_spawn', id, item, x, y });
 }
 
-// La Llave 2027 se sortea cada 5 min de partida (50%): si sale, queda en el
-// predio esperando a que alguien la recoja, no vence sola y hay una por sala.
-// Tras dos sorteos fallidos seguidos, el tercero la garantiza (15 min max).
+// Cada llave tiene su propio reloj garantizado: la Llave 2027 cada 3 min y la
+// Llave del Mapa 2027 cada 5 min. Si una ya espera en el predio se saltea su
+// turno; al recogerla vuelve a contar su intervalo. Pueden convivir ambas.
 function stepKey(room, now) {
   if (!room.started) return;
-  if (room.keyTaken || room.key) return;
-  if (!room.nextKeyAt) room.nextKeyAt = now + WF_MP_KEY_INTERVAL_MS;
-  if (now < room.nextKeyAt) return;
-  room.nextKeyAt = now + WF_MP_KEY_INTERVAL_MS;
-  if ((room.keyMisses || 0) >= WF_MP_KEY_PITY || Math.random() < WF_MP_KEY_CHANCE) {
-    room.keyMisses = 0;
-    spawnKey(room, now);
-  } else {
-    room.keyMisses = (room.keyMisses || 0) + 1;
+  for (const drop of WF_MP_KEY_DROPS) {
+    if (room.keys.has(drop.item)) continue;
+    let nextAt = room.keyNextAt.get(drop.item) || 0;
+    if (!nextAt) {
+      nextAt = (room.startedAt || now) + drop.intervalMs;
+      room.keyNextAt.set(drop.item, nextAt);
+    }
+    if (now < nextAt) continue;
+    room.keyNextAt.set(drop.item, now + drop.intervalMs);
+    spawnKey(room, drop.item, now);
   }
 }
 
@@ -259,6 +270,7 @@ function joinedPayload(room, player) {
       .map((entry) => ({ uid: entry.uid, item: entry.item, owner: entry.owner, x: entry.x, y: entry.y })),
     snow: snowList(room, Date.now()),
     key: keySnapshot(room, Date.now()),
+    keys: keySnapshots(room, Date.now()),
     log: bitacoraList(room)
   };
 }
@@ -414,10 +426,8 @@ function handleMessage(ws, msg) {
       nextSnowId: 0,
       nextSnowAt: 0,
       snow: new Map(),
-      key: null,
-      keyTaken: false,
-      nextKeyAt: 0,
-      keyMisses: 0,
+      keys: new Map(),
+      keyNextAt: new Map(),
       nextKeyId: 0,
       nextBitacoraId: 0,
       bitacora: []
@@ -551,11 +561,16 @@ function handleMessage(ws, msg) {
 
   if (type === 'key_pick') {
     const id = sanitizeToken(msg.id, 32);
-    if (!id || !room.key || room.key.id !== id) return;
-    const key = room.key;
-    const item = key.item || WF_MP_KEY_ITEM;
-    room.key = null;
-    room.keyTaken = true;
+    if (!id) return;
+    let pickedItem = null;
+    for (const [itemKey, key] of room.keys) {
+      if (key.id === id) { pickedItem = itemKey; break; }
+    }
+    if (!pickedItem) return;
+    const key = room.keys.get(pickedItem);
+    const item = key.item || pickedItem || WF_MP_KEY_ITEM;
+    room.keys.delete(pickedItem);
+    room.keyNextAt.set(item, Date.now() + keyIntervalMs(item));
     broadcast(room, { t: 'key_take', id, by: player.id, item });
     const entry = addBitacoraEntry(room, player, item, item);
     broadcast(room, { t: 'bitacora_entry', entry });
@@ -574,7 +589,7 @@ function handleMessage(ws, msg) {
 
   if (type === 'key_reveal') {
     const id = sanitizeToken(msg.id, 32);
-    if (id !== 'llave_2027') return;
+    if (!/^llave_[a-z0-9_]+$/.test(id)) return;
     broadcast(room, { t: 'key_reveal', id, by: player.name }, player.id);
     return;
   }
@@ -636,8 +651,10 @@ function handleMessage(ws, msg) {
       room.started = true;
       room.startedAt = Date.now();
       room.nextSnowAt = room.startedAt + WF_MP_SNOW_INTERVAL_MS;
-      room.nextKeyAt = room.startedAt + WF_MP_KEY_INTERVAL_MS;
-      room.keyMisses = 0;
+      room.keyNextAt.clear();
+      for (const drop of WF_MP_KEY_DROPS) {
+        room.keyNextAt.set(drop.item, room.startedAt + drop.intervalMs);
+      }
     }
     broadcast(room, {
       t: 'start',

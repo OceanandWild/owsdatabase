@@ -573,6 +573,17 @@ app.use((err, req, res, next) => {
   next(err);
 });
 
+// Compatibilidad con clientes anteriores al renombre a Surface (OWS Hub 3.7.2,
+// Android 3.4.x, etc.): siguen pidiendo /ocean-pay/* y recibían 404 al iniciar
+// sesión. Se reenvían internamente a /surface/* sin tocar las rutas nuevas.
+app.use((req, _res, next) => {
+  const url = req.url || '';
+  if (url === '/ocean-pay' || url.startsWith('/ocean-pay/') || url.startsWith('/ocean-pay?')) {
+    req.url = '/surface' + url.slice('/ocean-pay'.length);
+  }
+  next();
+});
+
 const ENABLE_LEGACY_BALANCE_RESCUE = process.env.OP_LEGACY_BALANCE_RESCUE === '1';
 const DISABLE_OWS_REWORK_RESTRICTION = process.env.DISABLE_OWS_REWORK_RESTRICTION === '1';
 const USER_WALLET_TABLE = 'surface_user_balances';

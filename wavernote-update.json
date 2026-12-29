@@ -1,11 +1,11 @@
 {
-  "version": "1.4.3",
-  "notes": "Recap semanal rediseñado: cada semana muestra su canción destacada, el álbum con su portada real y reproducciones, géneros secundarios, reproducciones por día con su pico y joyas en tarjetas propias. Los álbumes sin nombre se pueden renombrar desde el recap. Windows: instalador NSIS x64 firmado. Android: APK universal firmado.",
-  "pub_date": "2026-12-20T19:06:34Z",
+  "version": "1.4.4",
+  "notes": "Salida de audio en Configuracion: elegi entre estereo y mono. El modo mono mezcla los dos canales en uno para los telefonos que con estereo suenan con eco, apagados o distorsionados. La preferencia se guarda en tu cuenta.",
+  "pub_date": "2026-12-29T22:22:45Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.3/WaverNote_1.4.3_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaXFwSjJSVzVBQXFjbC9FaGg3bkZ0STArUFdKKzVlZzdYVmRteFJsY1l1QlczR1hGQzNBc2JQZjZWVGdZMlcvd1h5QjMwUW5ma2F1WlloRXVPU29XSlJBTWFEcHFIMkFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzkzNDAzCWZpbGU6V2F2ZXJOb3RlXzEuNC4zX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjQuMwp0dFpqZlhjdHdrVGpnRnYwam5oL3RiT1FlTkFrbkt3NmNVcUt0bnNQWHZDcGpORHJpdForSkdXbGdTYWZzSTZNVVhuUjZnNG1xUUdNR1NkaUsrb2lDZz09Cg=="
+      "url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.4/WaverNote_1.4.4_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSaXFwSjJSVzVBQW1zcE95VHJZMDArQ0txQmtuV3FQV09lQmhiKzJWU0xlaXBsMU5wNGQ1cWR1R2wxYlp6bC8xQ3lSdHIxbHhlajNZRnBPSEI5T0k4VlZJWllBQWNQVWdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTgyMzI1CWZpbGU6V2F2ZXJOb3RlXzEuNC40X3g2NC1zZXR1cC5leGUJdmVyc2lvbjoxLjQuNAoweWN2dmxTRTJCUEJlWDE5U1hFRFpBa2F3d3RaSTVud04yV2lXdUEwcFp0blhhdXZFTVFyNWo2NDhSczV3RDhsdkhSeElPaE1QZVJIZm5aZmhrOEtEdz09Cg=="
     }
   }
 }

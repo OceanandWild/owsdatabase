@@ -1,11 +1,11 @@
 {
   "project_slug": "wavernote",
   "package_id": "com.oceanwildstudios.wavernote",
-  "version_name": "1.4.3",
-  "version_code": 1004003,
-  "apk_url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.3/WaverNote_1.4.3_universal.apk",
-  "sha256": "b517a5c8d42f13747f5e88b3ffd3def0b95c403e6ba55108a106331b1e3a4203",
-  "size_bytes": 63877146,
-  "release_notes": "Recap semanal rediseñado: cada semana muestra su canción destacada, el álbum con su portada real y reproducciones, géneros secundarios, reproducciones por día con su pico y joyas en tarjetas propias. Los álbumes sin nombre se pueden renombrar desde el recap. Windows: instalador NSIS x64 firmado. Android: APK universal firmado.",
-  "published_at": "2026-12-20T19:06:34Z"
+  "version_name": "1.4.4",
+  "version_code": 1004004,
+  "apk_url": "https://github.com/OceanandWild/owsdatabase/releases/download/wavernote-v1.4.4/WaverNote_1.4.4_universal.apk",
+  "sha256": "c50721ba35321cd92ccda8eb10991d539de96a47f175028e144c946b05df6a19",
+  "size_bytes": 64025474,
+  "release_notes": "Salida de audio en Configuracion: elegi entre estereo y mono. El modo mono mezcla los dos canales en uno para los telefonos que con estereo suenan con eco, apagados o distorsionados. La preferencia se guarda en tu cuenta.",
+  "published_at": "2026-12-29T22:22:45Z"
 }

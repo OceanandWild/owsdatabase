@@ -53,6 +53,7 @@ const cloudSettingsSnapshot = () => ({
   nextCardTiming: normalizeNextCardTiming(state.nextCardTiming),
   seekStep: normalizeSeekStep(state.seekStep),
   openNowPlayingOnSelect: Boolean(state.openNowPlayingOnSelect),
+  audioOutput: normalizeAudioOutput(state.audioOutput),
   theme: normalizeTheme(state.theme),
   trendSets: typeof trendSetsSnapshot === "function" ? trendSetsSnapshot() : [],
   trendActiveSet: typeof trendActiveSetId === "function" ? trendActiveSetId() : "all",
@@ -524,6 +525,10 @@ const applyCloudRestore = () => {
   if (typeof settings.openNowPlayingOnSelect === "boolean") {
     state.openNowPlayingOnSelect = settings.openNowPlayingOnSelect;
     writeJSON(STORAGE.openNowOnSelect, state.openNowPlayingOnSelect);
+  }
+  if (typeof settings.audioOutput === "string") {
+    state.audioOutput = normalizeAudioOutput(settings.audioOutput);
+    writeJSON(STORAGE.audioOutput, state.audioOutput);
   }
   if (typeof settings.theme === "string") {
     state.theme = normalizeTheme(settings.theme);

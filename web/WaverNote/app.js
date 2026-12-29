@@ -293,6 +293,7 @@ const enterApp = async (user) => {
 
   engine.setVolume(state.volume);
   engine.setMuted(state.muted);
+  engine.setOutputMode(state.audioOutput);
   updateSleepUI();
 
   pushCloudFallbacks();
@@ -419,6 +420,7 @@ const syncAfterBoot = async () => {
     setNpTab(state.npTab, { persist: false });
     engine.setVolume(state.volume);
     engine.setMuted(state.muted);
+    engine.setOutputMode(state.audioOutput);
     updateVolumeUI();
   }
 
@@ -5238,6 +5240,27 @@ const handleAction = async (actionEl) => {
       state.theme = value;
       saveTheme();
       haptic(6);
+      break;
+    }
+    case "set-audio-output": {
+      const value = normalizeAudioOutput(actionEl.dataset.value);
+      if (value === state.audioOutput) break;
+      state.audioOutput = value;
+      saveAudioOutput();
+      engine.setOutputMode(value);
+      $$('[data-action="set-audio-output"]').forEach((option) => {
+        const active = option.dataset.value === value;
+        option.classList.toggle("is-active", active);
+        option.setAttribute("aria-checked", String(active));
+        const check = option.querySelector(".settings-option__check");
+        if (check) check.innerHTML = active ? icon("check") : "";
+      });
+      haptic(6);
+      toast(
+        `Salida de audio: ${
+          AUDIO_OUTPUT_OPTIONS.find((option) => option.value === value)?.label || "Estéreo"
+        }`
+      );
       break;
     }
     case "set-auto-queue": {

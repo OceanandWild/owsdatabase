@@ -400,6 +400,7 @@ const STORAGE = {
   nextCard: "wavernote.next-card.v1",
   seekStep: "wavernote.seek-step.v1",
   openNowOnSelect: "wavernote.open-now-on-select.v1",
+  audioOutput: "wavernote.audio-output.v1",
   theme: "wavernote.theme.v1",
   trends: "wavernote.trends.v1",
   autoQueue: "wavernote.auto-queue.v1",
@@ -492,6 +493,20 @@ const normalizeAutoQueue = (value) => {
   return AUTO_QUEUE_VALUES.has(key) ? key : DEFAULT_AUTO_QUEUE;
 };
 
+// Salida de audio: estéreo normal o mono mezclado, para los teléfonos que
+// con estéreo suenan con eco, apagados o distorsionados.
+const DEFAULT_AUDIO_OUTPUT = "stereo";
+const AUDIO_OUTPUT_OPTIONS = [
+  { value: "stereo", label: "Estéreo", hint: "Predeterminado" },
+  { value: "mono", label: "Mono", hint: "Mezcla los dos canales en uno" }
+];
+const AUDIO_OUTPUT_VALUES = new Set(AUDIO_OUTPUT_OPTIONS.map((option) => option.value));
+
+const normalizeAudioOutput = (value) => {
+  const key = String(value ?? "");
+  return AUDIO_OUTPUT_VALUES.has(key) ? key : DEFAULT_AUDIO_OUTPUT;
+};
+
 // Orden de la lista completa de canciones. Es solo una vista: no toca el
 // orden manual de las playlists ni el de la cola.
 const DEFAULT_LIBRARY_SORT = "added";
@@ -529,6 +544,7 @@ const savedOfflineWifiOnly = readJSON(STORAGE.offlineWifiOnly, false);
 const savedNextCardTiming = readJSON(STORAGE.nextCard, DEFAULT_NEXT_CARD_TIMING);
 const savedSeekStep = readJSON(STORAGE.seekStep, DEFAULT_SEEK_STEP);
 const savedOpenNowOnSelect = readJSON(STORAGE.openNowOnSelect, false);
+const savedAudioOutput = readJSON(STORAGE.audioOutput, DEFAULT_AUDIO_OUTPUT);
 const savedTheme = readJSON(STORAGE.theme, DEFAULT_THEME);
 const savedAutoQueue = readJSON(STORAGE.autoQueue, DEFAULT_AUTO_QUEUE);
 const savedLibrarySort = readJSON(STORAGE.librarySort, DEFAULT_LIBRARY_SORT);
@@ -569,6 +585,7 @@ const state = {
   nextCardTiming: normalizeNextCardTiming(savedNextCardTiming),
   seekStep: normalizeSeekStep(savedSeekStep),
   openNowPlayingOnSelect: Boolean(savedOpenNowOnSelect),
+  audioOutput: normalizeAudioOutput(savedAudioOutput),
   theme: normalizeTheme(savedTheme),
   trendSets: [],
   trendActiveSet: "all",
@@ -980,6 +997,12 @@ const saveSeekStep = () => {
 const saveOpenNowOnSelect = () => {
   state.openNowPlayingOnSelect = Boolean(state.openNowPlayingOnSelect);
   writeJSON(STORAGE.openNowOnSelect, state.openNowPlayingOnSelect);
+  if (typeof scheduleCloudSync === "function") scheduleCloudSync("settings");
+};
+
+const saveAudioOutput = () => {
+  state.audioOutput = normalizeAudioOutput(state.audioOutput);
+  writeJSON(STORAGE.audioOutput, state.audioOutput);
   if (typeof scheduleCloudSync === "function") scheduleCloudSync("settings");
 };
 

@@ -34,6 +34,10 @@ class WaveEngine {
     this.context = null;
     this.sources = [];
     this.analyser = null;
+    // Salida final del grafo: permite entregar la mezcla en mono para los
+    // teléfonos que con estéreo suenan apagados, con eco o distorsionados.
+    this.output = null;
+    this.outputMode = "stereo";
     this.levels = null;
     this.waveform = null;
     this.currentUrl = "";
@@ -239,13 +243,44 @@ class WaveEngine {
         }
       });
 
-      this.analyser.connect(this.context.destination);
+      this.output = this.context.createGain();
+      this.output.gain.value = 1;
+      this.applyOutputMode();
+      this.analyser.connect(this.output);
+      this.output.connect(this.context.destination);
       return true;
     } catch (err) {
       this.graphFailed = true;
       this.context = null;
       this.analyser = null;
       return false;
+    }
+  }
+
+  // "stereo" deja pasar los dos canales tal cual; "mono" los mezcla en uno
+  // solo antes de la salida. En los altavoces de un teléfono el canal único
+  // suena igual en todos y evita el eco o el sonido "atrapado" que algunos
+  // dispositivos producen al procesar el estéreo.
+  setOutputMode(mode) {
+    this.outputMode = mode === "mono" ? "mono" : "stereo";
+    this.applyOutputMode();
+  }
+
+  applyOutputMode() {
+    const out = this.output;
+    if (!out) return;
+    try {
+      if (this.outputMode === "mono") {
+        out.channelCount = 1;
+        out.channelCountMode = "explicit";
+        out.channelInterpretation = "speakers";
+      } else {
+        out.channelCountMode = "max";
+        out.channelCount = 2;
+        out.channelInterpretation = "speakers";
+      }
+    } catch (err) {
+      /* el navegador mantiene la salida por defecto */
     }
   }
 

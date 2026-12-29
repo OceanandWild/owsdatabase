@@ -1620,6 +1620,17 @@ const themeOptionHTML = (option, activeTheme) => {
   </button>`;
 };
 
+const audioOutputOptionHTML = (option, activeValue) => {
+  const active = option.value === activeValue;
+  return `<button class="settings-option${active ? " is-active" : ""}" type="button" role="radio" aria-checked="${active}" data-action="set-audio-output" data-value="${option.value}">
+    <span class="settings-option__copy">
+      <strong>${escapeHTML(option.label)}</strong>
+      ${option.hint ? `<small>${escapeHTML(option.hint)}</small>` : ""}
+    </span>
+    <span class="settings-option__check" aria-hidden="true">${active ? icon("check") : ""}</span>
+  </button>`;
+};
+
 const autoQueueOptionHTML = (option, activeValue) => {
   const active = option.value === activeValue;
   return `<button class="settings-option${active ? " is-active" : ""}" type="button" role="radio" aria-checked="${active}" data-action="set-auto-queue" data-value="${option.value}">
@@ -1636,6 +1647,7 @@ const viewSettings = () => {
   const activeSeekStep = normalizeSeekStep(state.seekStep);
   const activeTheme = normalizeTheme(state.theme);
   const activeAutoQueue = normalizeAutoQueue(state.autoQueue);
+  const activeAudioOutput = normalizeAudioOutput(state.audioOutput);
   const excludedCount = randomExcludedCount();
 
   return `
@@ -1657,6 +1669,19 @@ const viewSettings = () => {
       </div>
       <div class="settings-options settings-options--theme" role="radiogroup" aria-label="Tema de color">
         ${THEME_OPTIONS.map((option) => themeOptionHTML(option, activeTheme)).join("")}
+      </div>
+    </article>
+
+    <article class="settings-card">
+      <div class="settings-block__head">
+        <span class="settings-block__icon">${icon("volume")}</span>
+        <div class="settings-block__copy">
+          <strong>Salida de audio</strong>
+          <p>Si las canciones suenan con eco, apagadas o distorsionadas, probá el modo mono: en teléfonos con un solo altavoz o con efectos de sonido propios suele resolverlo.</p>
+        </div>
+      </div>
+      <div class="settings-options" role="radiogroup" aria-label="Salida de audio">
+        ${AUDIO_OUTPUT_OPTIONS.map((option) => audioOutputOptionHTML(option, activeAudioOutput)).join("")}
       </div>
     </article>
 
